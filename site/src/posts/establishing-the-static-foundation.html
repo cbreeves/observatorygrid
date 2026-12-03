@@ -1,0 +1,206 @@
+<p>ObservatoryGrid is being built as an AWS-hosted application, so I wanted to start with an infrastructure foundation that would not have to be dismantled as the project grew. The public site is currently built with Astro and Starlight, but the intent is for that site to evolve alongside the application rather than exist as a separate throwaway front end.</p>
+<p>The project is also being built inside my own AWS landing zone rather than in an isolated account. ObservatoryGrid has its own workload account, while some administrative responsibilities remain centralized. I am not going to get deeply into the landing zone or security model here; both deserve their own treatment later. For now, that context explains some of the choices I made around domain ownership and DNS.</p>
+<h2>Domain registration and DNS</h2>
+<p>I registered <code>observatorygrid.space</code> in my primary AWS account, alongside all my other domain registrations, centralized and available at a glance, but that raises a question for the app living in the workload account. When you register a domain on AWS, <a href="https://docs.aws.amazon.com/route53/">Route 53</a> initially creates a hosted zone in the same account as part of the registration process. In order to separate domain ownership from operational responsibility, you can delegate the entire domain by updating its nameservers to those provided by a hosted zone in another account. This works slightly differently if you&#39;re delegating a domain versus a subdomain, but the concept is similar: point the (sub)domain at the DNS servers of another hosted zone.</p>
+<p>The Terraform in the workload account simply looks up the public zone that now has authority for the domain:</p>
+<pre><code class="language-hcl">locals {
+  domain_name = &quot;observatorygrid.space&quot;
+  domains     = [local.domain_name, &quot;www.${local.domain_name}&quot;]
+}
+
+data &quot;aws_route53_zone&quot; &quot;site&quot; {
+  name         = local.domain_name
+  private_zone = false
+}
+</code></pre>
+<p>That leaves domain registration under centralized control while delegating operational DNS management to the workload account. Touch any corporate workload and you&#39;ll likely see the same thing: domain ownership is an administrative concern, while DNS records usually belong with the systems and teams that operate the workload. There is no requirement for those two responsibilities to live in the same AWS account.</p>
+<p>Once the delegation was in place, I also added the MX, SPF, and DKIM records required by my email provider so that <code>observatorygrid.space</code> could send and receive mail normally.</p>
+<h2>Hosting the site</h2>
+<p>The initial public site is statically generated, so the hosting architecture is deliberately simple:</p>
+<p>Browser → Route 53 → <a href="https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/Introduction.html">CloudFront</a> → private <a href="https://docs.aws.amazon.com/AmazonS3/latest/userguide/Welcome.html">S3</a> bucket</p>
+<p>The Astro build is stored in S3, but the bucket itself is private. S3 is being used as object storage, not as a directly exposed website endpoint, while CloudFront becomes the public entry point. It handles HTTPS, caching, edge delivery, and the routing behavior needed to serve the generated Astro site cleanly.</p>
+<p>The bucket starts private and stays that way:</p>
+<pre><code class="language-hcl">resource &quot;aws_s3_bucket&quot; &quot;site&quot; {
+  bucket = &quot;observatorygrid-site-${data.aws_caller_identity.current.account_id}&quot;
+}
+
+resource &quot;aws_s3_bucket_public_access_block&quot; &quot;site&quot; {
+  bucket                  = aws_s3_bucket.site.id
+  block_public_acls       = true
+  block_public_policy     = true
+  ignore_public_acls      = true
+  restrict_public_buckets = true
+}
+</code></pre>
+<p>Access between CloudFront and S3 is handled through CloudFront Origin Access Control. The S3 bucket policy permits the CloudFront distribution to read the objects it needs while leaving the bucket otherwise inaccessible from the public Internet. That distinction was worth noting for me because my default AWS mental model tends to start with, &quot;What IAM role does this service need?&quot; CloudFront-to-S3 access has its own mechanism, and OAC is the appropriate one here.</p>
+<pre><code class="language-hcl">resource &quot;aws_cloudfront_origin_access_control&quot; &quot;site&quot; {
+  name                              = &quot;observatorygrid-site&quot;
+  origin_access_control_origin_type = &quot;s3&quot;
+  signing_behavior                  = &quot;always&quot;
+  signing_protocol                  = &quot;sigv4&quot;
+}
+
+resource &quot;aws_s3_bucket_policy&quot; &quot;site&quot; {
+  bucket = aws_s3_bucket.site.id
+
+  policy = jsonencode({
+    Version = &quot;2012-10-17&quot;
+    Statement = [
+      {
+        Sid       = &quot;CloudFrontReadOnly&quot;
+        Effect    = &quot;Allow&quot;
+        Principal = { Service = &quot;cloudfront.amazonaws.com&quot; }
+        Action    = &quot;s3:GetObject&quot;
+        Resource  = &quot;${aws_s3_bucket.site.arn}/*&quot;
+        Condition = {
+          StringEquals = {
+            &quot;AWS:SourceArn&quot; = aws_cloudfront_distribution.site.arn
+          }
+        }
+      }
+    ]
+  })
+}
+</code></pre>
+<p>There is one additional detail caused by using Astro with an S3 REST origin. Astro generates directory indexes, while the S3 REST endpoint does not automatically translate a request for <code>/foo/</code> into <code>/foo/index.html</code>. I handle that at the edge with a small CloudFront Function:</p>
+<pre><code class="language-hcl"># Astro generates directory indexes. S3 REST origins do not resolve them.
+resource &quot;aws_cloudfront_function&quot; &quot;directory_index&quot; {
+  name    = &quot;observatorygrid-directory-index&quot;
+  runtime = &quot;cloudfront-js-2.0&quot;
+  publish = true
+  code    = file(&quot;${path.module}/directory-index.js&quot;)
+}
+</code></pre>
+<p>That function is associated with viewer requests in the default cache behavior.</p>
+<h2>TLS and routing</h2>
+<p>Both <code>observatorygrid.space</code> and <code>www.observatorygrid.space</code> resolve to the same CloudFront distribution. Terraform creates an <a href="https://docs.aws.amazon.com/acm/latest/userguide/">ACM</a> certificate covering both names and configures CloudFront to use it for HTTPS termination.</p>
+<pre><code class="language-hcl">resource &quot;aws_acm_certificate&quot; &quot;site&quot; {
+  provider                  = aws.us_east_1
+  domain_name               = local.domain_name
+  subject_alternative_names = [&quot;www.${local.domain_name}&quot;]
+  validation_method         = &quot;DNS&quot;
+
+  lifecycle {
+    create_before_destroy = true
+  }
+}
+</code></pre>
+<p>Route 53 contains both <code>A</code> and <code>AAAA</code> aliases for the apex domain and for <code>www</code>, all targeting the distribution:</p>
+<pre><code class="language-hcl">resource &quot;aws_route53_record&quot; &quot;site&quot; {
+  for_each = {
+    for pair in setproduct(local.domains, [&quot;A&quot;, &quot;AAAA&quot;]) :
+    &quot;${pair[0]}-${pair[1]}&quot; =&gt; pair
+  }
+
+  zone_id = data.aws_route53_zone.site.zone_id
+  name    = each.value[0]
+  type    = each.value[1]
+
+  alias {
+    name                   = aws_cloudfront_distribution.site.domain_name
+    zone_id                = aws_cloudfront_distribution.site.hosted_zone_id
+    evaluate_target_health = false
+  }
+}
+</code></pre>
+<p>Of course, looking at the deployed resources in <code>us-east-2</code>, where&#39;s your certificate? As always, CloudFront distribution certificates must be provisioned in <code>us-east-1</code>, so the Terraform explicitly allows for that.</p>
+<p>The CloudFront side then references the validated certificate and enforces a current TLS policy:</p>
+<pre><code class="language-hcl">viewer_certificate {
+  acm_certificate_arn      = aws_acm_certificate_validation.site.certificate_arn
+  ssl_support_method       = &quot;sni-only&quot;
+  minimum_protocol_version = &quot;TLSv1.2_2021&quot;
+}
+</code></pre>
+<p>The result is that neither hostname exposes S3 directly, and both follow the same CloudFront path.</p>
+<h2>Encryption</h2>
+<p>&quot;Encrypt everything, all the time.&quot; Here in 2026, that should really go without saying. But there&#39;s an important consideration: what keys to use, and how to manage the costs?</p>
+<p>The S3 bucket uses a customer-managed <a href="https://docs.aws.amazon.com/kms/latest/developerguide/overview.html">KMS</a> key for server-side encryption. Automatic key rotation is enabled, as are S3 Bucket Keys. Permissions are scoped so CloudFront can decrypt the objects it needs to serve.</p>
+<pre><code class="language-hcl">resource &quot;aws_kms_key&quot; &quot;site&quot; {
+  description             = &quot;Encrypt ObservatoryGrid website objects&quot;
+  enable_key_rotation     = true
+  deletion_window_in_days = 30
+
+  policy = jsonencode({
+    Version = &quot;2012-10-17&quot;
+    Statement = [
+      {
+        Sid       = &quot;EnableAccountIAMPermissions&quot;
+        Effect    = &quot;Allow&quot;
+        Principal = {
+          AWS = &quot;arn:aws:iam::${data.aws_caller_identity.current.account_id}:root&quot;
+        }
+        Action   = &quot;kms:*&quot;
+        Resource = &quot;*&quot;
+      },
+      {
+        Sid       = &quot;CloudFrontDecrypt&quot;
+        Effect    = &quot;Allow&quot;
+        Principal = { Service = &quot;cloudfront.amazonaws.com&quot; }
+        Action    = &quot;kms:Decrypt&quot;
+        Resource  = &quot;*&quot;
+        Condition = {
+          StringEquals = {
+            &quot;AWS:SourceArn&quot; = aws_cloudfront_distribution.site.arn
+          }
+        }
+      }
+    ]
+  })
+}
+</code></pre>
+<p>The bucket then uses that key by default, with Bucket Keys enabled:</p>
+<pre><code class="language-hcl">resource &quot;aws_s3_bucket_server_side_encryption_configuration&quot; &quot;site&quot; {
+  bucket = aws_s3_bucket.site.id
+
+  rule {
+    bucket_key_enabled = true
+
+    apply_server_side_encryption_by_default {
+      sse_algorithm     = &quot;aws:kms&quot;
+      kms_master_key_id = aws_kms_key.site.arn
+    }
+  }
+}
+</code></pre>
+<p>I chose a customer-managed key primarily because I want explicit control over the key and its permissions as the system grows, rather than relying on the default S3-managed key.</p>
+<h2>CI/CD</h2>
+<p>All of this infrastructure is defined in Terraform: Route 53 records, ACM, S3, KMS, CloudFront, Origin Access Control, bucket policies, and the related permissions.</p>
+<p>The CloudFront distribution itself ties most of those pieces together:</p>
+<pre><code class="language-hcl">resource &quot;aws_cloudfront_distribution&quot; &quot;site&quot; {
+  enabled             = true
+  is_ipv6_enabled     = true
+  aliases             = local.domains
+  default_root_object = &quot;index.html&quot;
+  price_class         = &quot;PriceClass_100&quot;
+
+  origin {
+    domain_name              = aws_s3_bucket.site.bucket_regional_domain_name
+    origin_id                = &quot;site-s3&quot;
+    origin_access_control_id = aws_cloudfront_origin_access_control.site.id
+  }
+
+  default_cache_behavior {
+    target_origin_id       = &quot;site-s3&quot;
+    viewer_protocol_policy = &quot;redirect-to-https&quot;
+    allowed_methods        = [&quot;GET&quot;, &quot;HEAD&quot;, &quot;OPTIONS&quot;]
+    cached_methods         = [&quot;GET&quot;, &quot;HEAD&quot;]
+    compress               = true
+
+    cache_policy_id            = data.aws_cloudfront_cache_policy.optimized.id
+    response_headers_policy_id = data.aws_cloudfront_response_headers_policy.security.id
+
+    function_association {
+      event_type   = &quot;viewer-request&quot;
+      function_arn = aws_cloudfront_function.directory_index.arn
+    }
+  }
+}
+</code></pre>
+<p>For the moment, building the Astro site and uploading it to S3 are still manual steps. I am leaving that intentionally simple while the site structure is changing quickly. A later pass will move build, deployment, and CloudFront invalidation into GitHub Actions so that deployment happens on merge.</p>
+<h2>A deliberate omission</h2>
+<p>I am not putting <a href="https://docs.aws.amazon.com/waf/latest/developerguide/">AWS WAF</a> in front of the site yet.</p>
+<p>At this stage ObservatoryGrid is a static site whose only interactive component is a third-party contact form. There is very little application attack surface of my own to protect, so adding WAF now would mostly be infrastructure without much immediate benefit. That will change when ObservatoryGrid begins exposing its own application endpoints. At that point WAF will become part of the security architecture rather than something added simply because CloudFront is present.</p>
+<h2>Where this leaves things</h2>
+<p>The result of this first pass is a fairly small public web stack, but one that already fits cleanly into the larger AWS environment around it.</p>
+<p>Domain registration remains centralized. DNS is delegated to the ObservatoryGrid account. The site is delivered through CloudFront from a private S3 origin, TLS is handled through ACM, storage is encrypted with KMS, and the infrastructure is defined in Terraform.</p>
+<p>That is enough foundation for now. The next step is to start building on top of it rather than continuing to elaborate the platform underneath it. The foundation is solid, and I won&#39;t have to rework it as the app develops. I will return later to a discussion of the landing zone, account structure, and security controls when there is enough there to justify treating them as subjects of their own.</p>

@@ -12,7 +12,7 @@ This includes application code, website templates and components, infrastructure
 
 Unless otherwise noted, original articles, guides, and documentation authored for Observatory Grid are licensed under the **Creative Commons Attribution 4.0 International License (CC BY 4.0)**.
 
-This includes original written content under `site/src/src/content/`.
+This includes original written content under `site/src/posts/`.
 
 The license permits copying, redistribution, and adaptation, including commercial use, subject to its attribution and other conditions.
 
