@@ -1,0 +1,184 @@
+<p>ObservatoryGrid is being built as an AWS-hosted application, so I wanted to start with an infrastructure foundation that would not have to be dismantled as the project grew. The public site is currently built with React, but the intent is for that site to evolve alongside the application rather than exist as a separate throwaway front end.</p>
+<p>The project is also being built inside my own AWS landing zone rather than in an isolated account. ObservatoryGrid has its own workload account, while some administrative responsibilities remain centralized. I am not going to get deeply into the landing zone or security model here; both deserve their own treatment later. For now, that context explains some of the choices I made around domain ownership and DNS.</p>
+<h2>Domain registration and DNS</h2>
+<p>I registered <code>observatorygrid.space</code> in my primary AWS account, alongside all my other domain registrations, centralized and available at a glance, but that raises a question for the app living in the workload account. When you register a domain on AWS, <a href="https://docs.aws.amazon.com/route53/">Route 53</a> initially creates a hosted zone in the same account as part of the registration process. In order to separate domain ownership from operational responsibility, you can delegate the entire domain by updating its nameservers to those provided by a hosted zone in another account. This works slightly differently if you&#39;re delegating a domain versus a subdomain, but the concept is similar: point the (sub)domain at the DNS servers of another hosted zone.</p>
+<p>The CloudFormation templates in the workload account simply take the public zone that now has authority for the domain as a parameter:</p>
+<pre><code class="language-yaml">Parameters:
+  DomainName:
+    Type: String
+    Default: observatorygrid.space
+  HostedZoneId:
+    Type: AWS::Route53::HostedZone::Id
+    Description: Public hosted zone with authority for DomainName.
+</code></pre>
+<p>That leaves domain registration under centralized control while delegating operational DNS management to the workload account. Touch any corporate workload and you&#39;ll likely see the same thing: domain ownership is an administrative concern, while DNS records usually belong with the systems and teams that operate the workload. There is no requirement for those two responsibilities to live in the same AWS account.</p>
+<p>Once the delegation was in place, I also added the MX, SPF, and DKIM records required by my email provider so that <code>observatorygrid.space</code> could send and receive mail normally.</p>
+<h2>Hosting the site</h2>
+<p>The initial public site is statically generated, so the hosting architecture is deliberately simple:</p>
+<p>Browser → Route 53 → <a href="https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/Introduction.html">CloudFront</a> → private <a href="https://docs.aws.amazon.com/AmazonS3/latest/userguide/Welcome.html">S3</a> bucket</p>
+<p>The React build is stored in S3, but the bucket itself is private. S3 is being used as object storage, not as a directly exposed website endpoint, while CloudFront becomes the public entry point. It handles HTTPS, caching, edge delivery, and the routing behavior needed to serve the React app cleanly.</p>
+<p>The bucket starts private and stays that way:</p>
+<pre><code class="language-yaml">SiteBucket:
+  Type: AWS::S3::Bucket
+  Properties:
+    BucketName: !Sub observatorygrid-site-${AWS::AccountId}
+    PublicAccessBlockConfiguration:
+      BlockPublicAcls: true
+      BlockPublicPolicy: true
+      IgnorePublicAcls: true
+      RestrictPublicBuckets: true
+</code></pre>
+<p>Access between CloudFront and S3 is handled through CloudFront Origin Access Control. The S3 bucket policy permits the CloudFront distribution to read the objects it needs while leaving the bucket otherwise inaccessible from the public Internet. That distinction was worth noting for me because my default AWS mental model tends to start with, &quot;What IAM role does this service need?&quot; CloudFront-to-S3 access has its own mechanism, and OAC is the appropriate one here.</p>
+<pre><code class="language-yaml">OriginAccessControl:
+  Type: AWS::CloudFront::OriginAccessControl
+  Properties:
+    OriginAccessControlConfig:
+      Name: observatorygrid-site
+      OriginAccessControlOriginType: s3
+      SigningBehavior: always
+      SigningProtocol: sigv4
+
+SiteBucketPolicy:
+  Type: AWS::S3::BucketPolicy
+  Properties:
+    Bucket: !Ref SiteBucket
+    PolicyDocument:
+      Version: &#39;2012-10-17&#39;
+      Statement:
+        - Sid: CloudFrontReadOnly
+          Effect: Allow
+          Principal:
+            Service: cloudfront.amazonaws.com
+          Action: s3:GetObject
+          Resource: !Sub ${SiteBucket.Arn}/*
+          Condition:
+            StringEquals:
+              AWS:SourceArn: !Sub arn:${AWS::Partition}:cloudfront::${AWS::AccountId}:distribution/${Distribution}
+</code></pre>
+<p>There is one additional detail caused by serving a single-page React app from an S3 REST origin. The app&#39;s routes, such as <code>/blog/...</code>, do not exist as objects in S3, so the bucket answers those requests with an error. I handle that at the edge by having CloudFront answer them with the app&#39;s <code>index.html</code>, letting the React router render the page:</p>
+<pre><code class="language-yaml"># The React app routes on the client. Paths with no matching object
+# (S3 answers 403 to OAC requests for missing keys) get index.html.
+CustomErrorResponses:
+  - ErrorCode: 403
+    ResponseCode: 200
+    ResponsePagePath: /index.html
+    ErrorCachingMinTTL: 10
+  - ErrorCode: 404
+    ResponseCode: 200
+    ResponsePagePath: /index.html
+    ErrorCachingMinTTL: 10
+</code></pre>
+<h2>TLS and routing</h2>
+<p>Both <code>observatorygrid.space</code> and <code>www.observatorygrid.space</code> resolve to the same CloudFront distribution. CloudFormation creates an <a href="https://docs.aws.amazon.com/acm/latest/userguide/">ACM</a> certificate covering both names and configures CloudFront to use it for HTTPS termination.</p>
+<pre><code class="language-yaml"># CloudFormation creates the DNS validation records and waits for issuance.
+Certificate:
+  Type: AWS::CertificateManager::Certificate
+  Properties:
+    DomainName: !Ref DomainName
+    SubjectAlternativeNames:
+      - !Sub www.${DomainName}
+    ValidationMethod: DNS
+    DomainValidationOptions:
+      - DomainName: !Ref DomainName
+        HostedZoneId: !Ref HostedZoneId
+      - DomainName: !Sub www.${DomainName}
+        HostedZoneId: !Ref HostedZoneId
+</code></pre>
+<p>Route 53 contains both <code>A</code> and <code>AAAA</code> aliases for the apex domain and for <code>www</code>, all targeting the distribution:</p>
+<pre><code class="language-yaml">ApexA:
+  Type: AWS::Route53::RecordSet
+  Properties:
+    HostedZoneId: !Ref HostedZoneId
+    Name: !Ref DomainName
+    Type: A
+    AliasTarget:
+      DNSName: !GetAtt Distribution.DomainName
+      HostedZoneId: !FindInMap [CloudFront, Managed, HostedZoneId]
+      EvaluateTargetHealth: false
+</code></pre>
+<p>The other three records differ only in <code>Name</code> and <code>Type</code>.</p>
+<p>Of course, looking at the deployed resources in <code>us-east-2</code>, where&#39;s your certificate? As always, CloudFront distribution certificates must be provisioned in <code>us-east-1</code>, so the certificate has its own CloudFormation stack in <code>us-east-1</code>, and its ARN is passed to the hosting stack as a parameter.</p>
+<p>The CloudFront side then references the validated certificate and enforces a current TLS policy:</p>
+<pre><code class="language-yaml">ViewerCertificate:
+  AcmCertificateArn: !Ref CertificateArn
+  SslSupportMethod: sni-only
+  MinimumProtocolVersion: TLSv1.2_2021
+</code></pre>
+<p>The result is that neither hostname exposes S3 directly, and both follow the same CloudFront path.</p>
+<h2>Encryption</h2>
+<p>&quot;Encrypt everything, all the time.&quot; Here in 2026, that should really go without saying. But there&#39;s an important consideration: what keys to use, and how to manage the costs?</p>
+<p>The S3 bucket uses a customer-managed <a href="https://docs.aws.amazon.com/kms/latest/developerguide/overview.html">KMS</a> key for server-side encryption. Automatic key rotation is enabled, as are S3 Bucket Keys. Permissions are scoped so CloudFront can decrypt the objects it needs to serve.</p>
+<pre><code class="language-yaml">SiteKey:
+  Type: AWS::KMS::Key
+  Properties:
+    Description: Encrypt ObservatoryGrid website objects
+    EnableKeyRotation: true
+    PendingWindowInDays: 30
+    KeyPolicy:
+      Version: &#39;2012-10-17&#39;
+      Statement:
+        - Sid: EnableAccountIAMPermissions
+          Effect: Allow
+          Principal:
+            AWS: !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:root
+          Action: kms:*
+          Resource: &#39;*&#39;
+        - Sid: CloudFrontDecrypt
+          Effect: Allow
+          Principal:
+            Service: cloudfront.amazonaws.com
+          Action: kms:Decrypt
+          Resource: &#39;*&#39;
+          Condition:
+            StringEquals:
+              AWS:SourceArn: !Sub arn:${AWS::Partition}:cloudfront::${AWS::AccountId}:distribution/${Distribution}
+</code></pre>
+<p>The bucket then uses that key by default, with Bucket Keys enabled:</p>
+<pre><code class="language-yaml">BucketEncryption:
+  ServerSideEncryptionConfiguration:
+    - BucketKeyEnabled: true
+      ServerSideEncryptionByDefault:
+        SSEAlgorithm: aws:kms
+        KMSMasterKeyID: !GetAtt SiteKey.Arn
+</code></pre>
+<p>I chose a customer-managed key primarily because I want explicit control over the key and its permissions as the system grows, rather than relying on the default S3-managed key.</p>
+<h2>CI/CD</h2>
+<p>All of this infrastructure is defined in CloudFormation: Route 53 records, ACM, S3, KMS, CloudFront, Origin Access Control, bucket policies, and the related permissions.</p>
+<p>The CloudFront distribution itself ties most of those pieces together:</p>
+<pre><code class="language-yaml"># The origin domain is built from the deterministic bucket name rather than
+# referencing SiteBucket. The key policy references the distribution and the
+# bucket references the key, so a direct reference would form a cycle.
+Distribution:
+  Type: AWS::CloudFront::Distribution
+  Properties:
+    DistributionConfig:
+      Enabled: true
+      IPV6Enabled: true
+      Aliases:
+        - !Ref DomainName
+        - !Sub www.${DomainName}
+      DefaultRootObject: index.html
+      PriceClass: PriceClass_100
+      Origins:
+        - Id: site-s3
+          DomainName: !Sub observatorygrid-site-${AWS::AccountId}.s3.${AWS::Region}.${AWS::URLSuffix}
+          OriginAccessControlId: !GetAtt OriginAccessControl.Id
+          S3OriginConfig:
+            OriginAccessIdentity: &#39;&#39;
+      DefaultCacheBehavior:
+        TargetOriginId: site-s3
+        ViewerProtocolPolicy: redirect-to-https
+        AllowedMethods: [GET, HEAD, OPTIONS]
+        CachedMethods: [GET, HEAD]
+        Compress: true
+        CachePolicyId: !FindInMap [CloudFront, Managed, CachingOptimized]
+        ResponseHeadersPolicyId: !FindInMap [CloudFront, Managed, SecurityHeaders]
+</code></pre>
+<p>For the moment, building the React site and uploading it to S3 are still manual steps. I am leaving that intentionally simple while the site structure is changing quickly. A later pass will move build, deployment, and CloudFront invalidation into GitHub Actions so that deployment happens on merge.</p>
+<h2>A deliberate omission</h2>
+<p>I am not putting <a href="https://docs.aws.amazon.com/waf/latest/developerguide/">AWS WAF</a> in front of the site yet.</p>
+<p>At this stage ObservatoryGrid is a static site whose only interactive component is a third-party contact form. There is very little application attack surface of my own to protect, so adding WAF now would mostly be infrastructure without much immediate benefit. That will change when ObservatoryGrid begins exposing its own application endpoints. At that point WAF will become part of the security architecture rather than something added simply because CloudFront is present.</p>
+<h2>Where this leaves things</h2>
+<p>The result of this first pass is a fairly small public web stack, but one that already fits cleanly into the larger AWS environment around it.</p>
+<p>Domain registration remains centralized. DNS is delegated to the ObservatoryGrid account. The site is delivered through CloudFront from a private S3 origin, TLS is handled through ACM, storage is encrypted with KMS, and the infrastructure is defined in CloudFormation.</p>
+<p>That is enough foundation for now. The next step is to start building on top of it rather than continuing to elaborate the platform underneath it. The foundation is solid, and I won&#39;t have to rework it as the app develops. I will return later to a discussion of the landing zone, account structure, and security controls when there is enough there to justify treating them as subjects of their own.</p>
