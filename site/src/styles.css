@@ -1,26 +1,17 @@
 :root {
-  --bg: #0d1117;
-  --sidebar-bg: #11161f;
-  --border: #262d3a;
-  --text: #d8dee9;
-  --text-muted: #8b96a8;
-  --accent: #8ab4ff;
-  --code-bg: #161c27;
+  /* Loosely follows N.I.N.A.'s default "Persian Faint" color schema. */
+  --bg: #263238;
+  --sidebar-bg: #2a2c31;
+  --border: #3f4141;
+  --text: #bdc3c7;
+  --heading: #ecf0f1;
+  --text-muted: #9e9e9e;
+  --accent: #00bca6;
+  --selected-bg: #007063;
+  --code-bg: #2c3438;
+  --hover-bg: #353d42;
   --sidebar-width: 18rem;
   color-scheme: dark;
-}
-
-@media (prefers-color-scheme: light) {
-  :root {
-    --bg: #ffffff;
-    --sidebar-bg: #f6f8fb;
-    --border: #dde2ea;
-    --text: #1f2633;
-    --text-muted: #5b6577;
-    --accent: #2457c5;
-    --code-bg: #f1f4f8;
-    color-scheme: light;
-  }
 }
 
 * {
@@ -58,14 +49,10 @@ a {
   display: flex;
   gap: 0.6rem;
   align-items: center;
-  color: var(--text);
+  color: var(--heading);
   font-size: 1.15rem;
   font-weight: 700;
   text-decoration: none;
-}
-
-.brand img {
-  filter: invert(70%) sepia(40%) saturate(600%) hue-rotate(185deg);
 }
 
 .sidebar-heading {
@@ -92,12 +79,12 @@ a {
 }
 
 .sidebar li a:hover {
-  background: var(--code-bg);
+  background: var(--hover-bg);
 }
 
 .sidebar li a.active {
-  background: var(--code-bg);
-  color: var(--accent);
+  background: var(--selected-bg);
+  color: #ffffff;
   font-weight: 600;
 }
 
@@ -107,6 +94,11 @@ a {
 
 .post {
   max-width: 46rem;
+}
+
+.post h1,
+.post h2 {
+  color: var(--heading);
 }
 
 .post h1 {
