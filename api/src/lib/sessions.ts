@@ -3,7 +3,7 @@
 // holds its SHA-256 and a KMS-encrypted Cognito refresh token.
 import { createHash, randomBytes } from 'node:crypto';
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
-import { DeleteCommand, DynamoDBDocumentClient, GetCommand, PutCommand } from '@aws-sdk/lib-dynamodb';
+import { DeleteCommand, DynamoDBDocumentClient, GetCommand, PutCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb';
 import { config } from './config.ts';
 import { openSecret, sealSecret } from './kms.ts';
 
@@ -84,4 +84,57 @@ export async function takeOAuthState(state: string): Promise<{ codeVerifier: str
   );
   if (!Attributes || Attributes.expiresAt <= now()) return undefined;
   return { codeVerifier: Attributes.codeVerifier };
+}
+
+// ---------------------------------------------------------------- MFA sign-in
+
+const MFA_MAX_ATTEMPTS = 5;
+
+export interface MfaChallenge {
+  /** Cognito's opaque challenge session; never sent to the browser. */
+  cognitoSession: string;
+  /** Cognito username (USER_ID_FOR_SRP), used for SECRET_HASH on the response. */
+  username: string;
+  attempts: number;
+}
+
+/** Parks a pending MFA sign-in server-side. The browser gets only the random ID. */
+export async function saveMfaChallenge(cognitoSession: string, username: string, ttlSeconds: number): Promise<string> {
+  const id = randomToken();
+  const expiresAt = now() + ttlSeconds;
+  await ddb.send(
+    new PutCommand({
+      TableName: config.authTable,
+      Item: { pk: `MFA#${hash(id)}`, cognitoSession, username, attempts: 0, expiresAt, ttl: expiresAt },
+    }),
+  );
+  return id;
+}
+
+/**
+ * Counts one attempt and returns the challenge, or undefined once it has
+ * expired or used up its attempts. Counting before checking the code means a
+ * burst of parallel guesses cannot exceed the limit.
+ */
+export async function useMfaChallenge(id: string): Promise<MfaChallenge | undefined> {
+  try {
+    const { Attributes } = await ddb.send(
+      new UpdateCommand({
+        TableName: config.authTable,
+        Key: { pk: `MFA#${hash(id)}` },
+        UpdateExpression: 'ADD attempts :one',
+        ConditionExpression: 'attribute_exists(pk) AND attempts < :max AND expiresAt > :now',
+        ExpressionAttributeValues: { ':one': 1, ':max': MFA_MAX_ATTEMPTS, ':now': now() },
+        ReturnValues: 'ALL_NEW',
+      }),
+    );
+    return Attributes as MfaChallenge;
+  } catch (err) {
+    if (err instanceof Error && err.name === 'ConditionalCheckFailedException') return undefined;
+    throw err;
+  }
+}
+
+export async function deleteMfaChallenge(id: string) {
+  await ddb.send(new DeleteCommand({ TableName: config.authTable, Key: { pk: `MFA#${hash(id)}` } }));
 }

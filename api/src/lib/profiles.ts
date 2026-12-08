@@ -14,6 +14,8 @@ export interface Profile {
   givenName: string;
   familyName: string;
   provider: string;
+  /** Mirrors Cognito's TOTP setting; refreshed at every sign-in and on change. */
+  mfaEnabled?: boolean;
   commsOptIn: boolean;
   commsUpdatedAt?: string;
   commsConsentVersion?: string;
@@ -28,6 +30,7 @@ export interface IdentityClaims {
   givenName: string;
   familyName: string;
   provider: string;
+  mfaEnabled: boolean;
 }
 
 /**
@@ -42,7 +45,7 @@ export async function upsertProfileFromSignIn(c: IdentityClaims): Promise<void> 
       TableName: config.profileTable,
       Key: { sub: c.sub },
       UpdateExpression:
-        'SET email = :email, emailVerified = :verified, provider = :provider, ' +
+        'SET email = :email, emailVerified = :verified, provider = :provider, mfaEnabled = :mfa, ' +
         'givenName = if_not_exists(givenName, :given), familyName = if_not_exists(familyName, :family), ' +
         'commsOptIn = if_not_exists(commsOptIn, :false), createdAt = if_not_exists(createdAt, :at), ' +
         'lastSignInAt = :at, updatedAt = if_not_exists(updatedAt, :at)',
@@ -50,6 +53,7 @@ export async function upsertProfileFromSignIn(c: IdentityClaims): Promise<void> 
         ':email': c.email,
         ':verified': c.emailVerified,
         ':provider': c.provider,
+        ':mfa': c.mfaEnabled,
         ':given': c.givenName,
         ':family': c.familyName,
         ':false': false,
@@ -62,6 +66,19 @@ export async function upsertProfileFromSignIn(c: IdentityClaims): Promise<void> 
 export async function getProfile(sub: string): Promise<Profile | undefined> {
   const { Item } = await ddb.send(new GetCommand({ TableName: config.profileTable, Key: { sub } }));
   return Item as Profile | undefined;
+}
+
+export async function setMfaEnabled(sub: string, enabled: boolean): Promise<void> {
+  await ddb.send(
+    new UpdateCommand({
+      TableName: config.profileTable,
+      Key: { sub },
+      UpdateExpression: 'SET mfaEnabled = :mfa, mfaUpdatedAt = :at, updatedAt = :at',
+      ConditionExpression: 'attribute_exists(#sub)',
+      ExpressionAttributeNames: { '#sub': 'sub' },
+      ExpressionAttributeValues: { ':mfa': enabled, ':at': new Date().toISOString() },
+    }),
+  );
 }
 
 export interface ProfileChanges {

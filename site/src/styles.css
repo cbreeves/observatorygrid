@@ -609,3 +609,16 @@ a:focus-visible {
     display: none;
   }
 }
+
+.qr {
+  display: block;
+  padding: 0.5rem;
+  border-radius: 0.5rem;
+  background: #ffffff;
+}
+
+.secret {
+  color: var(--heading);
+  letter-spacing: 0.05em;
+  word-break: break-all;
+}

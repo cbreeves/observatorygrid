@@ -25,6 +25,11 @@ export async function apiFetch<T>(path: string, init: { method?: string; body?: 
     throw new ApiError(0, 'network', 'Could not reach ObservatoryGrid. Check your connection and try again.');
   }
 
+  // Anything other than JSON (for example index.html served by a CDN fallback
+  // when the API is not deployed) is an error, never a successful result.
+  if (!(response.headers.get('content-type') ?? '').includes('application/json')) {
+    throw new ApiError(response.status || 502, 'unavailable', 'ObservatoryGrid accounts are not available right now. Please try again later.');
+  }
   const data = await response.json().catch(() => ({}));
   if (!response.ok) {
     throw new ApiError(response.status, data.error ?? 'error', data.message ?? 'Something went wrong. Please try again.');
@@ -39,6 +44,9 @@ export interface TokenResponse {
   expiresAt: number;
 }
 
+/** /auth/login answers with tokens, or with a handle for the MFA code step. */
+export type LoginResponse = TokenResponse | { next: 'mfa'; challenge: string };
+
 export interface Profile {
   email: string;
   emailVerified: boolean;
@@ -46,6 +54,7 @@ export interface Profile {
   familyName: string;
   initials: string;
   provider: string;
+  mfaEnabled: boolean;
   commsOptIn: boolean;
   commsUpdatedAt: string | null;
   createdAt: string;

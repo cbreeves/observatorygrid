@@ -10,55 +10,54 @@ CloudFormation templates for ObservatoryGrid:
 | `identity.yaml` | `us-east-2` | Cognito user pool (email sign-in, mail through SES), optional Google/Facebook/Apple federation, and a confidential app client whose secret is kept in Secrets Manager. |
 | `artifacts.yaml` | `us-east-2` | Private bucket for packaged Lambda code. |
 | `api.yaml` | `us-east-2` | HTTP API, auth/profile/authorizer Lambdas, KMS keys (RSA for JWE, symmetric for data), and DynamoDB tables for profiles and sessions. |
+| `deploy.py` | | Runs the deployment steps below. |
 
-Commands below use the `ObservatoryGrid-AdminAccess` profile. Credentials stay in
-your local AWS configuration. Run them from the repository root.
+`deploy.py` runs every deployment step below. It uses only the Python standard
+library and the AWS CLI, with the `ObservatoryGrid-AdminAccess` profile unless
+`AWS_PROFILE` or `--profile` says otherwise. Credentials stay in your local AWS
+configuration. Run it from the repository root:
+
+```sh
+python3 infrastructure/deploy.py <step> [<step> ...] [options]
+```
+
+Steps run in the order given. Each prints the `aws` and `npm` commands it runs,
+so the commands themselves live in one place. Keep this README in step with the
+script.
+
+| Option | Effect |
+| --- | --- |
+| `--dry-run` | Print the commands that would change anything (deploys, uploads, local builds) without running them. Read-only lookups still run. |
+| `--review` | Create each change set without executing it (`--no-execute-changeset`), for review in the console. |
+| `--wait` | Wait for SES verification (up to `--wait-minutes`, default 30). |
+
+`python3 infrastructure/deploy.py lint` validates the templates with `cfn-lint`,
+ignoring W3002 (`api.yaml`'s local code paths, which the `api` step packages).
 
 ## Deploy
 
 ```sh
-export AWS_PROFILE=ObservatoryGrid-AdminAccess
-ZONE_ID=$(aws route53 list-hosted-zones-by-name --dns-name observatorygrid.space \
-  --query 'HostedZones[?Name==`observatorygrid.space.` && Config.PrivateZone==`false`].Id | [0]' --output text | cut -d/ -f3)
-echo "Hosted zone: $ZONE_ID"   # must start with Z; stop here if it is empty or None
-
-aws cloudformation deploy --region us-east-1 \
-  --stack-name observatorygrid-certificate \
-  --template-file infrastructure/certificate.yaml \
-  --parameter-overrides HostedZoneId="$ZONE_ID" \
-  --tags Project=ObservatoryGrid ManagedBy=CloudFormation
-
-CERT_ARN=$(aws cloudformation describe-stacks --region us-east-1 \
-  --stack-name observatorygrid-certificate \
-  --query "Stacks[0].Outputs[?OutputKey=='CertificateArn'].OutputValue" --output text)
-
-aws cloudformation deploy --region us-east-2 \
-  --stack-name observatorygrid-hosting \
-  --template-file infrastructure/hosting.yaml \
-  --parameter-overrides HostedZoneId="$ZONE_ID" CertificateArn="$CERT_ARN" \
-  --tags Project=ObservatoryGrid ManagedBy=CloudFormation
+python3 infrastructure/deploy.py certificate hosting
 ```
 
-Add `--no-execute-changeset` to review a change set before applying it. Validate
-locally with `cfn-lint infrastructure/*.yaml`.
+`certificate` looks up the public hosted zone for `observatorygrid.space` and
+stops if it cannot find one, then deploys the certificate in `us-east-1`.
+`hosting` reads the certificate ARN from that stack. It also passes the API
+stack's origin once that stack exists; otherwise `/api/*` routing keeps its
+current setting.
 
 ## Publish the site
 
 ```sh
-output() {
-  aws cloudformation describe-stacks --region us-east-2 --stack-name observatorygrid-hosting \
-    --query "Stacks[0].Outputs[?OutputKey=='$1'].OutputValue" --output text
-}
-
-npm --prefix site ci
-npm --prefix site run build
-aws s3 sync site/dist/ "s3://$(output SiteBucketName)/" --delete
-aws cloudfront create-invalidation --distribution-id "$(output CloudFrontDistributionId)" --paths '/*'
+python3 infrastructure/deploy.py site
 ```
 
-The site is a React single-page app. CloudFront answers any path without a
-matching object (S3 returns 403 to OAC requests for missing keys) with
-`/index.html` and status 200, and the app's router renders the page or its
+This runs `npm ci` and the build in `site/`, syncs `site/dist/` to the bucket
+with `--delete`, and invalidates `/*`. `foundation` runs `certificate hosting
+site` in one go.
+
+The site is a React single-page app. The viewer-request function serves
+`/index.html` for page routes, and the app's router renders the page or its
 own not-found view.
 
 ## Application stacks
@@ -66,19 +65,18 @@ own not-found view.
 The application adds registration and sign-in (email/password on the site's
 own pages, or Google, Facebook, or Apple), a profile page, and an email opt-in.
 Deploy in this order. Each step builds on the exports of the one before.
+`app` runs `email identity artifacts api hosting site`; with `--wait` it
+pauses for SES verification before `identity`.
+
+```sh
+python3 infrastructure/deploy.py app --wait
+```
 
 ### 1. Email (SES)
 
 ```sh
-aws cloudformation deploy --region us-east-2 \
-  --stack-name observatorygrid-email \
-  --template-file infrastructure/email.yaml \
-  --parameter-overrides HostedZoneId="$ZONE_ID" \
-  --tags Project=ObservatoryGrid ManagedBy=CloudFormation
-
-# Wait for DKIM to verify (usually minutes) before deploying identity.yaml.
-aws sesv2 get-email-identity --region us-east-2 --email-identity observatorygrid.space \
-  --query '{verified:VerifiedForSendingStatus,dkim:DkimAttributes.Status,mailFrom:MailFromAttributes.MailFromDomainStatus}'
+python3 infrastructure/deploy.py email
+python3 infrastructure/deploy.py email-status --wait   # until DKIM verifies, usually minutes
 ```
 
 The account's SES is in the **sandbox** in `us-east-2`: it can only send to
@@ -93,8 +91,9 @@ add `_dmarc` when you are ready, since it affects Google-sent mail too.
 
 ### 2. Social providers (optional, any subset)
 
-Create each provider's app first. Use this redirect URI for all of them (it is
-also the identity stack's `SocialRedirectUri` output):
+Create each provider's app first. Use this redirect URI for all of them (the
+`identity` step prints it, and it is the identity stack's `SocialRedirectUri`
+output):
 `https://observatorygrid.auth.us-east-2.amazoncognito.com/oauth2/idpresponse`.
 
 | Provider | Console setup | Secret to store in `us-east-2` |
@@ -111,18 +110,23 @@ aws secretsmanager create-secret --region us-east-2 --name observatorygrid/idp/g
 ### 3. Identity (Cognito)
 
 ```sh
-aws cloudformation deploy --region us-east-2 \
-  --stack-name observatorygrid-identity \
-  --template-file infrastructure/identity.yaml \
-  --parameter-overrides EnableGoogle=false EnableFacebook=false EnableApple=false \
-  --tags Project=ObservatoryGrid ManagedBy=CloudFormation
+python3 infrastructure/deploy.py identity
 ```
 
-To turn a provider on, redeploy with, for example,
-`EnableGoogle=true GoogleClientId=<id>`, or
-`EnableApple=true AppleServicesId=<id> AppleTeamId=<team> AppleKeyId=<key>`.
-`CognitoDomainPrefix` (default `observatorygrid`) must be globally unused. If
-it is taken, the redirect URIs above change with it.
+The step refuses to run until SES is verified for sending (add `--wait` to
+wait). With no provider options, social providers keep their current setting
+(off when the stack is first created). To turn one on, pass its IDs; the step
+checks that its secret exists first:
+
+```sh
+python3 infrastructure/deploy.py identity --google-client-id <id>
+python3 infrastructure/deploy.py identity --facebook-app-id <id>
+python3 infrastructure/deploy.py identity --apple-services-id <id> --apple-team-id <team> --apple-key-id <key>
+python3 infrastructure/deploy.py identity --disable-provider facebook
+```
+
+`--cognito-domain-prefix` (template default `observatorygrid`) must be
+globally unused. If it is taken, the redirect URIs above change with it.
 
 The user pool has deletion protection and `DeletionPolicy: Retain`. Changing
 `UsernameAttributes` or the schema replaces the pool and every account in it.
@@ -130,48 +134,28 @@ The user pool has deletion protection and `DeletionPolicy: Retain`. Changing
 ### 4. Artifacts bucket
 
 ```sh
-aws cloudformation deploy --region us-east-2 \
-  --stack-name observatorygrid-artifacts \
-  --template-file infrastructure/artifacts.yaml \
-  --tags Project=ObservatoryGrid ManagedBy=CloudFormation
+python3 infrastructure/deploy.py artifacts
 ```
 
 ### 5. API
 
 ```sh
-npm --prefix api ci
-npm --prefix api test
-npm --prefix api run build
-
-ARTIFACTS=$(aws cloudformation describe-stacks --region us-east-2 --stack-name observatorygrid-artifacts \
-  --query "Stacks[0].Outputs[?OutputKey=='ArtifactsBucketName'].OutputValue" --output text)
-
-aws cloudformation package --region us-east-2 \
-  --template-file infrastructure/api.yaml \
-  --s3-bucket "$ARTIFACTS" --s3-prefix api \
-  --output-template-file api/dist/api.packaged.yaml
-
-aws cloudformation deploy --region us-east-2 \
-  --stack-name observatorygrid-api \
-  --template-file api/dist/api.packaged.yaml \
-  --capabilities CAPABILITY_IAM \
-  --tags Project=ObservatoryGrid ManagedBy=CloudFormation
+python3 infrastructure/deploy.py api
 ```
+
+This runs `npm ci`, the tests, and the esbuild bundle in `api/`, packages
+`api.yaml` into the artifacts bucket (`api/dist/api.packaged.yaml`), and
+deploys it with `CAPABILITY_IAM`. `--authorizer-cache-seconds` sets how long
+API Gateway caches authorizer results (template default 0).
 
 ### 6. Route `/api/*` through CloudFront
 
-Redeploy the hosting stack with the API's origin domain, then publish the site:
-
 ```sh
-API_ORIGIN=$(aws cloudformation describe-stacks --region us-east-2 --stack-name observatorygrid-api \
-  --query "Stacks[0].Outputs[?OutputKey=='ApiOriginDomainName'].OutputValue" --output text)
-
-aws cloudformation deploy --region us-east-2 \
-  --stack-name observatorygrid-hosting \
-  --template-file infrastructure/hosting.yaml \
-  --parameter-overrides HostedZoneId="$ZONE_ID" CertificateArn="$CERT_ARN" ApiOriginDomainName="$API_ORIGIN" \
-  --tags Project=ObservatoryGrid ManagedBy=CloudFormation
+python3 infrastructure/deploy.py hosting site
 ```
+
+Now that the API stack exists, `hosting` passes its origin domain, and the
+distribution gains the `/api/*` behavior.
 
 ### How sign-in and the encrypted tokens work
 
@@ -192,6 +176,12 @@ aws cloudformation deploy --region us-east-2 \
   result is not cached by default (`AuthorizerCacheSeconds=0`).
 - State-changing auth routes require an `x-og-request` header and a matching
   `Origin`, on top of `SameSite=Lax`.
+- Two-factor authentication is optional TOTP (authenticator apps) for
+  email/password accounts; social sign-ins rely on the provider's own MFA.
+  Users turn it on from the profile page (QR code, then a confirming code).
+  At sign-in, Cognito's MFA challenge session stays in the auth table behind a
+  random handle, valid for 5 minutes and 5 code attempts. Turning MFA off
+  requires the password and a current code.
 - Profiles (names, provider, email-consent history) live in the profile table,
   keyed by Cognito `sub`. Opting in also writes the address to the SES contact
   list's `updates` topic, which defaults to opted out.
@@ -250,7 +240,7 @@ destroy until the hosting stack finishes deploying, typically 15–30 minutes.
    and review the plan before confirming. The old KMS key enters its 30-day
    pending-deletion window; its alias is released immediately.
 
-4. Deploy both stacks and publish the site as described above.
+4. Deploy and publish with `python3 infrastructure/deploy.py foundation`.
 
 5. Remove the worktree (`git worktree remove ../observatorygrid-terraform`) and
    delete `infrastructure/terraform.tfstate` and `infrastructure/.terraform/`.

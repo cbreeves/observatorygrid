@@ -3,6 +3,7 @@ import { Navigate, useNavigate } from 'react-router';
 import { useAuth } from '../auth/AuthContext';
 import { usePageTitle } from '../usePageTitle';
 import { ApiError, type Profile as ProfileData } from '../auth/api';
+import MfaPanel from '../components/MfaPanel';
 
 const PROVIDER_NAMES: Record<string, string> = {
   Cognito: 'Email and password',
@@ -103,6 +104,8 @@ export default function Profile() {
           <button className="button" type="submit" disabled={busy}>Save name</button>
         </form>
       </section>
+
+      <MfaPanel profile={profile} onChange={setProfile} />
 
       <section className="panel">
         <h2>Email communications</h2>

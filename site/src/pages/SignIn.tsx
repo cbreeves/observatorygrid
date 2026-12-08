@@ -5,7 +5,7 @@ import { usePageTitle } from '../usePageTitle';
 import { ApiError, apiFetch } from '../auth/api';
 import SocialButtons from '../components/SocialButtons';
 
-type Mode = 'signin' | 'forgot' | 'reset';
+type Mode = 'signin' | 'forgot' | 'reset' | 'mfa';
 
 const SOCIAL_ERRORS: Record<string, string> = {
   cancelled: 'Sign-in was cancelled.',
@@ -16,13 +16,14 @@ const SOCIAL_ERRORS: Record<string, string> = {
 
 export default function SignIn() {
   usePageTitle('Sign in');
-  const { status, signIn } = useAuth();
+  const { status, signIn, completeMfa } = useAuth();
   const navigate = useNavigate();
   const [params] = useSearchParams();
   const [mode, setMode] = useState<Mode>('signin');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [code, setCode] = useState('');
+  const [challenge, setChallenge] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(SOCIAL_ERRORS[params.get('error') ?? ''] ?? null);
   const [info, setInfo] = useState<string | null>(
     params.get('confirmed') ? 'Your email is confirmed. Sign in to continue.' : null,
@@ -38,7 +39,12 @@ export default function SignIn() {
     try {
       await action();
     } catch (err) {
-      if (err instanceof ApiError && err.code === 'unconfirmed') {
+      if (err instanceof ApiError && err.code === 'mfa_expired') {
+        setChallenge(null);
+        setCode('');
+        setMode('signin');
+        setError(err.message);
+      } else if (err instanceof ApiError && err.code === 'unconfirmed') {
         // Send a fresh code and finish confirmation on the registration page.
         await apiFetch('/auth/resend', { body: { email } }).catch(() => undefined);
         navigate('/register', { state: { confirmEmail: email } });
@@ -50,10 +56,28 @@ export default function SignIn() {
     }
   }
 
+  /** Signs in, or moves to the code step when the account has MFA on. */
+  async function signInOrChallenge() {
+    const mfa = await signIn(email, password);
+    setPassword('');
+    if (mfa) {
+      setChallenge(mfa.challenge);
+      setCode('');
+      setMode('mfa');
+      return;
+    }
+    navigate('/profile', { replace: true });
+  }
+
   const submitSignIn = (e: FormEvent) => {
     e.preventDefault();
+    void run(signInOrChallenge);
+  };
+
+  const submitMfa = (e: FormEvent) => {
+    e.preventDefault();
     void run(async () => {
-      await signIn(email, password);
+      await completeMfa(challenge!, code.replace(/\s/g, ''));
       navigate('/profile', { replace: true });
     });
   };
@@ -72,14 +96,37 @@ export default function SignIn() {
     e.preventDefault();
     void run(async () => {
       await apiFetch('/auth/reset', { body: { email, code: code.trim(), password } });
-      await signIn(email, password);
-      navigate('/profile', { replace: true });
+      await signInOrChallenge();
     });
   };
 
   return (
     <div className="page auth-page">
-      <h1>{mode === 'signin' ? 'Sign in' : 'Reset your password'}</h1>
+      <h1>{mode === 'signin' ? 'Sign in' : mode === 'mfa' ? 'Enter your code' : 'Reset your password'}</h1>
+
+      {mode === 'mfa' && (
+        <form className="form" onSubmit={submitMfa}>
+          <p>Open your authenticator app and enter the 6-digit code for ObservatoryGrid.</p>
+          <label>
+            Authentication code
+            <input
+              required
+              autoFocus
+              inputMode="numeric"
+              autoComplete="one-time-code"
+              pattern="[0-9 ]{6,7}"
+              maxLength={7}
+              value={code}
+              onChange={(e) => setCode(e.target.value)}
+            />
+          </label>
+          {error && <p className="error" role="alert">{error}</p>}
+          <button className="button" type="submit" disabled={busy}>{busy ? 'Verifying…' : 'Verify and sign in'}</button>
+          <button className="link-button" type="button" onClick={() => { setChallenge(null); setError(null); setMode('signin'); }}>
+            Start over
+          </button>
+        </form>
+      )}
 
       {mode === 'signin' && (
         <>

@@ -111,7 +111,10 @@ Resources:
       AutoVerifiedAttributes: [email]
       UserAttributeUpdateSettings:
         AttributesRequireVerificationBeforeUpdate: [email]
-      MfaConfiguration: 'OFF'
+      # Optional TOTP (authenticator apps), enrolled from the profile page.
+      # Applies to email/password sign-in; social providers handle their own MFA.
+      MfaConfiguration: OPTIONAL
+      EnabledMfas: [SOFTWARE_TOKEN_MFA]
       Policies:
         PasswordPolicy:
           MinimumLength: 12
@@ -235,7 +238,8 @@ Resources:
         - ALLOW_REFRESH_TOKEN_AUTH
       PreventUserExistenceErrors: ENABLED
       EnableTokenRevocation: true
-      AuthSessionValidity: 3
+      # Minutes a sign-in may wait at the MFA step; the auth Lambda's MFA_CHALLENGE_SECONDS matches.
+      AuthSessionValidity: 5
       AccessTokenValidity: 15
       IdTokenValidity: 15
       RefreshTokenValidity: 30

@@ -58,6 +58,7 @@ export default function Register() {
         return;
       }
       // The password is still in memory from the previous step; sign straight in.
+      // (A brand-new account has no MFA, so signIn completes here.)
       await signIn(form.email, form.password);
       setForm((f) => ({ ...f, password: '' }));
       navigate('/profile', { replace: true });

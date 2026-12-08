@@ -1,5 +1,6 @@
 import apiSecurityArchitectures from './api-security-architectures.html?raw';
 import apiSecurityFoundations from './api-security-foundations.html?raw';
+import apiSecurityObservatoryGrid from './api-security-observatorygrid.html?raw';
 // import foundation from './establishing-the-static-foundation.html?raw';
 import foundationCloudFormation from './establishing-the-foundation-with-cloudformation.html?raw';
 
@@ -14,6 +15,14 @@ export interface Post {
 
 // Newest first. Each post body is a trusted HTML fragment authored in this repository.
 export const posts: Post[] = [
+  {
+    slug: 'api-security-observatorygrid',
+    title: 'API Security on AWS: The ObservatoryGrid Architecture',
+    description:
+      'The requirements, pattern selections, AWS design, and CloudFormation infrastructure behind ObservatoryGrid registration, sign-in, and profiles: server-side Cognito exchange, KMS-backed encrypted JWTs, and opt-in email.',
+    published: '2026-12-08',
+    html: apiSecurityObservatoryGrid,
+  },
   {
     slug: 'api-security-architectures',
     title: 'API Security on AWS: Beyond Stateless Authorization',

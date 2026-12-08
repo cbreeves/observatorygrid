@@ -84,6 +84,7 @@ function view(p: Profile) {
     familyName: p.familyName,
     initials: initials(p),
     provider: p.provider,
+    mfaEnabled: p.mfaEnabled === true,
     commsOptIn: p.commsOptIn,
     commsUpdatedAt: p.commsUpdatedAt ?? null,
     createdAt: p.createdAt,

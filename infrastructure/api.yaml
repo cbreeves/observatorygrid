@@ -197,7 +197,11 @@ Resources:
                 Resource: !Sub ${AuthLogGroup.Arn}:*
               - Sid: CognitoAdminSignIn
                 Effect: Allow
-                Action: cognito-idp:AdminInitiateAuth
+                Action:
+                  - cognito-idp:AdminInitiateAuth
+                  - cognito-idp:AdminRespondToAuthChallenge
+                  - cognito-idp:AdminGetUser
+                  - cognito-idp:AdminSetUserMFAPreference
                 Resource: !ImportValue observatorygrid-user-pool-arn
               - Sid: ClientSecret
                 Effect: Allow
@@ -205,11 +209,11 @@ Resources:
                 Resource: !ImportValue observatorygrid-user-pool-client-secret-arn
               - Sid: Sessions
                 Effect: Allow
-                Action: [dynamodb:GetItem, dynamodb:PutItem, dynamodb:DeleteItem]
+                Action: [dynamodb:GetItem, dynamodb:PutItem, dynamodb:UpdateItem, dynamodb:DeleteItem]
                 Resource: !GetAtt AuthTable.Arn
               - Sid: ProfileOnSignIn
                 Effect: Allow
-                Action: dynamodb:UpdateItem
+                Action: [dynamodb:GetItem, dynamodb:UpdateItem]
                 Resource: !GetAtt ProfileTable.Arn
               - Sid: SealRefreshTokens
                 Effect: Allow
@@ -368,7 +372,7 @@ Resources:
   Stage:
     Type: AWS::ApiGatewayV2::Stage
     # RouteSettings can only name routes that already exist.
-    DependsOn: [RegisterRoute, ResendRoute, ForgotRoute, LoginRoute]
+    DependsOn: [RegisterRoute, ResendRoute, ForgotRoute, LoginRoute, MfaChallengeRoute]
     Properties:
       ApiId: !Ref HttpApi
       StageName: $default
@@ -382,6 +386,7 @@ Resources:
         POST /api/auth/resend: { ThrottlingBurstLimit: 5, ThrottlingRateLimit: 1 }
         POST /api/auth/forgot: { ThrottlingBurstLimit: 5, ThrottlingRateLimit: 1 }
         POST /api/auth/login: { ThrottlingBurstLimit: 20, ThrottlingRateLimit: 5 }
+        POST /api/auth/mfa/challenge: { ThrottlingBurstLimit: 20, ThrottlingRateLimit: 5 }
       AccessLogSettings:
         DestinationArn: !GetAtt AccessLogGroup.Arn
         Format: >-
@@ -460,6 +465,30 @@ Resources:
     Properties:
       ApiId: !Ref HttpApi
       RouteKey: POST /api/auth/reset
+      Target: !Sub integrations/${AuthIntegration}
+  MfaChallengeRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: POST /api/auth/mfa/challenge
+      Target: !Sub integrations/${AuthIntegration}
+  MfaSetupRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: POST /api/auth/mfa/setup
+      Target: !Sub integrations/${AuthIntegration}
+  MfaVerifyRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: POST /api/auth/mfa/verify
+      Target: !Sub integrations/${AuthIntegration}
+  MfaDisableRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: POST /api/auth/mfa/disable
       Target: !Sub integrations/${AuthIntegration}
   RefreshRoute:
     Type: AWS::ApiGatewayV2::Route

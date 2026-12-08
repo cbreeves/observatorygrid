@@ -1,5 +1,10 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { ApiError, apiFetch, type Profile, type TokenResponse } from './api';
+import { ApiError, apiFetch, type LoginResponse, type Profile, type TokenResponse } from './api';
+
+/** Returned by signIn when the account has MFA on: pass `challenge` to completeMfa with the user's code. */
+export interface MfaRequired {
+  challenge: string;
+}
 
 type Status = 'loading' | 'signedOut' | 'signedIn';
 
@@ -10,7 +15,8 @@ interface AuthValue {
   profileError: string | null;
   /** Calls an authenticated API route with the current JWE, refreshing once on 401. */
   call<T>(path: string, init?: { method?: string; body?: unknown }): Promise<T>;
-  signIn(email: string, password: string): Promise<void>;
+  signIn(email: string, password: string): Promise<MfaRequired | null>;
+  completeMfa(challenge: string, code: string): Promise<void>;
   signOut(): Promise<void>;
   setProfile(profile: Profile): void;
 }
@@ -95,8 +101,18 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   );
 
   const signIn = useCallback(
-    async (email: string, password: string) => {
-      await accept(await apiFetch<TokenResponse>('/auth/login', { body: { email, password } }));
+    async (email: string, password: string): Promise<MfaRequired | null> => {
+      const result = await apiFetch<LoginResponse>('/auth/login', { body: { email, password } });
+      if ('challenge' in result) return { challenge: result.challenge };
+      await accept(result);
+      return null;
+    },
+    [accept],
+  );
+
+  const completeMfa = useCallback(
+    async (challenge: string, code: string) => {
+      await accept(await apiFetch<TokenResponse>('/auth/mfa/challenge', { body: { challenge, code } }));
     },
     [accept],
   );
@@ -110,8 +126,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [signedOut]);
 
   const value = useMemo(
-    () => ({ status, profile, profileError, call, signIn, signOut, setProfile }),
-    [status, profile, profileError, call, signIn, signOut],
+    () => ({ status, profile, profileError, call, signIn, completeMfa, signOut, setProfile }),
+    [status, profile, profileError, call, signIn, completeMfa, signOut],
   );
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }
