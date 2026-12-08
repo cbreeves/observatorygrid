@@ -298,12 +298,13 @@ Outputs:
     Description: Register this redirect URI with Google, Facebook, and Apple.
     Value: !Sub https://${CognitoDomainPrefix}.auth.${AWS::Region}.amazoncognito.com/oauth2/idpresponse
   EnabledProviders:
-    Description: Sign-in options; always starts with cognito so the export is never empty.
+    Description: >-
+      Sign-in options, for reference only. Not exported: the auth Lambda reads
+      them from the app client at run time, so changing providers needs no API
+      redeploy (an imported export could not change).
     Value: !Join
       - ','
       - - cognito
         - !If [HasGoogle, google, !Ref AWS::NoValue]
         - !If [HasFacebook, facebook, !Ref AWS::NoValue]
         - !If [HasApple, apple, !Ref AWS::NoValue]
-    Export:
-      Name: observatorygrid-enabled-providers

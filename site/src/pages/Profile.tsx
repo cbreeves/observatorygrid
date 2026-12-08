@@ -3,6 +3,7 @@ import { Navigate, useNavigate } from 'react-router';
 import { useAuth } from '../auth/AuthContext';
 import { usePageTitle } from '../usePageTitle';
 import { ApiError, type Profile as ProfileData } from '../auth/api';
+import DeleteAccountPanel from '../components/DeleteAccountPanel';
 import MfaPanel from '../components/MfaPanel';
 
 const PROVIDER_NAMES: Record<string, string> = {
@@ -127,6 +128,8 @@ export default function Profile() {
           <p className="hint">Last changed {dateFormat.format(new Date(profile.commsUpdatedAt))}.</p>
         )}
       </section>
+
+      <DeleteAccountPanel profile={profile} />
 
       <button className="button button-quiet" type="button" onClick={() => void doSignOut()}>Sign out</button>
     </div>

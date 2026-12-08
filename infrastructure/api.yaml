@@ -28,8 +28,11 @@ Parameters:
       up to that long after its expiry.
   LogRetentionDays:
     Type: Number
-    Default: 90
+    Default: 30
     AllowedValues: [30, 60, 90, 180, 365]
+    Description: >-
+      Days to keep function and access logs (access logs hold IP addresses).
+      The privacy policy promises removal within 30 days of account deletion.
 
 Resources:
   # ---------------------------------------------------------------- KMS keys
@@ -120,6 +123,8 @@ Resources:
         KMSMasterKeyId: !Ref DataKey
       PointInTimeRecoverySpecification:
         PointInTimeRecoveryEnabled: true
+        # The privacy policy promises deleted accounts leave backups within 30 days.
+        RecoveryPeriodInDays: 30
       DeletionProtectionEnabled: true
 
   AuthTable:
@@ -135,9 +140,19 @@ Resources:
       AttributeDefinitions:
         - AttributeName: pk
           AttributeType: S
+        - AttributeName: sub
+          AttributeType: S
       KeySchema:
         - AttributeName: pk
           KeyType: HASH
+      # Session records by user, so account deletion can end every session.
+      GlobalSecondaryIndexes:
+        - IndexName: by-sub
+          KeySchema:
+            - AttributeName: sub
+              KeyType: HASH
+          Projection:
+            ProjectionType: KEYS_ONLY
       TimeToLiveSpecification:
         AttributeName: ttl
         Enabled: true
@@ -202,6 +217,11 @@ Resources:
                   - cognito-idp:AdminRespondToAuthChallenge
                   - cognito-idp:AdminGetUser
                   - cognito-idp:AdminSetUserMFAPreference
+                  # Lists the app client's enabled social providers at run time.
+                  - cognito-idp:DescribeUserPoolClient
+                  # Account deletion.
+                  - cognito-idp:AdminUserGlobalSignOut
+                  - cognito-idp:AdminDeleteUser
                 Resource: !ImportValue observatorygrid-user-pool-arn
               - Sid: ClientSecret
                 Effect: Allow
@@ -211,10 +231,20 @@ Resources:
                 Effect: Allow
                 Action: [dynamodb:GetItem, dynamodb:PutItem, dynamodb:UpdateItem, dynamodb:DeleteItem]
                 Resource: !GetAtt AuthTable.Arn
-              - Sid: ProfileOnSignIn
+              - Sid: SessionsByUser
                 Effect: Allow
-                Action: [dynamodb:GetItem, dynamodb:UpdateItem]
+                Action: dynamodb:Query
+                Resource: !Sub ${AuthTable.Arn}/index/by-sub
+              - Sid: ProfileOnSignInAndDeletion
+                Effect: Allow
+                Action: [dynamodb:GetItem, dynamodb:UpdateItem, dynamodb:DeleteItem]
                 Resource: !GetAtt ProfileTable.Arn
+              - Sid: UnsubscribeOnDeletion
+                Effect: Allow
+                Action: ses:DeleteContact
+                Resource: !Sub
+                  - arn:${AWS::Partition}:ses:${AWS::Region}:${AWS::AccountId}:contact-list/${List}
+                  - List: !ImportValue observatorygrid-email-contact-list
               - Sid: SealRefreshTokens
                 Effect: Allow
                 Action: [kms:Encrypt, kms:Decrypt]
@@ -311,11 +341,11 @@ Resources:
           USER_POOL_CLIENT_ID: !ImportValue observatorygrid-user-pool-client-id
           USER_POOL_CLIENT_SECRET_ARN: !ImportValue observatorygrid-user-pool-client-secret-arn
           COGNITO_DOMAIN: !ImportValue observatorygrid-cognito-domain
-          ENABLED_PROVIDERS: !ImportValue observatorygrid-enabled-providers
           AUTH_TABLE: !Ref AuthTable
           PROFILE_TABLE: !Ref ProfileTable
           DATA_KEY_ID: !GetAtt DataKey.Arn
           JWE_KEY_ID: !GetAtt JweKey.Arn
+          CONTACT_LIST: !ImportValue observatorygrid-email-contact-list
           SESSION_DAYS: '30'
 
   AuthorizerFunction:
@@ -372,7 +402,7 @@ Resources:
   Stage:
     Type: AWS::ApiGatewayV2::Stage
     # RouteSettings can only name routes that already exist.
-    DependsOn: [RegisterRoute, ResendRoute, ForgotRoute, LoginRoute, MfaChallengeRoute]
+    DependsOn: [RegisterRoute, ResendRoute, ForgotRoute, LoginRoute, MfaChallengeRoute, DeleteAccountRoute]
     Properties:
       ApiId: !Ref HttpApi
       StageName: $default
@@ -387,6 +417,7 @@ Resources:
         POST /api/auth/forgot: { ThrottlingBurstLimit: 5, ThrottlingRateLimit: 1 }
         POST /api/auth/login: { ThrottlingBurstLimit: 20, ThrottlingRateLimit: 5 }
         POST /api/auth/mfa/challenge: { ThrottlingBurstLimit: 20, ThrottlingRateLimit: 5 }
+        POST /api/auth/account/delete: { ThrottlingBurstLimit: 5, ThrottlingRateLimit: 1 }
       AccessLogSettings:
         DestinationArn: !GetAtt AccessLogGroup.Arn
         Format: >-
@@ -489,6 +520,12 @@ Resources:
     Properties:
       ApiId: !Ref HttpApi
       RouteKey: POST /api/auth/mfa/disable
+      Target: !Sub integrations/${AuthIntegration}
+  DeleteAccountRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: POST /api/auth/account/delete
       Target: !Sub integrations/${AuthIntegration}
   RefreshRoute:
     Type: AWS::ApiGatewayV2::Route

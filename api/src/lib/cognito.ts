@@ -1,5 +1,5 @@
 import { createHmac } from 'node:crypto';
-import { CognitoIdentityProviderClient } from '@aws-sdk/client-cognito-identity-provider';
+import { CognitoIdentityProviderClient, DescribeUserPoolClientCommand } from '@aws-sdk/client-cognito-identity-provider';
 import { GetSecretValueCommand, SecretsManagerClient } from '@aws-sdk/client-secrets-manager';
 import { CognitoJwtVerifier } from 'aws-jwt-verify';
 import { config } from './config.ts';
@@ -18,6 +18,26 @@ export function getClientSecret(): Promise<string> {
       return out.SecretString;
     });
   return clientSecret;
+}
+
+const PROVIDER_TTL_MS = 5 * 60 * 1000;
+let supported: { names: Promise<string[]>; expires: number } | undefined;
+
+/**
+ * Identity providers enabled on the app client (for example COGNITO, Google),
+ * read from Cognito rather than from a stack export so that turning a provider
+ * on in identity.yaml needs no API redeploy. Cached for five minutes; a failed
+ * lookup is not cached.
+ */
+export function supportedIdentityProviders(): Promise<string[]> {
+  if (!supported || Date.now() >= supported.expires) {
+    const names = cognito
+      .send(new DescribeUserPoolClientCommand({ UserPoolId: config.userPoolId, ClientId: config.clientId }))
+      .then((out) => out.UserPoolClient?.SupportedIdentityProviders ?? []);
+    names.catch(() => { supported = undefined; });
+    supported = { names, expires: Date.now() + PROVIDER_TTL_MS };
+  }
+  return supported.names;
 }
 
 /** SECRET_HASH = Base64(HMAC-SHA256(clientSecret, username + clientId)). */

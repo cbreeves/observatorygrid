@@ -1,9 +1,12 @@
 import type { ReactNode } from 'react';
 import { Navigate, Route, Routes } from 'react-router';
 import BlogNav from './components/BlogNav';
+import Footer from './components/Footer';
 import Header from './components/Header';
 import NotFound from './components/NotFound';
 import PostPage from './components/PostPage';
+import Privacy from './legal/Privacy';
+import Terms from './legal/Terms';
 import Landing from './pages/Landing';
 import Profile from './pages/Profile';
 import Register from './pages/Register';
@@ -32,6 +35,8 @@ export default function App() {
         <Route path="/register" element={<AppPage><Register /></AppPage>} />
         <Route path="/signin" element={<AppPage><SignIn /></AppPage>} />
         <Route path="/profile" element={<AppPage><Profile /></AppPage>} />
+        <Route path="/terms" element={<AppPage><Terms /></AppPage>} />
+        <Route path="/privacy" element={<AppPage><Privacy /></AppPage>} />
         <Route path="/blog" element={<Navigate to={`/blog/${posts[0].slug}`} replace />} />
         <Route path="/blog/:slug" element={<BlogLayout><PostPage /></BlogLayout>} />
         {/* Preserve the article's original Starlight URL. */}
@@ -41,6 +46,7 @@ export default function App() {
         />
         <Route path="*" element={<AppPage><NotFound /></AppPage>} />
       </Routes>
+      <Footer />
     </>
   );
 }

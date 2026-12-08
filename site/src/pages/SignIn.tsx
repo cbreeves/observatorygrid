@@ -3,6 +3,7 @@ import { Link, Navigate, useNavigate, useSearchParams } from 'react-router';
 import { useAuth } from '../auth/AuthContext';
 import { usePageTitle } from '../usePageTitle';
 import { ApiError, apiFetch } from '../auth/api';
+import LegalNotice from '../components/LegalNotice';
 import SocialButtons from '../components/SocialButtons';
 
 type Mode = 'signin' | 'forgot' | 'reset' | 'mfa';
@@ -178,6 +179,8 @@ export default function SignIn() {
           <button className="button" type="submit" disabled={busy}>Reset password and sign in</button>
         </form>
       )}
+
+      <LegalNotice />
 
       <p className="switch">
         New to ObservatoryGrid? <Link to="/register">Create an account</Link>

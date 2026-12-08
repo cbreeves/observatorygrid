@@ -153,7 +153,7 @@ class Deployer:
         if not shutil.which("cfn-lint"):
             raise DeployError("cfn-lint is not on PATH (pip install cfn-lint)")
         # W3002: api.yaml's local CodeUri paths are expected; the api step packages them.
-        self.run(["cfn-lint", "--ignore-checks", "W3002", *sorted(str(p.relative_to(ROOT)) for p in INFRA.glob("*.yaml"))], mutating=False)
+        self.run(["cfn-lint", "--ignore-checks", "W3002", "--", *sorted(str(p.relative_to(ROOT)) for p in INFRA.glob("*.yaml"))], mutating=False)
 
     def step_certificate(self) -> None:
         self.heading("Certificate (us-east-1)")
@@ -219,6 +219,19 @@ class Deployer:
             raise DeployError(
                 "SES is not verified for sending yet; Cognito cannot use it. "
                 "Rerun with --wait, or check with the email-status step."
+            )
+        # identity.yaml no longer exports its provider list. CloudFormation refuses
+        # to remove an export another stack still imports, so the API must be
+        # redeployed (it now reads providers from Cognito) before identity.
+        importers = self.query([
+            "aws", "cloudformation", "list-imports", "--region", REGION,
+            "--export-name", "observatorygrid-enabled-providers",
+            "--query", "Imports", "--output", "text",
+        ])
+        if importers:
+            raise DeployError(
+                f"{importers} still imports observatorygrid-enabled-providers. "
+                "Deploy the api step first (once), then identity."
             )
         a = self.args
         params: list[str] = []

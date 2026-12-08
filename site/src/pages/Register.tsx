@@ -4,6 +4,7 @@ import { useAuth } from '../auth/AuthContext';
 import { usePageTitle } from '../usePageTitle';
 import { ApiError, apiFetch } from '../auth/api';
 import CommsNotice from '../components/CommsNotice';
+import LegalNotice from '../components/LegalNotice';
 import SocialButtons from '../components/SocialButtons';
 
 type Step = 'details' | 'confirm';
@@ -128,6 +129,7 @@ export default function Register() {
       )}
 
       <CommsNotice />
+      <LegalNotice />
 
       <p className="switch">
         Already registered? <Link to="/signin">Sign in</Link>

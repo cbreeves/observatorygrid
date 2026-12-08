@@ -125,6 +125,12 @@ python3 infrastructure/deploy.py identity --apple-services-id <id> --apple-team-
 python3 infrastructure/deploy.py identity --disable-provider facebook
 ```
 
+Changing providers needs no API redeploy: the auth Lambda reads the app
+client's enabled providers from Cognito (cached for five minutes) and shows a
+button for each. Stacks deployed before this change import the old
+`observatorygrid-enabled-providers` export, which the identity template no
+longer defines; `identity` refuses to run until `api` has been redeployed once.
+
 `--cognito-domain-prefix` (template default `observatorygrid`) must be
 globally unused. If it is taken, the redirect URIs above change with it.
 
@@ -185,6 +191,12 @@ distribution gains the `/api/*` behavior.
 - Profiles (names, provider, email-consent history) live in the profile table,
   keyed by Cognito `sub`. Opting in also writes the address to the SES contact
   list's `updates` topic, which defaults to opted out.
+- Deleting an account (profile page; password accounts re-enter the password,
+  and the code if MFA is on) removes the SES contact, the profile, every
+  session (found through the auth table's `by-sub` index), and the Cognito
+  user, after a global sign-out. Point-in-time recovery is limited to 30 days
+  and logs are kept for 30 days, matching the privacy policy's promise that
+  backup copies are gone within 30 days.
 - Signing out revokes the refresh token and deletes the session. An
   already-issued JWE remains valid until its inner token expires (at most 15
   minutes); disabling a user takes effect at the next refresh.

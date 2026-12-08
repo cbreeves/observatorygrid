@@ -622,3 +622,69 @@ a:focus-visible {
   letter-spacing: 0.05em;
   word-break: break-all;
 }
+
+/* ------------------------------------------------------------ Legal pages, footer, danger zone */
+
+.legal {
+  max-width: 46rem;
+}
+
+.legal h2 {
+  margin-top: 2rem;
+  font-size: 1.2rem;
+}
+
+.legal :is(h2)[id] {
+  scroll-margin-top: calc(var(--topbar-height) + 1rem);
+}
+
+.legal .table-wrap {
+  overflow-x: auto;
+}
+
+.legal table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.legal th,
+.legal td {
+  padding: 0.5rem 0.75rem;
+  border-bottom: 1px solid var(--border);
+  text-align: left;
+  vertical-align: top;
+}
+
+.legal th {
+  color: var(--heading);
+}
+
+.legal-notice {
+  margin-top: 1rem;
+}
+
+.site-footer {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 0.5rem 1.25rem;
+  padding: 2rem 1rem;
+  border-top: 1px solid var(--border);
+  color: var(--text-muted);
+  font-size: 0.9rem;
+}
+
+.panel-danger {
+  border-color: var(--danger);
+}
+
+.button-danger {
+  border-color: var(--danger);
+  background: transparent;
+  color: var(--danger);
+}
+
+.button-danger:hover:not(:disabled) {
+  background: var(--danger);
+  color: var(--bg);
+}

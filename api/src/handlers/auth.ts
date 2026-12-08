@@ -4,11 +4,14 @@
 // (b) a short-lived JWE that wraps the Cognito access token.
 import { createHash } from 'node:crypto';
 import type { APIGatewayProxyEventV2 } from 'aws-lambda';
+import { DeleteContactCommand, SESv2Client } from '@aws-sdk/client-sesv2';
 import {
+  AdminDeleteUserCommand,
   AdminGetUserCommand,
   AdminInitiateAuthCommand,
   AdminRespondToAuthChallengeCommand,
   AdminSetUserMFAPreferenceCommand,
+  AdminUserGlobalSignOutCommand,
   AssociateSoftwareTokenCommand,
   ConfirmForgotPasswordCommand,
   ConfirmSignUpCommand,
@@ -20,15 +23,17 @@ import {
   type AuthenticationResultType,
 } from '@aws-sdk/client-cognito-identity-provider';
 import { config } from '../lib/config.ts';
-import { cognito, exchangeCode, getClientSecret, secretHash, verifyAccessToken, verifyIdToken, type TokenSet } from '../lib/cognito.ts';
+import {
+  cognito, exchangeCode, getClientSecret, secretHash, supportedIdentityProviders, verifyAccessToken, verifyIdToken, type TokenSet,
+} from '../lib/cognito.ts';
 import {
   assertSameSite, clearCookie, errorResult, getCookie, HttpError, json, readJson, redirect, setCookie, str, type Result,
 } from '../lib/http.ts';
 import { encryptJwe } from '../lib/jwe.ts';
 import { jwePublicKey } from '../lib/kms.ts';
-import { getProfile, setMfaEnabled, upsertProfileFromSignIn } from '../lib/profiles.ts';
+import { deleteProfile, getProfile, setMfaEnabled, upsertProfileFromSignIn } from '../lib/profiles.ts';
 import {
-  createSession, deleteMfaChallenge, deleteSession, loadSession, OAUTH_COOKIE, randomToken, saveMfaChallenge,
+  createSession, deleteAllSessions, deleteMfaChallenge, deleteSession, loadSession, OAUTH_COOKIE, randomToken, saveMfaChallenge,
   saveOAuthState, SESSION_COOKIE, takeOAuthState, useMfaChallenge, type Session,
 } from '../lib/sessions.ts';
 
@@ -38,6 +43,12 @@ const PROVIDERS: Record<string, string> = {
   facebook: 'Facebook',
   apple: 'SignInWithApple',
 };
+
+/** Path keys of the social providers currently enabled on the app client. */
+async function enabledProviders(): Promise<string[]> {
+  const names = await supportedIdentityProviders();
+  return Object.keys(PROVIDERS).filter((key) => names.includes(PROVIDERS[key]));
+}
 
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const TOTP_CODE = /^\d{6}$/;
@@ -50,7 +61,7 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<Result> {
   try {
     switch (event.routeKey) {
       case 'GET /api/auth/providers':
-        return json(200, { providers: config.enabledProviders.filter((p) => p in PROVIDERS) });
+        return await providers();
       case 'POST /api/auth/register':
         return await register(event);
       case 'POST /api/auth/confirm':
@@ -73,6 +84,8 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<Result> {
         return await reset(event);
       case 'POST /api/auth/refresh':
         return await refresh(event);
+      case 'POST /api/auth/account/delete':
+        return await deleteAccount(event);
       case 'POST /api/auth/logout':
         return await logout(event);
       case 'GET /api/auth/social/{provider}':
@@ -247,39 +260,87 @@ async function mfaDisable(event: APIGatewayProxyEventV2): Promise<Result> {
   const { session } = await requireSession(event);
   await requirePasswordAccount(session.sub);
 
+  if (!(await stepUp(session.username, password, code)).mfa) {
+    throw new HttpError(409, 'mfa_not_enabled', 'Two-factor authentication is not turned on for this account.');
+  }
+  await setTotp(session.username, false);
+  await setMfaEnabled(session.sub, false);
+  return json(200, { mfaEnabled: false });
+}
+
+/**
+ * Re-checks the password, and the authenticator code when MFA is on, before a
+ * sensitive change. Tokens the check issues are revoked straight away.
+ */
+async function stepUp(username: string, password: string, code: string | undefined): Promise<{ mfa: boolean }> {
   const first = await cognito.send(
     new AdminInitiateAuthCommand({
       UserPoolId: config.userPoolId,
       ClientId: config.clientId,
       AuthFlow: 'ADMIN_USER_PASSWORD_AUTH',
-      AuthParameters: { USERNAME: session.username, PASSWORD: password, SECRET_HASH: await secretHash(session.username) },
+      AuthParameters: { USERNAME: username, PASSWORD: password, SECRET_HASH: await secretHash(username) },
     }),
   );
-  if (first.ChallengeName !== 'SOFTWARE_TOKEN_MFA' || !first.Session) {
-    throw new HttpError(409, 'mfa_not_enabled', 'Two-factor authentication is not turned on for this account.');
+  let result = first.AuthenticationResult;
+  const mfa = first.ChallengeName === 'SOFTWARE_TOKEN_MFA' && !!first.Session;
+  if (mfa) {
+    if (!code) throw new HttpError(400, 'mfa_required', 'Enter the 6-digit code from your authenticator app.');
+    const second = await cognito.send(
+      new AdminRespondToAuthChallengeCommand({
+        UserPoolId: config.userPoolId,
+        ClientId: config.clientId,
+        ChallengeName: 'SOFTWARE_TOKEN_MFA',
+        Session: first.Session,
+        ChallengeResponses: { USERNAME: username, SOFTWARE_TOKEN_MFA_CODE: code, SECRET_HASH: await secretHash(username) },
+      }),
+    );
+    result = second.AuthenticationResult;
+  } else if (first.ChallengeName) {
+    throw new HttpError(409, 'challenge', 'Sign out and sign in again, then retry.');
   }
-  const second = await cognito.send(
-    new AdminRespondToAuthChallengeCommand({
-      UserPoolId: config.userPoolId,
-      ClientId: config.clientId,
-      ChallengeName: 'SOFTWARE_TOKEN_MFA',
-      Session: first.Session,
-      ChallengeResponses: {
-        USERNAME: session.username,
-        SOFTWARE_TOKEN_MFA_CODE: code,
-        SECRET_HASH: await secretHash(session.username),
-      },
-    }),
-  );
-  // The step-up sign-in issued tokens we do not need; revoke them.
-  const extra = second.AuthenticationResult?.RefreshToken;
-  if (extra) {
-    await cognito.send(new RevokeTokenCommand({ Token: extra, ClientId: config.clientId, ClientSecret: await getClientSecret() }));
+  if (result?.RefreshToken) {
+    await cognito.send(new RevokeTokenCommand({ Token: result.RefreshToken, ClientId: config.clientId, ClientSecret: await getClientSecret() }));
+  }
+  return { mfa };
+}
+
+const ses = new SESv2Client({});
+
+/**
+ * Deletes the account. Password accounts confirm with the password (and code,
+ * when MFA is on); every account confirms by typing its email address. Steps
+ * run so that a failure part-way can be retried: the Cognito user goes last,
+ * and the next sign-in would recreate a deleted profile until it does.
+ */
+async function deleteAccount(event: APIGatewayProxyEventV2): Promise<Result> {
+  assertSameSite(event);
+  const body = readJson(event);
+  const { session } = await requireSession(event);
+  const profile = await getProfile(session.sub);
+  if (!profile) throw new HttpError(404, 'no_profile', 'No profile found. Sign out and sign in again.');
+  if (str(body, 'confirmEmail', 320).toLowerCase() !== profile.email.toLowerCase()) {
+    throw new HttpError(400, 'confirm_mismatch', 'Type your email address exactly as shown to confirm.');
+  }
+  if (profile.provider === 'Cognito') {
+    const code = typeof body.code === 'string' && body.code.trim() ? totpCode(body) : undefined;
+    await stepUp(session.username, str(body, 'password', 256), code);
   }
 
-  await setTotp(session.username, false);
-  await setMfaEnabled(session.sub, false);
-  return json(200, { mfaEnabled: false });
+  try {
+    await ses.send(new DeleteContactCommand({ ContactListName: config.contactList, EmailAddress: profile.email }));
+  } catch (err) {
+    if (!(err instanceof Error && err.name === 'NotFoundException')) throw err;
+  }
+  await deleteProfile(session.sub);
+  // Revoke every refresh token, then remove the user; ignore a user already gone on retry.
+  try {
+    await cognito.send(new AdminUserGlobalSignOutCommand({ UserPoolId: config.userPoolId, Username: session.username }));
+    await cognito.send(new AdminDeleteUserCommand({ UserPoolId: config.userPoolId, Username: session.username }));
+  } catch (err) {
+    if (!(err instanceof Error && err.name === 'UserNotFoundException')) throw err;
+  }
+  await deleteAllSessions(session.sub);
+  return json(200, { deleted: true }, [clearCookie(SESSION_COOKIE)]);
 }
 
 function totpCode(body: Record<string, unknown>): string {
@@ -378,7 +439,7 @@ async function refresh(event: APIGatewayProxyEventV2): Promise<Result> {
     accessToken = await freshAccessToken(session);
   } catch (err) {
     // Revoked or expired refresh token, or a disabled user: end the session.
-    if (err instanceof Error && err.name === 'NotAuthorizedException') {
+    if (err instanceof Error && (err.name === 'NotAuthorizedException' || err.name === 'UserNotFoundException')) {
       await deleteSession(id);
       return json(401, { error: 'session_ended' }, [clearCookie(SESSION_COOKIE)]);
     }
@@ -401,9 +462,23 @@ async function logout(event: APIGatewayProxyEventV2): Promise<Result> {
   return json(200, { signedOut: true }, [clearCookie(SESSION_COOKIE)]);
 }
 
+/** Social sign-in options. If Cognito cannot be asked, offer email/password only. */
+async function providers(): Promise<Result> {
+  try {
+    return json(200, { providers: await enabledProviders() });
+  } catch (err) {
+    console.error('Could not read the app client identity providers', err);
+    return json(200, { providers: [] });
+  }
+}
+
 async function socialStart(event: APIGatewayProxyEventV2): Promise<Result> {
   const key = event.pathParameters?.provider ?? '';
-  if (!(key in PROVIDERS) || !config.enabledProviders.includes(key)) {
+  const enabled = await enabledProviders().catch((err) => {
+    console.error('Could not read the app client identity providers', err);
+    return [] as string[];
+  });
+  if (!enabled.includes(key)) {
     return redirect('/signin?error=provider');
   }
   const state = randomToken();

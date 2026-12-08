@@ -12,9 +12,6 @@ export const config = {
   get clientId() { return required('USER_POOL_CLIENT_ID'); },
   get clientSecretArn() { return required('USER_POOL_CLIENT_SECRET_ARN'); },
   get cognitoDomain() { return required('COGNITO_DOMAIN'); },
-  get enabledProviders() {
-    return (process.env.ENABLED_PROVIDERS ?? '').split(',').map((p) => p.trim()).filter(Boolean);
-  },
   get authTable() { return required('AUTH_TABLE'); },
   get profileTable() { return required('PROFILE_TABLE'); },
   get dataKeyId() { return required('DATA_KEY_ID'); },

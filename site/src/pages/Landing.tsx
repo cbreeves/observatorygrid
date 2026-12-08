@@ -1,4 +1,4 @@
-import { Link } from 'react-router';
+import { Link, useSearchParams } from 'react-router';
 import { useAuth } from '../auth/AuthContext';
 import { usePageTitle } from '../usePageTitle';
 import { posts } from '../posts';
@@ -6,8 +6,14 @@ import { posts } from '../posts';
 export default function Landing() {
   usePageTitle('');
   const { status, profile } = useAuth();
+  const [params] = useSearchParams();
   return (
     <div className="page landing">
+      {params.get('deleted') === '1' && (
+        <p className="info" role="status">
+          Your account has been deleted. Remaining backup copies are removed within 30 days.
+        </p>
+      )}
       <section className="hero">
         <p className="eyebrow">ObservatoryGrid</p>
         <h1>Share your scope time with the researchers who need it.</h1>
