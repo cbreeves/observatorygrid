@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="760" height="365" viewBox="0 0 760 365" role="img">
+<defs><marker id="arrow" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0 0 L8 4 L0 8 Z" fill="#526174"/></marker></defs>
+<rect width="760" height="365" rx="12" fill="#ffffff"/>
+<text x="25" y="32" font-family="Arial, Helvetica, sans-serif" font-size="19" text-anchor="start" font-weight="600" fill="#233247">JWS compact serialization</text>
+<rect x="25" y="48" width="190" height="60" rx="8" fill="#e9f1fb" stroke="#4075ab" stroke-width="1.8"/>
+<text x="120.0" y="84.0" font-family="Arial, Helvetica, sans-serif" font-size="17" text-anchor="middle" font-weight="600" fill="#233247">Header</text>
+<rect x="235" y="48" width="295" height="60" rx="8" fill="#e9f1fb" stroke="#4075ab" stroke-width="1.8"/>
+<text x="382.5" y="84.0" font-family="Arial, Helvetica, sans-serif" font-size="17" text-anchor="middle" font-weight="600" fill="#233247">Payload</text>
+<rect x="550" y="48" width="185" height="60" rx="8" fill="#fff5e5" stroke="#b77926" stroke-width="1.8"/>
+<text x="642.5" y="84.0" font-family="Arial, Helvetica, sans-serif" font-size="17" text-anchor="middle" font-weight="600" fill="#233247">Signature</text>
+<text x="225" y="84" font-family="Arial, Helvetica, sans-serif" font-size="22" text-anchor="middle" font-weight="400" fill="#233247">.</text>
+<text x="540" y="84" font-family="Arial, Helvetica, sans-serif" font-size="22" text-anchor="middle" font-weight="400" fill="#233247">.</text>
+<path d="M25 120 L25 134 L530 134 L530 120" fill="none" stroke="#526174" stroke-width="1.8" stroke-linejoin="round"/>
+<text x="277" y="155" font-family="Arial, Helvetica, sans-serif" font-size="15" text-anchor="middle" font-weight="400" fill="#233247">Readable header and claims / signing input</text>
+<text x="25" y="200" font-family="Arial, Helvetica, sans-serif" font-size="19" text-anchor="start" font-weight="600" fill="#233247">JWE compact serialization</text>
+<rect x="25" y="216" width="140" height="65" rx="8" fill="#e9f1fb" stroke="#4075ab" stroke-width="1.8"/>
+<text x="95.0" y="244.0" font-family="Arial, Helvetica, sans-serif" font-size="17" text-anchor="middle" font-weight="600" fill="#233247">Protected</text>
+<text x="95.0" y="265.0" font-family="Arial, Helvetica, sans-serif" font-size="17" text-anchor="middle" font-weight="400" fill="#233247">header</text>
+<rect x="183" y="216" width="133" height="65" rx="8" fill="#f1edff" stroke="#7555ba" stroke-width="1.8"/>
+<text x="249.5" y="244.0" font-family="Arial, Helvetica, sans-serif" font-size="17" text-anchor="middle" font-weight="600" fill="#233247">Encrypted</text>
+<text x="249.5" y="265.0" font-family="Arial, Helvetica, sans-serif" font-size="17" text-anchor="middle" font-weight="400" fill="#233247">key</text>
+<rect x="334" y="216" width="65" height="65" rx="8" fill="#f5f7fa" stroke="#64748b" stroke-width="1.8"/>
+<text x="366.5" y="254.5" font-family="Arial, Helvetica, sans-serif" font-size="17" text-anchor="middle" font-weight="600" fill="#233247">IV</text>
+<rect x="417" y="216" width="170" height="65" rx="8" fill="#e7f5ef" stroke="#25876a" stroke-width="1.8"/>
+<text x="502.0" y="254.5" font-family="Arial, Helvetica, sans-serif" font-size="17" text-anchor="middle" font-weight="600" fill="#233247">Ciphertext</text>
+<rect x="605" y="216" width="130" height="65" rx="8" fill="#fff5e5" stroke="#b77926" stroke-width="1.8"/>
+<text x="670.0" y="244.0" font-family="Arial, Helvetica, sans-serif" font-size="17" text-anchor="middle" font-weight="600" fill="#233247">Authentication</text>
+<text x="670.0" y="265.0" font-family="Arial, Helvetica, sans-serif" font-size="17" text-anchor="middle" font-weight="400" fill="#233247">tag</text>
+<text x="174" y="253" font-family="Arial, Helvetica, sans-serif" font-size="22" text-anchor="middle" font-weight="400" fill="#233247">.</text>
+<text x="325" y="253" font-family="Arial, Helvetica, sans-serif" font-size="22" text-anchor="middle" font-weight="400" fill="#233247">.</text>
+<text x="408" y="253" font-family="Arial, Helvetica, sans-serif" font-size="22" text-anchor="middle" font-weight="400" fill="#233247">.</text>
+<text x="596" y="253" font-family="Arial, Helvetica, sans-serif" font-size="22" text-anchor="middle" font-weight="400" fill="#233247">.</text>
+<path d="M25 292 L25 305 L165 305 L165 292" fill="none" stroke="#526174" stroke-width="1.8" stroke-linejoin="round"/>
+<text x="95" y="329" font-family="Arial, Helvetica, sans-serif" font-size="15" text-anchor="middle" font-weight="400" fill="#233247">Readable</text>
+<path d="M417 292 L417 305 L587 305 L587 292" fill="none" stroke="#526174" stroke-width="1.8" stroke-linejoin="round"/>
+<text x="502" y="329" font-family="Arial, Helvetica, sans-serif" font-size="15" text-anchor="middle" font-weight="400" fill="#233247">Encrypted content</text>
+</svg>

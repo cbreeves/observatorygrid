@@ -10,7 +10,7 @@ export default function NotFound() {
     <article className="post">
       <h1>Page not found</h1>
       <p>
-        That page doesn't exist. <Link to="/">Return to the blog</Link>.
+        That page doesn't exist. <Link to="/">Return home</Link>.
       </p>
     </article>
   );

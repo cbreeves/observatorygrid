@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="760" height="365" viewBox="0 0 760 365" role="img">
+<defs><marker id="arrow" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0 0 L8 4 L0 8 Z" fill="#526174"/></marker></defs>
+<rect width="760" height="365" rx="12" fill="#ffffff"/>
+<rect x="30" y="24" width="240" height="64" rx="8" fill="#f1f5f9" stroke="#64748b" stroke-width="1.8"/>
+<text x="150.0" y="62.0" font-family="Arial, Helvetica, sans-serif" font-size="17" text-anchor="middle" font-weight="600" fill="#233247">Application client</text>
+<rect x="490" y="24" width="240" height="64" rx="8" fill="#fff5e5" stroke="#b77926" stroke-width="1.8"/>
+<text x="610.0" y="62.0" font-family="Arial, Helvetica, sans-serif" font-size="17" text-anchor="middle" font-weight="600" fill="#233247">Cognito user pool</text>
+<path d="M270 43 L490 43" fill="none" stroke="#526174" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<text x="380" y="34" font-family="Arial, Helvetica, sans-serif" font-size="14" text-anchor="middle" font-weight="400" fill="#233247">Authenticate</text>
+<path d="M490 70 L270 70" fill="none" stroke="#526174" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<text x="380" y="65" font-family="Arial, Helvetica, sans-serif" font-size="14" text-anchor="middle" font-weight="400" fill="#233247">Access token</text>
+<rect x="30" y="158" width="700" height="76" rx="8" fill="#f1edff" stroke="#7555ba" stroke-width="1.8"/>
+<text x="380.0" y="191.5" font-family="Arial, Helvetica, sans-serif" font-size="17" text-anchor="middle" font-weight="600" fill="#233247">API Gateway</text>
+<text x="380.0" y="212.5" font-family="Arial, Helvetica, sans-serif" font-size="17" text-anchor="middle" font-weight="400" fill="#233247">Native JWT authorizer</text>
+<path d="M150 88 L150 158" fill="none" stroke="#526174" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<text x="208" y="128" font-family="Arial, Helvetica, sans-serif" font-size="14" text-anchor="middle" font-weight="400" fill="#233247">Bearer JWT</text>
+<path d="M610 88 L610 158" fill="none" stroke="#526174" stroke-width="1.8" stroke-linejoin="round" stroke-dasharray="6 5" marker-end="url(#arrow)"/>
+<text x="670" y="128" font-family="Arial, Helvetica, sans-serif" font-size="14" text-anchor="middle" font-weight="400" fill="#233247">JWKS (cached)</text>
+<rect x="30" y="294" width="700" height="52" rx="8" fill="#e7f5ef" stroke="#25876a" stroke-width="1.8"/>
+<text x="380.0" y="326.0" font-family="Arial, Helvetica, sans-serif" font-size="17" text-anchor="middle" font-weight="600" fill="#233247">Application API</text>
+<path d="M380 234 L380 294" fill="none" stroke="#526174" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<text x="450" y="269" font-family="Arial, Helvetica, sans-serif" font-size="14" text-anchor="middle" font-weight="400" fill="#233247">Validated claims</text>
+</svg>

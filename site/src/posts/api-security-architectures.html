@@ -1,0 +1,680 @@
+<nav class="toc" aria-label="Contents"><details><summary>Contents</summary><ol><li><a href="#establishing-the-baseline">Establishing the Baseline</a></li><li><a href="#architecture-1-native-cognito-and-api-gateway">Architecture 1: Native Cognito and API Gateway</a></li><li><a href="#architecture-2-encrypted-tokens-using-jwe">Architecture 2: Encrypted Tokens Using JWE</a></li><li><a href="#architecture-3-signed-jwts-with-server-side-revocation">Architecture 3: Signed JWTs with Server-Side Revocation</a></li><li><a href="#architecture-4-opaque-reference-tokens">Architecture 4: Opaque Reference Tokens</a></li><li><a href="#architecture-5-backend-for-frontend">Architecture 5: Backend for Frontend</a></li><li><a href="#architecture-6-dynamic-resource-authorization">Architecture 6: Dynamic Resource Authorization</a></li><li><a href="#related-security-boundaries-protected-content-distribution">Related Security Boundaries: Protected Content Distribution</a></li><li><a href="#comparing-the-architectures">Comparing the Architectures</a></li><li><a href="#selecting-an-architecture">Selecting an Architecture</a></li><li><a href="#operational-security-and-validation">Operational Security and Validation</a></li><li><a href="#conclusion">Conclusion</a></li><li><a href="#references">References</a></li></ol></details></nav>
+<p>In the <a href="/blog/api-security-foundations">previous article</a>, I examined the mechanisms underlying JSON Web Tokens, OAuth 2.0, and OpenID Connect, along with the capabilities provided natively by Amazon Cognito and API Gateway. One of the more useful characteristics of signed JWTs is that a resource server can independently validate a credential without communicating with the system that issued it, simplifying the implementation of distributed applications and eliminating the need to maintain server-side session state solely for the purpose of validating credentials.</p>
+<p>That same characteristic, however, places some limitations on the security decisions that can be made during request processing. An application performing independent validation of a signed JWT has no inherent mechanism for determining whether the access represented by that token has subsequently been revoked, and authorization decisions based on claims contained within the token are necessarily based on information available when the token was issued.</p>
+<p>Depending on the requirements of the application, these limitations may be entirely acceptable, and there is little justification for introducing additional infrastructure simply because it provides additional security capabilities. Where those capabilities are required, however, it is worth examining the architectural implications of introducing them, particularly in terms of runtime dependencies, operational responsibilities, and the trust relationships between components of the system.</p>
+<p>In this article, I will examine six architectural patterns, beginning with the native Cognito and API Gateway implementation as a baseline. Each of the remaining patterns addresses one or more requirements that the baseline architecture does not independently satisfy, and several of these patterns can be combined when the application has requirements spanning multiple aspects of authentication, authorization, and session management.</p>
+<h2 id="establishing-the-baseline">Establishing the Baseline</h2>
+<p>The native Cognito and API Gateway architecture provides managed authentication, signed token issuance, cryptographic key management, independent token validation, and scope-based API authorization. An application can implement these capabilities without operating its own identity provider, token issuance service, custom authorizer, or session database.</p>
+<p>The client obtains an access token from Cognito and presents that token when invoking the API. API Gateway validates the token's signature and applicable claims, evaluates the scopes configured for the requested operation, and passes the validated identity and authorization information to the application backend.</p>
+<p>Although this establishes a useful security boundary, it does not independently address several other requirements that an application might have. The architectural patterns discussed here can be categorized according to the primary requirement each addresses.</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Architecture</th>
+<th>Primary requirement</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Native Cognito and API Gateway</td>
+<td>Independently verifiable credentials</td>
+</tr>
+<tr>
+<td>Encrypted JWT</td>
+<td>Confidentiality of token contents</td>
+</tr>
+<tr>
+<td>Signed JWT with revocation store</td>
+<td>Early credential invalidation</td>
+</tr>
+<tr>
+<td>Opaque reference token</td>
+<td>Centralized session lifecycle management</td>
+</tr>
+<tr>
+<td>Backend for Frontend</td>
+<td>Isolation of OAuth credentials from browser JavaScript</td>
+</tr>
+<tr>
+<td>Dynamic resource authorization</td>
+<td>Evaluation of current resource permissions</td>
+</tr>
+</tbody>
+</table></div>
+<p>These should not necessarily be considered progressively more secure implementations of the same architecture. An architecture that protects token contents through encryption does not inherently improve session revocation, while an architecture that maintains server-side sessions does not inherently provide protection against the unauthorized reuse of stolen credentials.</p>
+<h2 id="architecture-1-native-cognito-and-api-gateway">Architecture 1: Native Cognito and API Gateway</h2>
+<p>The first architecture retains the capabilities provided natively by Cognito and API Gateway without introducing additional session management or token issuance infrastructure. It establishes the baseline against which the costs and benefits of the remaining architectures can be evaluated.</p>
+<figure><img alt="Native Cognito architecture with independent JWT validation at API Gateway" src="/images/posts/api-security-architectures/01-native-cognito.svg"/><figcaption>Figure 1. Baseline architecture with no application-managed state required for credential validation.</figcaption></figure>
+<h3 id="request-processing">Request Processing</h3>
+<p>The client obtains an access token through an appropriate Cognito authentication flow (such as authorization code with PKCE for an interactive user or client credentials for a confidential machine-to-machine client). Subsequent API requests include that access token as a bearer credential, allowing API Gateway to validate the token before invoking the application backend.</p>
+<p>The backend receives the validated claims and uses them to identify the principal and perform any application-specific authorization required for the requested operation. Public signing keys are cached by API Gateway, so the normal request path does not require communication with Cognito, invocation of an additional authorizer Lambda function, or consultation of an application session database.</p>
+<h3 id="security-characteristics">Security Characteristics</h3>
+<p>The architecture provides independently verifiable credentials with configurable expiration, scope-based authorization, and centralized token issuance. The ability to verify tokens without consulting the issuing system is particularly useful in distributed applications, where multiple services may independently consume credentials issued by the same identity provider.</p>
+<p>The principal limitation is that the information available to the resource server is restricted to information contained within the token and whatever additional application data the resource server independently retrieves. Account disablement, token revocation, and changes to permissions are not inherently reflected in previously issued credentials.</p>
+<p>For an application with five-minute access tokens, the resulting maximum residual validity may be acceptable, particularly if the application prevents the issuance of replacement tokens after access has been withdrawn. Reducing token lifetimes further is constrained by the capabilities of the issuer and may also increase the frequency of token refresh or issuance operations.</p>
+<h3 id="applicability">Applicability</h3>
+<p>This architecture is appropriate when the application's authorization requirements can be adequately represented through relatively stable claims and scopes, and when its acceptable revocation window is consistent with the configured access-token lifetime. Application-level resource authorization can still be performed where necessary without changing the underlying token validation architecture.</p>
+<p>The absence of additional session infrastructure reduces cost, implementation complexity, and runtime dependencies. If the application has no requirement that would be satisfied by introducing a custom authorizer or session database, their introduction may provide little practical benefit.</p>
+<h2 id="architecture-2-encrypted-tokens-using-jwe">Architecture 2: Encrypted Tokens Using JWE</h2>
+<p>The second architecture addresses a requirement that ordinary Cognito access tokens do not satisfy: confidentiality of token contents outside the intended resource server. Cognito issues signed JWTs rather than JWE-wrapped access tokens as part of its normal user-pool token flows, so an additional component is required to produce the encrypted representation.</p>
+<figure><img alt="Cognito token wrapping service and JWE Lambda authorizer with optional KMS decryption" src="/images/posts/api-security-architectures/02-encrypted-jwt.svg"/><figcaption>Figure 2. The wrapping service obtains the original signed credential through the selected authentication flow. The resource server decrypts and validates the nested token.</figcaption></figure>
+<h3 id="token-issuance">Token Issuance</h3>
+<p>There are two principal ways to introduce JWE into a Cognito-backed architecture. The first is to retain Cognito's signed JWT and place it inside a JWE envelope, while the second is to validate the Cognito token and issue an entirely new application-specific credential.</p>
+<p>In the first approach, a token wrapping service obtains and validates the Cognito access token before encrypting it for the intended resource server. The resulting JWE contains the original Cognito signature, allowing the resource server to decrypt the token and independently verify that the inner credential was issued by Cognito.</p>
+<p>In the second approach, the application validates the Cognito token and constructs a new set of claims, which it signs and encrypts using application-managed cryptographic keys. This provides greater control over token contents and intended audiences, but effectively introduces another token issuer, along with responsibility for its signing keys, credential lifetimes, claim schema, and issuance policies.</p>
+<p>In either arrangement, the wrapping or issuance service must ensure that it does not inadvertently extend the lifetime or privileges of the credential it receives. In the case of a newly issued application token, the relationship between the application credential and the original authentication event must also be explicitly established.</p>
+<p>If confidentiality from the client itself is a requirement, the authentication exchange must be arranged so that the original signed token never reaches that client. Allowing a browser to obtain a signed JWT and subsequently submit it to a wrapping service does not retroactively make the claims confidential from the browser.</p>
+<h3 id="request-processing-2">Request Processing</h3>
+<p>API Gateway's native JWT authorizer does not provide the JWE decryption and nested-token validation operations necessary for this architecture. A representative implementation would therefore use a custom Lambda authorizer to process the encrypted bearer credential before permitting the request to reach the application backend.</p>
+<p>The authorizer performs the following operations:</p>
+<ol>
+<li>Parses the JWE and validates its permitted cryptographic algorithms.</li>
+<li>Identifies the appropriate decryption key.</li>
+<li>Recovers the content encryption key.</li>
+<li>Decrypts and authenticates the encrypted content.</li>
+<li>Validates the signature and claims of the inner JWT.</li>
+<li>Evaluates the scopes or other permissions required by the requested operation.</li>
+<li>Returns an authorization result to API Gateway.</li>
+</ol>
+<p>Private decryption keys can be maintained within an appropriate key management service. For example, an AWS KMS asymmetric RSA key can perform the private-key operation required to recover a content encryption key protected using RSA-OAEP-256, corresponding to RSA OAEP with SHA-256 in KMS.</p>
+<p>The authorizer can subsequently use that recovered key to perform AES-GCM content decryption locally, without exporting the RSA private key from KMS. This introduces an additional network operation into the request path (assuming the authorizer performs decryption for each request), along with the associated latency, service dependency, and cost.</p>
+<p>Other arrangements, such as maintaining locally available decryption keys in the authorizer's runtime environment, can reduce the number of remote cryptographic operations. They also change the key protection model and introduce different responsibilities associated with key distribution, exposure, and rotation.</p>
+<h3 id="security-characteristics-2">Security Characteristics</h3>
+<p>This architecture adds confidentiality for token claims across systems that do not possess the intended resource server's decryption key, while retaining the authenticity and integrity provided by the inner signed token. It does not inherently require application session state, although an implementation using a remote key management service is no longer entirely independent of online infrastructure during validation.</p>
+<p>The encrypted credential remains a bearer token, and a party obtaining it may be able to reuse it without understanding its contents. Encryption also does not make the resource server aware of changes to account status, permissions, or application sessions that occurred after the token was issued.</p>
+<h3 id="applicability-2">Applicability</h3>
+<p>JWE is useful when there is a specific requirement for token contents to remain confidential from clients, intermediary systems, or infrastructure through which the token passes. Before introducing encryption, however, it is worth determining whether the sensitive information needs to be represented within the token in the first place.</p>
+<p>An access token containing a subject identifier and a small set of scopes may not contain information that warrants an additional encryption architecture. If sensitive application information must be retrieved from a database anyway, omitting that information from the token may be simpler than encrypting it.</p>
+<p>The architecture also introduces larger credentials, which may become relevant when tokens contain substantial amounts of information or pass through infrastructure with HTTP header size restrictions. In addition to the computational and operational considerations, the size of the resulting nested token should therefore be evaluated against the infrastructure through which it will be transmitted.</p>
+<h2 id="architecture-3-signed-jwts-with-server-side-revocation">Architecture 3: Signed JWTs with Server-Side Revocation</h2>
+<p>The third architecture retains Cognito's signed access tokens but introduces a server-side mechanism through which the application can invalidate access before a token's expiration. The objective is to retain the existing issuance mechanism and token format while augmenting the information available to the resource server during credential validation.</p>
+<figure><img alt="Signed JWT validation augmented by a DynamoDB revocation store" src="/images/posts/api-security-architectures/03-jwt-revocation.svg"/><figcaption>Figure 3. An online revocation check augments conventional JWT validation. The check could alternatively be performed in application middleware.</figcaption></figure>
+<h3 id="revocation-granularity">Revocation Granularity</h3>
+<p>There are several ways to represent revocation, depending on whether the application needs to invalidate an individual credential, a related set of credentials, or all access associated with a principal. JWT claims provide identifiers that can be used as the basis for these different revocation boundaries.</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Identifier</th>
+<th>Potential revocation boundary</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>jti</code></td>
+<td>Individual token</td>
+</tr>
+<tr>
+<td><code>origin_jti</code></td>
+<td>Associated refresh-token lineage</td>
+</tr>
+<tr>
+<td><code>sub</code></td>
+<td>Authenticated user</td>
+</tr>
+<tr>
+<td><code>client_id</code></td>
+<td>Machine-to-machine application identity</td>
+</tr>
+</tbody>
+</table></div>
+<p>These identifiers should be interpreted within their applicable issuer and principal namespaces, rather than assumed to be globally unique across every identity domain. The application also needs to distinguish revoking a particular issued credential from disabling the principal's ability to obtain replacement credentials.</p>
+<h3 id="implementing-a-revocation-store">Implementing a Revocation Store</h3>
+<p>DynamoDB provides a relatively straightforward mechanism for maintaining revocation records, allowing an authorizer or application middleware to retrieve information associated with an otherwise valid JWT. A record invalidating a specific token might resemble the following:</p>
+<pre><code class="language-json">{
+  "pk": "ISSUER#pool-01#TOKEN#token-identifier-01",
+  "revokedAt": 1796292900,
+  "expiresAt": 1796295600,
+  "reason": "Administrative termination"
+}
+</code></pre>
+<p>The application can configure <code>expiresAt</code> as a DynamoDB TTL attribute, allowing obsolete revocation records to eventually be removed. A record whose only purpose is to reject a specific token does not need to be retained indefinitely once that token can no longer pass expiration validation (allowing for any clock-skew tolerance implemented by the validator).</p>
+<p>Records that terminate an entire session lineage or principal may require longer retention, since they can apply to multiple tokens and potentially to credentials issued subsequently. Revoking these broader access relationships can also require corresponding actions within Cognito to prevent further issuance or refresh operations.</p>
+<p>Another approach is to maintain a per-principal cutoff timestamp rather than creating a separate record for each issued token. A representative record might contain the following:</p>
+<pre><code class="language-json">{
+  "pk": "ISSUER#pool-01#USER#user-123",
+  "status": "active",
+  "rejectTokensThrough": 1796292900
+}
+</code></pre>
+<p>An authorizer can reject tokens whose issuance time is at or before the recorded cutoff, allowing previously issued credentials to be invalidated without enumerating them. The implementation must account for timestamp resolution, clock differences, concurrent issuance, and the possibility that an existing refresh credential can be used to obtain a token with an issuance timestamp after the cutoff.</p>
+<p>For principal-wide termination, an explicit disabled status can prevent the acceptance of newly issued credentials while the corresponding Cognito account and refresh-token operations are being coordinated. Reactivating the principal must also account for outstanding credentials that should not regain validity simply because the principal's status has returned to active.</p>
+<h3 id="request-processing-3">Request Processing</h3>
+<p>A custom Lambda authorizer can perform conventional JWT validation before consulting the revocation store. Conceptually, a simplified implementation might resemble the following:</p>
+<pre><code class="language-javascript">const claims = await verifyAccessToken(token);
+
+const principalState =
+  await getPrincipalState(claims);
+
+if (principalState?.status === "disabled") {
+  return deny();
+}
+
+if (
+  principalState?.rejectTokensThrough !== undefined &amp;&amp;
+  claims.iat &lt;= principalState.rejectTokensThrough
+) {
+  return deny();
+}
+
+if (await isTokenRevoked(claims.iss, claims.jti)) {
+  return deny();
+}
+
+return allow(claims);
+</code></pre>
+<p>The actual implementation would need to handle the applicable principal types, token identifiers, lineage identifiers, and database failure conditions. It should also use an established JWT validation library rather than implementing the underlying cryptographic operations directly.</p>
+<p>An alternative is to retain API Gateway's native JWT authorizer and perform the additional revocation check in application middleware. This avoids replacing the native token validation mechanism, although the application must ensure that the revocation check is consistently enforced across every relevant operation.</p>
+<p>This placement decision may be significant in a distributed application containing multiple independently deployed services. Centralizing the check at an authorizer can reduce duplication, while application-level enforcement may allow revocation and resource authorization information to be retrieved together when both are required.</p>
+<h3 id="caching-and-consistency">Caching and Consistency</h3>
+<p>The effectiveness of this architecture depends considerably on how caching is implemented. If API Gateway caches a successful Lambda authorizer result for five minutes and the corresponding credential is revoked one minute later, subsequent requests may continue to be accepted based on the cached authorization result.</p>
+<p>The revocation store is irrelevant to requests for which the authorizer is not invoked, and any application-level cache of principal or session information can introduce a similar delay. The architecture must therefore distinguish between caching public signing keys (which does not ordinarily interfere with application revocation checks) and caching authorization decisions.</p>
+<p>Database consistency also affects the resulting guarantee. An eventually consistent DynamoDB read may not immediately reflect a recently completed revocation write, so an implementation requiring immediate awareness of completed revocation operations should consider strongly consistent reads against the appropriate base table or local secondary index.</p>
+<p>DynamoDB TTL is an asynchronous cleanup mechanism and should not be relied upon to enforce security-related expiration. Likewise, globally distributed replication and secondary indexes may introduce consistency considerations that need to be evaluated independently of the consistency settings used for individual reads.</p>
+<p>Even with strongly consistent reads and no authorization caching, revocation does not retroactively terminate an operation that has already been authorized and is currently executing. For particularly sensitive operations, additional coordination between authorization and the operation itself may be necessary.</p>
+<h3 id="applicability-3">Applicability</h3>
+<p>This architecture is useful when the primary additional requirement is the ability to invalidate existing credentials before their expiration, but the application otherwise benefits from Cognito's native token format and issuance mechanisms. The principal trade-off is the introduction of an online dependency into what was previously an independently verifiable credential validation process.</p>
+<p>If the revocation store is unavailable, the application must decide whether requests should be rejected or permitted to proceed without the revocation check. An application requiring reliable revocation will generally need to reject requests when it cannot establish the credential's current validity, which makes the availability of the revocation infrastructure part of the application's availability requirements.</p>
+<h2 id="architecture-4-opaque-reference-tokens">Architecture 4: Opaque Reference Tokens</h2>
+<p>The fourth architecture replaces self-contained application credentials with opaque reference tokens. Rather than providing the client with a credential containing identity and authorization claims, the application provides a cryptographically random identifier referencing information maintained on the server.</p>
+<figure><img alt="Application token service and server-side session store for opaque bearer tokens" src="/images/posts/api-security-architectures/04-opaque-tokens.svg"/><figcaption>Figure 4. The application issues and manages its own session credential. Session state rather than a self-contained token determines current validity.</figcaption></figure>
+<p>An opaque credential might resemble the following:</p>
+<pre><code class="language-text">yK6q7M4sP2xW8cR9nF3uL5vT1jA0dE6bZrHkQmVwXio
+</code></pre>
+<p>Unlike a signed JWT, this value contains no meaningful claims that the client or resource server can independently extract. Its meaning is established by a corresponding record in an application-managed data store, which becomes the authoritative representation of the application's access relationship.</p>
+<h3 id="token-issuance-2">Token Issuance</h3>
+<p>Cognito can continue to perform authentication, allowing the application to retain its existing user management and identity federation capabilities. Following successful authentication, an application token service validates the resulting identity information, establishes an application session, and generates a cryptographically random credential.</p>
+<p>A Node.js implementation might generate a token containing 256 bits of randomness using the following:</p>
+<pre><code class="language-javascript">import { randomBytes, createHash } from "node:crypto";
+
+const token =
+  randomBytes(32).toString("base64url");
+
+const tokenHash =
+  createHash("sha256")
+    .update(token)
+    .digest("hex");
+</code></pre>
+<p>The original credential is returned to the client, while its cryptographic hash can be used as the lookup key in the session database. Because the token is generated using a cryptographically secure random number generator and has sufficient entropy, a conventional cryptographic hash is appropriate for this purpose (unlike user-selected passwords, which require different hashing considerations).</p>
+<p>A representative session record might resemble the following:</p>
+<pre><code class="language-json">{
+  "pk": "SESSION#&lt;token-hash&gt;",
+  "principalId": "user-123",
+  "principalType": "user",
+  "status": "active",
+  "scopes": [
+    "observations/read",
+    "observations/submit"
+  ],
+  "createdAt": 1796292000,
+  "lastActivityAt": 1796292300,
+  "expiresAt": 1796378400
+}
+</code></pre>
+<p>The application token service must establish the relationship between the privileges and lifetime of the application session and the authentication event from which it was created. In particular, creating an application session with a longer lifetime than the original Cognito access token should be an explicit session policy decision rather than an inadvertent consequence of exchanging credentials.</p>
+<h3 id="request-processing-4">Request Processing</h3>
+<p>When the client presents the opaque token, the authorizer hashes it and retrieves the corresponding session record. The authorizer can then evaluate the record's current status, expiration, and applicable privileges before returning an authorization result.</p>
+<pre><code class="language-javascript">const tokenHash = sha256(token);
+
+const session = await loadSession(tokenHash);
+
+if (!session || session.status !== "active") {
+  return deny();
+}
+
+if (session.expiresAt &lt;= now()) {
+  return deny();
+}
+
+if (!session.scopes.includes(requiredScope)) {
+  return deny();
+}
+
+return allow(session);
+</code></pre>
+<p>Unlike a signed JWT, the opaque token cannot be independently validated without access to its corresponding session record. Although this introduces an online dependency, it also means the application can modify the session's status or privileges without replacing the credential held by the client.</p>
+<p>As with the revocation-store architecture, caching and database consistency determine how quickly those changes become visible to subsequent requests. Maintaining server-side session state makes early revocation possible, but does not independently guarantee that every resource server immediately observes a completed session change.</p>
+<h3 id="additional-session-capabilities">Additional Session Capabilities</h3>
+<p>Maintaining an explicit session record allows the application to implement idle expiration, concurrent session limits, session enumeration, administrative session termination, credential rotation, and application-specific session policies. Several of these capabilities would require increasingly elaborate auxiliary state if implemented exclusively around independently validated JWTs.</p>
+<p>If idle expiration is implemented by maintaining a last-activity timestamp, updating the session record on every request may introduce substantial write volume. An application could reduce that volume by updating activity timestamps at a defined interval, provided that the resulting approximation is consistent with the intended idle-timeout policy.</p>
+<p>The session model can also maintain information such as the time of the original authentication event, the authentication mechanisms used, or the circumstances under which an additional authentication event is required. This allows the application to distinguish session validity from the requirements associated with a particularly sensitive operation.</p>
+<h3 id="security-characteristics-3">Security Characteristics</h3>
+<p>An opaque reference token contains no user attributes, scopes, or other meaningful information that can be inspected by its holder, although the token itself remains a sensitive bearer credential. Someone who obtains it may be able to use it while the associated session remains active.</p>
+<p>The application can terminate or modify that session without replacing the client's credential, but assumes responsibility for secure token generation, session lifecycle management, database availability, and coordination with the identity provider. Disabling a user in Cognito does not automatically terminate an independently maintained application session unless the architecture explicitly coordinates those operations.</p>
+<h3 id="applicability-4">Applicability</h3>
+<p>Opaque reference tokens are useful when the application requires substantial control over sessions and expects to consult a central authority during request processing anyway. If every request already requires a session lookup, embedding the same session information in a self-contained JWT may provide little additional benefit.</p>
+<p>Conversely, an application containing multiple independently operated resource servers may benefit from the distributed validation characteristics of signed JWTs. Replacing those credentials with references to a centralized session store changes the availability and scaling relationships between the participating services, which may or may not be appropriate for the application.</p>
+<h2 id="architecture-5-backend-for-frontend">Architecture 5: Backend for Frontend</h2>
+<p>The fifth architecture addresses the exposure of OAuth credentials to browser-based applications. A single-page application interacting directly with Cognito and protected APIs must obtain and manage access tokens, which may be maintained in browser memory, session storage, local storage, or some combination of those mechanisms.</p>
+<p>A JavaScript vulnerability can potentially expose credentials available to that JavaScript execution environment. Moving tokens from persistent browser storage into memory reduces certain persistence-related risks, but does not entirely eliminate the possibility of malicious JavaScript accessing or using the credentials.</p>
+<p>The Backend for Frontend (BFF) architecture moves responsibility for OAuth token management to a server-side application component. Rather than obtaining Cognito access and refresh tokens, the browser maintains an application session with the BFF, which manages those OAuth credentials and invokes protected APIs on the browser's behalf.</p>
+<figure><img alt="Browser session cookie and server-side BFF managing OAuth credentials" src="/images/posts/api-security-architectures/05-backend-for-frontend.svg"/><figcaption>Figure 5. OAuth credentials remain on the server. The browser uses an application session rather than directly managing access and refresh tokens.</figcaption></figure>
+<h3 id="authentication-and-session-establishment">Authentication and Session Establishment</h3>
+<p>The browser initiates authentication through the BFF, which coordinates the authorization code flow with Cognito and maintains the PKCE verifier, state, nonce, and other information associated with the authorization transaction. Following authentication, the authorization code is delivered to the BFF's registered callback endpoint rather than to JavaScript executing within the browser.</p>
+<p>The BFF exchanges the authorization code for tokens as a confidential OAuth client and establishes an application session. The OAuth credentials remain on the server, while the browser receives a session cookie containing an opaque identifier corresponding to that application session.</p>
+<pre><code class="language-http">Set-Cookie: __Host-session=&lt;session-id&gt;; Path=/; Secure; HttpOnly; SameSite=Lax
+</code></pre>
+<p>The <code>HttpOnly</code> attribute prevents ordinary browser JavaScript from directly reading the cookie, while <code>Secure</code> restricts its transmission to secure connections and <code>SameSite</code> controls certain cross-site cookie transmission behavior. The <code>__Host-</code> prefix additionally requires a secure, host-only cookie with a path of <code>/</code>, and the precise cookie policy must account for the application's authentication redirects and legitimate cross-site interactions.</p>
+<h3 id="request-processing-5">Request Processing</h3>
+<p>The browser sends requests to the BFF accompanied by the session cookie, allowing the BFF to retrieve the associated session and validate its current status. The BFF subsequently retrieves the server-held OAuth credentials and invokes the appropriate protected API using the access token, refreshing that token when necessary.</p>
+<p>For an AWS implementation, CloudFront can distribute the frontend application and route appropriately configured application paths to an API Gateway implementation of the BFF. Presenting a common origin to the browser can simplify cookie handling and reduce the need for cross-origin API access, provided that cookie forwarding and caching are correctly configured for authenticated requests.</p>
+<p>The protected APIs themselves can continue using native Cognito JWT authorization. This is an important characteristic of the BFF architecture, since introducing a server-side browser session does not necessarily require replacing the token issuance and validation mechanisms used between application services.</p>
+<h3 id="security-characteristics-4">Security Characteristics</h3>
+<p>The BFF reduces the exposure of reusable OAuth credentials to browser JavaScript, but does not eliminate the consequences of malicious JavaScript executing within the application's origin. Such JavaScript may still be able to invoke authenticated application operations through the BFF because the browser automatically includes the session cookie.</p>
+<p>The application therefore still requires appropriate protections against cross-site scripting and cross-site request forgery, including suitable cookie policies, request-origin validation, and additional CSRF protections where necessary. The BFF must also restrict the destinations and operations it will proxy rather than allowing clients to direct server-held credentials to arbitrary URLs.</p>
+<p>Because the BFF maintains access and refresh tokens on behalf of potentially many users, its session store and runtime credentials become particularly sensitive infrastructure. Server-held credentials should be protected through appropriate encryption, restrictive access policies, and careful handling of diagnostic information, including application and infrastructure logs.</p>
+<p>Refresh-token rotation introduces an additional coordination consideration when multiple BFF instances can concurrently process requests associated with the same application session. The session store or token management component may need conditional updates or another concurrency mechanism to prevent competing refresh operations from invalidating or overwriting the application's current refresh credential.</p>
+<h3 id="relationship-to-opaque-reference-tokens">Relationship to Opaque Reference Tokens</h3>
+<p>The opaque-token architecture and BFF architecture share some characteristics, particularly the use of server-side session state and an opaque credential representing that session. The primary distinction is the role of the intermediary and the credentials subsequently presented to the protected resource server.</p>
+<p>In the opaque-token architecture, the client presents an application credential directly to a resource server capable of resolving it. In the BFF architecture, the browser presents a session cookie to an intermediary that manages OAuth credentials and communicates with resource servers on the browser's behalf.</p>
+<p>Consequently, an application can implement a BFF for browser clients while retaining direct Cognito access-token authentication for machine-to-machine clients. Both client types can ultimately invoke the same protected application services without requiring the browser to handle the OAuth credentials used by those services.</p>
+<h3 id="applicability-5">Applicability</h3>
+<p>A BFF is particularly useful when a browser application handles sensitive data or performs operations for which minimizing exposure of reusable OAuth credentials is an important requirement. The architecture is also useful when the application needs explicit control over browser sessions independently of the lifetime of individual OAuth access tokens.</p>
+<p>The primary trade-offs are the introduction of another runtime component, server-side session storage, token refresh coordination, and the security responsibilities associated with cookie-based authentication. The BFF can terminate its own application session, but doing so does not independently invalidate previously issued OAuth tokens at resource servers that validate those tokens without consulting the BFF.</p>
+<h2 id="architecture-6-dynamic-resource-authorization">Architecture 6: Dynamic Resource Authorization</h2>
+<p>The sixth architecture addresses a requirement that can exist independently of any of the preceding five: determining whether a principal is currently permitted to perform an operation against a particular resource. OAuth scopes and Cognito groups provide useful mechanisms for describing general privileges, but may not adequately represent relationships among individual application entities.</p>
+<p>Consider an application in which researchers can create observation campaigns and grant other users access to those campaigns. A researcher might have permission to edit one campaign, read another, and have no access to a third, and those relationships may change independently of the researcher's authentication status.</p>
+<p>Representing every relationship within a JWT could produce large credentials containing information that changes frequently. Removing a researcher from a campaign would also leave previously issued credentials containing the original permission, unless the application introduced some additional mechanism to invalidate or supplement those credentials.</p>
+<figure><img alt="Native JWT validation and application authorization using a current policy store" src="/images/posts/api-security-architectures/06-dynamic-authorization.svg"/><figcaption>Figure 6. Credential validation and resource authorization are separate responsibilities. The latter evaluates current application relationships and permissions.</figcaption></figure>
+<h3 id="principal-action-resource-and-context">Principal, Action, Resource, and Context</h3>
+<p>A resource-level authorization decision can generally be represented using information about the principal requesting an operation, the action to be performed, the resource against which the action will be performed, and any relevant contextual information. The application evaluates those components against the policies or relationships defining acceptable access.</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Component</th>
+<th>Example</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Principal</td>
+<td>Researcher 123</td>
+</tr>
+<tr>
+<td>Action</td>
+<td>Update campaign</td>
+</tr>
+<tr>
+<td>Resource</td>
+<td>Campaign 456</td>
+</tr>
+<tr>
+<td>Context</td>
+<td>Organization, campaign status, current time</td>
+</tr>
+</tbody>
+</table></div>
+<p>The decision may depend on campaign ownership, organization membership, a delegation relationship, or some other application-specific condition. Although validated token claims provide useful information about the principal and general privileges, they do not necessarily establish the relevant relationships between the principal and the requested resource.</p>
+<h3 id="implementing-permissions-with-dynamodb">Implementing Permissions with DynamoDB</h3>
+<p>A relatively straightforward implementation could maintain records describing relationships between principals and resources. Depending on the application's domain model, these records could reside in an application database rather than a separately maintained authorization service.</p>
+<pre><code class="language-json">{
+  "pk": "CAMPAIGN#456",
+  "sk": "PRINCIPAL#123",
+  "permissions": [
+    "read",
+    "update"
+  ]
+}
+</code></pre>
+<p>When processing a request to modify campaign 456, the application obtains the validated principal identifier and evaluates the corresponding permission record. A simplified implementation might resemble the following:</p>
+<pre><code class="language-javascript">const principalId =
+  getValidatedPrincipal(event);
+
+const campaignId =
+  event.pathParameters.id;
+
+const permissions =
+  await getCampaignPermissions(
+    campaignId,
+    principalId
+  );
+
+if (!permissions.includes("update")) {
+  return forbidden();
+}
+
+await updateCampaign(
+  campaignId,
+  event.body
+);
+</code></pre>
+<p>A complete implementation would need to account for organization boundaries, ownership relationships, inherited permissions, administrative privileges, resource state, and appropriate restrictions on the modifications being requested. The placement and consistency of these checks become particularly important when permissions can change concurrently with operations against the corresponding resources.</p>
+<p>For example, if a permission check occurs immediately before a database update, another operation might remove that permission between the check and the update. Where the application requires those operations to remain consistent, transactional or conditional mechanisms may be necessary to ensure that the authorization condition still holds when the resource is modified.</p>
+<h3 id="amazon-verified-permissions">Amazon Verified Permissions</h3>
+<p>An alternative to implementing all authorization logic directly within application code is Amazon Verified Permissions, which provides a policy-based authorization service using the Cedar policy language. Cedar allows applications to express authorization policies in terms of principals, actions, resources, relationships, and contextual information.</p>
+<p>A representative policy might resemble the following:</p>
+<pre><code class="language-cedar">permit (
+    principal,
+    action == Action::"UpdateCampaign",
+    resource
+)
+when {
+    resource.owner == principal
+};
+</code></pre>
+<p>This policy expresses an ownership-based authorization rule, assuming the corresponding principal, action, resource, and owner attribute have been appropriately defined within the application's entity model. More complex policies can represent relationships among users, groups, organizations, and resources without embedding the entirety of the authorization logic within each application service.</p>
+<p>Verified Permissions provides integrations with Cognito and API Gateway, allowing applications to centralize aspects of authorization policy evaluation. The service must, however, receive or maintain the information necessary to make the appropriate decision, and introducing a policy evaluation service does not independently establish the currency of the information being evaluated.</p>
+<p>If a policy relies on group membership embedded within an older JWT, that group membership does not become current merely because Verified Permissions evaluates it. Dynamic authorization depends on obtaining sufficiently current authorization information, regardless of the technology responsible for evaluating it.</p>
+<h3 id="where-authorization-should-occur">Where Authorization Should Occur</h3>
+<p>Some authorization decisions can be made before invoking the application API, including whether a principal is generally permitted to invoke an administrative endpoint. Other decisions depend on application state or details of the requested operation that may not be available to an API Gateway authorizer.</p>
+<p>An operation that modifies several resources, for example, may require evaluating permissions against each affected resource and understanding the proposed modifications. Attempting to express all such decisions at the gateway can duplicate application logic or require the gateway authorization component to acquire considerable knowledge of the application's domain model.</p>
+<p>API Gateway authorization and application authorization are therefore complementary rather than necessarily interchangeable. The gateway can establish the validity of the incoming credential and enforce general operation-level access requirements, while the application evaluates the resource relationships and operation-specific conditions necessary to perform its work.</p>
+<h3 id="applicability-6">Applicability</h3>
+<p>Most applications containing resources owned or managed by individual users or organizations will require some form of resource-level authorization. That does not necessarily justify introducing a separate authorization service or permission database, since the information necessary to make the decision may already exist within the application's domain model.</p>
+<p>The important consideration is that authorization decisions are based on the appropriate information at the appropriate time. This capability can be incorporated into any of the previous five architectures without requiring a change to the application's underlying authentication or credential issuance mechanism.</p>
+<h2 id="related-security-boundaries-protected-content-distribution">Related Security Boundaries: Protected Content Distribution</h2>
+<p>Securing an application API does not necessarily secure every resource managed by that API. An application might correctly prevent unauthorized users from retrieving the metadata associated with a scientific observation, for example, while inadvertently allowing its underlying files to be accessed through another endpoint.</p>
+<p>Even when the application properly authorizes access to a file, the credential issued for retrieving that file may have a lifetime and revocation policy different from those of the application session. These additional security boundaries should be included when evaluating the application's overall access requirements.</p>
+<h3 id="cloudfront-and-origin-access-control">CloudFront and Origin Access Control</h3>
+<p>CloudFront Origin Access Control (OAC) can be used in conjunction with an appropriate S3 bucket policy to prevent clients from directly accessing objects in the underlying bucket. Requests for those objects can consequently be restricted to CloudFront, which authenticates its origin requests to S3.</p>
+<p>OAC establishes trust between CloudFront and the origin rather than determining whether an individual viewer is permitted to retrieve a particular object. If the CloudFront distribution permits unrestricted viewer access to those objects, preventing direct S3 access does not make the content private to authorized application users.</p>
+<h3 id="signed-urls-and-signed-cookies">Signed URLs and Signed Cookies</h3>
+<p>CloudFront supports signed URLs and signed cookies that allow applications to provide temporary access to protected content. An application can first evaluate whether the requesting principal is permitted to access a particular file, then issue a signed credential allowing the client to retrieve that content directly from CloudFront.</p>
+<p>This arrangement allows the application to retain responsibility for the authorization decision without proxying the actual file transfer. For large scientific datasets, this can substantially reduce the workload imposed on application infrastructure and allow content to be distributed through CloudFront's caching mechanisms.</p>
+<p>The same general limitation associated with stateless JWT validation applies here, however, because a previously issued signed URL can remain usable until it expires even if the application subsequently removes the user's permission to access the file. The URL is a separate credential with its own lifetime and validation mechanism, and terminating the application session does not independently revoke previously issued download credentials.</p>
+<p>If immediate withdrawal of file access is required, the architecture may need to introduce an online authorization mechanism in the download path rather than relying exclusively on independently verifiable signed URLs. That decision introduces many of the same availability, caching, and consistency considerations discussed in the API authorization architectures.</p>
+<h3 id="caching-considerations">Caching Considerations</h3>
+<p>When CloudFront is also used to distribute authenticated application responses, its cache configuration must account for the application's authorization model. If a response contains user-specific information and CloudFront serves that response to another user based on an inappropriate cache key, the application's authorization mechanism may never have an opportunity to prevent the disclosure.</p>
+<p>For authenticated dynamic application responses, disabling caching is often a reasonable starting point. Where caching is appropriate, the architecture must establish that authorization enforcement and the cache key provide the necessary isolation between viewers, and that relevant cookie or authorization information is correctly handled.</p>
+<p>This is distinct from CloudFront's native signed-content mechanism, which can validate viewer credentials before providing access to appropriately protected cached content. The ability to cache content securely therefore depends on where viewer authorization is enforced rather than simply on whether the underlying content is private.</p>
+<h2 id="comparing-the-architectures">Comparing the Architectures</h2>
+<p>The architectures discussed in this article address different requirements, and there is no inherent reason to select one of them exclusively for every component of an application. A BFF might manage browser sessions while machine-to-machine clients communicate directly with JWT-authorized APIs, with both client types ultimately accessing application services that evaluate dynamic resource permissions.</p>
+<p>The following table summarizes the capabilities provided by representative implementations of each architecture, without assuming that every architecture incorporates the capabilities of the others. In particular, the ability to implement early revocation should not be interpreted as an unconditional guarantee of immediate revocation regardless of caching and consistency.</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Architecture</th>
+<th>Claim confidentiality</th>
+<th>Early revocation</th>
+<th>Session control</th>
+<th>Dynamic resource permissions</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Native signed JWT</td>
+<td>No</td>
+<td>No</td>
+<td>No</td>
+<td>Not inherent</td>
+</tr>
+<tr>
+<td>Signed and encrypted JWT</td>
+<td>Yes</td>
+<td>No</td>
+<td>No</td>
+<td>Not inherent</td>
+</tr>
+<tr>
+<td>JWT with revocation store</td>
+<td>No</td>
+<td>Yes</td>
+<td>Partial</td>
+<td>Not inherent</td>
+</tr>
+<tr>
+<td>Opaque reference token</td>
+<td>Claims not exposed</td>
+<td>Yes</td>
+<td>Yes</td>
+<td>Optional</td>
+</tr>
+<tr>
+<td>Backend for Frontend</td>
+<td>OAuth tokens server-side</td>
+<td>Application session</td>
+<td>Yes</td>
+<td>Optional</td>
+</tr>
+<tr>
+<td>Dynamic authorization</td>
+<td>Depends on credential</td>
+<td>Not inherent</td>
+<td>Depends</td>
+<td>Yes</td>
+</tr>
+</tbody>
+</table></div>
+<p>None of these patterns inherently prevents the replay of a stolen ordinary bearer credential. If protection against credential replay is an explicit requirement, sender-constrained credentials or another appropriate proof-of-possession mechanism must be considered separately.</p>
+<h3 id="runtime-dependencies">Runtime Dependencies</h3>
+<p>The architectural differences affect the components involved in the normal API request path. The native architecture performs credential validation at API Gateway using cached public keys, while the alternative architectures introduce additional processing, online state retrieval, cryptographic operations, or proxy components.</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Architecture</th>
+<th>Representative additional request-path dependencies</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Native JWT</td>
+<td>None for basic token validation</td>
+</tr>
+<tr>
+<td>Encrypted JWT</td>
+<td>Lambda authorizer and potentially KMS</td>
+</tr>
+<tr>
+<td>JWT with revocation</td>
+<td>Authorizer or middleware and revocation database</td>
+</tr>
+<tr>
+<td>Opaque reference token</td>
+<td>Authorizer and session database</td>
+</tr>
+<tr>
+<td>Backend for Frontend</td>
+<td>BFF, session database, downstream API request</td>
+</tr>
+<tr>
+<td>Dynamic authorization</td>
+<td>Permission database or policy evaluation service</td>
+</tr>
+</tbody>
+</table></div>
+<p>The operational implications depend on the way those components are arranged, including whether multiple responsibilities can be combined within an existing application operation. An application that already retrieves a resource and its associated ownership information, for example, may be able to perform the corresponding authorization check without introducing another network operation.</p>
+<p>Conversely, an application that performs a separate database lookup, KMS decryption operation, or remote policy evaluation for every request has introduced a dependency that did not exist in the native architecture. The availability, latency, and scaling characteristics of that dependency become part of the application's corresponding characteristics.</p>
+<h3 id="quantifying-additional-request-volume">Quantifying Additional Request Volume</h3>
+<p>Consider an application receiving ten million API requests per month, with a custom Lambda authorizer performing one strongly consistent DynamoDB session lookup for every request. Assuming authorization caching is disabled, the resulting architecture introduces approximately ten million additional Lambda invocations and ten million session lookup operations.</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:right">Monthly API requests</th>
+<th style="text-align:right">Additional authorizer invocations</th>
+<th style="text-align:right">Session lookups</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:right">100,000</td>
+<td style="text-align:right">100,000</td>
+<td style="text-align:right">100,000</td>
+</tr>
+<tr>
+<td style="text-align:right">1,000,000</td>
+<td style="text-align:right">1,000,000</td>
+<td style="text-align:right">1,000,000</td>
+</tr>
+<tr>
+<td style="text-align:right">10,000,000</td>
+<td style="text-align:right">10,000,000</td>
+<td style="text-align:right">10,000,000</td>
+</tr>
+<tr>
+<td style="text-align:right">100,000,000</td>
+<td style="text-align:right">100,000,000</td>
+<td style="text-align:right">100,000,000</td>
+</tr>
+</tbody>
+</table></div>
+<p>These are logical operation counts rather than a complete cost estimate, since actual charges depend on Lambda execution duration and memory configuration, DynamoDB capacity mode, item size, consistency requirements, and other implementation details. If multiple records must be retrieved to evaluate a request (such as a principal-status record and an individual token revocation record), the number of database operations will increase accordingly.</p>
+<p>Caching authorization decisions can substantially reduce this workload, but may also increase the period during which a revoked credential or withdrawn permission remains usable. The caching decision should therefore be derived from the application's acceptable authorization consistency window rather than exclusively from the desired infrastructure cost.</p>
+<p>The request volume itself may be relatively inexpensive in absolute terms, and in many cases the more significant consideration will be the additional latency and runtime dependency. Those characteristics should be evaluated using measurements from the intended implementation rather than assumed from the number of AWS services represented in an architectural diagram.</p>
+<h3 id="failure-behavior">Failure Behavior</h3>
+<p>An architecture performing native JWT validation can continue accepting previously issued credentials during certain identity provider outages because the relevant public keys have already been obtained. Applications attempting to authenticate new principals or refresh existing credentials may still be affected, but the outage does not necessarily prevent the use of every previously issued access token.</p>
+<p>An architecture performing an online session or revocation check has a different failure model, since the inability to retrieve session information prevents it from establishing the credential's current status. Similarly, an encrypted-token architecture relying on an online KMS decryption operation cannot process credentials if the required cryptographic operation is unavailable.</p>
+<p>If the application is expected to reject requests whenever authorization cannot be established, these dependencies become part of its critical request path. Permitting requests to proceed when the authorization infrastructure is unavailable may improve apparent availability, but can violate the very security requirement that justified introducing that infrastructure.</p>
+<h2 id="selecting-an-architecture">Selecting an Architecture</h2>
+<p>Before selecting a particular architecture, I would establish the application's security requirements independently of the technologies available to implement them. In particular, the acceptable delay between a security-related state change and its enforcement should be explicitly defined, since that requirement influences token lifetimes, caching, database consistency, and the placement of authorization checks.</p>
+<p><strong>Credential termination.</strong> Is it acceptable for an existing access token to remain usable until its expiration, or must subsequent requests be rejected immediately following an administrative action? The application may have different requirements for terminating an individual session, disabling a principal, and withdrawing permission to perform a particular operation.</p>
+<p><strong>Confidentiality.</strong> Does the token contain information that must remain confidential from the client or intermediary systems, and can that information be omitted instead? If encryption is necessary, the application must establish which components are authorized to decrypt the content and how their decryption keys will be managed.</p>
+<p><strong>Authorization consistency.</strong> Can privileges be represented by claims evaluated during token issuance, or must permission changes be reflected in subsequent requests? The appropriate answer may differ between general operation-level permissions and relationships with individual application resources.</p>
+<p><strong>Session management.</strong> Are idle expiration, concurrent session limits, administrative session enumeration, and individual session termination requirements? If the application already needs to maintain substantial server-side session information, the incremental value of self-contained credentials should be evaluated accordingly.</p>
+<p><strong>Client characteristics.</strong> Will the APIs be accessed by browser applications, confidential server-side clients, publicly distributed desktop applications, or unattended devices? Each of these environments has different capabilities for maintaining secrets, protecting credentials, and participating in authentication flows.</p>
+<p><strong>Credential theft.</strong> Is a short credential lifetime sufficient to limit the consequences of a stolen token, or is stronger client binding required? Neither encryption nor maintaining a server-side session inherently establishes that the party presenting a bearer credential is its legitimate holder.</p>
+<p><strong>Availability.</strong> Is the application permitted to deny requests when a session database, policy evaluation service, or key management operation is unavailable? If not, the security guarantees associated with the unavailable component must be reconciled with the intended failure behavior.</p>
+<p>Once these requirements are understood, the relevant mechanisms become considerably easier to identify. The following table provides a summary of the relationship between application requirements and the technologies examined in these two articles.</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Requirement</th>
+<th>Relevant mechanism</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Managed user authentication</td>
+<td>Cognito User Pools</td>
+</tr>
+<tr>
+<td>Machine-to-machine authorization</td>
+<td>OAuth client credentials</td>
+</tr>
+<tr>
+<td>Independently verifiable credentials</td>
+<td>Signed JWT</td>
+</tr>
+<tr>
+<td>Confidential token contents</td>
+<td>JWE or omission of sensitive claims</td>
+</tr>
+<tr>
+<td>Bounded residual credential validity</td>
+<td>Short-lived access tokens</td>
+</tr>
+<tr>
+<td>Early credential invalidation</td>
+<td>Online revocation validation</td>
+</tr>
+<tr>
+<td>Centralized session lifecycle management</td>
+<td>Opaque reference token</td>
+</tr>
+<tr>
+<td>Isolation of OAuth tokens from browser JavaScript</td>
+<td>Backend for Frontend</td>
+</tr>
+<tr>
+<td>Current resource-specific permissions</td>
+<td>Application authorization or policy service</td>
+</tr>
+<tr>
+<td>Restricted reuse of stolen credentials</td>
+<td>Sender-constrained credentials</td>
+</tr>
+<tr>
+<td>Temporary access to private files</td>
+<td>CloudFront signed URLs or signed cookies</td>
+</tr>
+</tbody>
+</table></div>
+<p>An individual application may implement several of these mechanisms for different clients or resources without imposing the same degree of complexity on every request. Administrative operations might require a current principal-status check, for example, while less sensitive read-only operations rely on short-lived access tokens, assuming those distinctions are consistent with the application's defined security requirements.</p>
+<h2 id="operational-security-and-validation">Operational Security and Validation</h2>
+<p>Regardless of the architecture selected, access tokens, refresh tokens, client secrets, session identifiers, and signed download URLs should be treated as credentials and excluded from application logs wherever possible. Cryptographic keys also require appropriate lifecycle management, including controlled access, rotation, and procedures for responding to suspected compromise.</p>
+<p>Authorization decisions should be auditable without unnecessarily recording the credentials used to make those decisions. Applications implementing custom authorizers should also account for the scope of cached authorization results, since a cache key that does not adequately represent the request's authorization context can unintentionally reuse an authorization decision for another operation or resource.</p>
+<p>Testing should extend beyond successful authentication and ordinary API access, particularly where the architecture introduces stateful authorization mechanisms. Several of the following scenarios may legitimately produce different results for different architectures, and the expected behavior should be derived from the application's requirements.</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Test scenario</th>
+<th>Expected behavior to establish</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Modified JWT payload</td>
+<td>Signature validation fails</td>
+</tr>
+<tr>
+<td>Token from an untrusted issuer</td>
+<td>Issuer validation fails</td>
+</tr>
+<tr>
+<td>Token issued for another client or API</td>
+<td>Applicable audience or client validation fails</td>
+</tr>
+<tr>
+<td>ID token presented to an access-token API</td>
+<td>Credential is rejected</td>
+</tr>
+<tr>
+<td>Expired access token</td>
+<td>Credential is rejected</td>
+</tr>
+<tr>
+<td>Missing required scope</td>
+<td>Operation is rejected</td>
+</tr>
+<tr>
+<td>Access to another user's resource</td>
+<td>Resource authorization rejects the operation</td>
+</tr>
+<tr>
+<td>Account disabled after token issuance</td>
+<td>Behavior matches the defined revocation policy</td>
+</tr>
+<tr>
+<td>Individual session terminated</td>
+<td>Subsequent access matches the session termination policy</td>
+</tr>
+<tr>
+<td>Permission removed during an active session</td>
+<td>Behavior matches the authorization consistency requirements</td>
+</tr>
+<tr>
+<td>Cached authorization result following revocation</td>
+<td>Residual access remains within the accepted window</td>
+</tr>
+<tr>
+<td>Session or policy database unavailable</td>
+<td>Behavior matches the defined failure policy</td>
+</tr>
+<tr>
+<td>Concurrent token refresh</td>
+<td>Session credentials remain consistent</td>
+</tr>
+<tr>
+<td>Previously issued download URL following permission withdrawal</td>
+<td>Behavior matches the download credential's lifetime and revocation policy</td>
+</tr>
+</tbody>
+</table></div>
+<p>Continued acceptance of a previously issued access token following account disablement, for example, is an expected characteristic of conventional stateless JWT validation. Whether that behavior represents a security defect depends on whether the application was required to prevent it, which is why these requirements should be established before selecting the architecture.</p>
+<h2 id="conclusion">Conclusion</h2>
+<p>Amazon Cognito and API Gateway provide much of the infrastructure necessary to secure application APIs without requiring developers to implement their own identity providers, token issuance services, or cryptographic validation mechanisms. For many applications, signed access tokens with appropriately configured lifetimes, OAuth scopes, and application-level resource authorization will satisfy the application's requirements.</p>
+<p>The limitations associated with that architecture become relevant when an application requires information or control that is not available within an independently validated credential. Encryption can protect token contents, a revocation store can provide early credential invalidation, opaque tokens can provide centralized session control, and a Backend for Frontend can reduce the exposure of OAuth credentials to browser-based applications, but each introduces different infrastructure and operational responsibilities.</p>
+<p>Dynamic resource authorization addresses another aspect of the problem, allowing applications to evaluate current permissions and relationships rather than relying exclusively on information established at authentication time. This capability can be incorporated into any of the preceding architectures, and its implementation may require nothing more than appropriate authorization checks against information already maintained by the application.</p>
+<p>Understanding the security properties of each mechanism, including what it does not provide, allows architectural complexity to be evaluated against a specific set of application requirements. In the subsequent ObservatoryGrid article, I will establish those requirements for the platform, evaluate them against the architectures described here, and detail the architecture selected for implementation.</p>
+<h2 id="references">References</h2>
+<p><strong>Standards and specifications</strong></p>
+<ul>
+<li><a href="https://www.rfc-editor.org/rfc/rfc6750.html">RFC 6750: OAuth 2.0 Bearer Token Usage</a></li>
+<li><a href="https://www.rfc-editor.org/rfc/rfc7009.html">RFC 7009: OAuth 2.0 Token Revocation</a></li>
+<li><a href="https://www.rfc-editor.org/rfc/rfc7516.html">RFC 7516: JSON Web Encryption</a></li>
+<li><a href="https://www.rfc-editor.org/rfc/rfc7519.html">RFC 7519: JSON Web Token</a></li>
+<li><a href="https://www.rfc-editor.org/rfc/rfc7662.html">RFC 7662: OAuth 2.0 Token Introspection</a></li>
+<li><a href="https://www.rfc-editor.org/rfc/rfc8725.html">RFC 8725: JSON Web Token Best Current Practices</a></li>
+<li><a href="https://www.rfc-editor.org/rfc/rfc9700.html">RFC 9700: Best Current Practice for OAuth 2.0 Security</a></li>
+<li><a href="https://www.rfc-editor.org/rfc/rfc10017.html">RFC 10017: OAuth 2.0 for Browser-Based Applications</a></li>
+</ul>
+<p><strong>AWS documentation</strong></p>
+<ul>
+<li><a href="https://docs.aws.amazon.com/cognito/latest/developerguide/token-revocation.html">Cognito token revocation</a></li>
+<li><a href="https://docs.aws.amazon.com/apigateway/latest/developerguide/http-api-jwt-authorizer.html">API Gateway JWT authorizers</a></li>
+<li><a href="https://docs.aws.amazon.com/apigateway/latest/developerguide/http-api-lambda-authorizer.html">API Gateway Lambda authorizers</a></li>
+<li><a href="https://docs.aws.amazon.com/kms/latest/APIReference/API_Decrypt.html">AWS KMS Decrypt API</a></li>
+<li><a href="https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/HowItWorks.ReadConsistency.html">DynamoDB read consistency</a></li>
+<li><a href="https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/ttl-expired-items.html">Working with expired DynamoDB TTL items</a></li>
+<li><a href="https://docs.aws.amazon.com/verifiedpermissions/latest/userguide/">Amazon Verified Permissions</a></li>
+<li><a href="https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/private-content-choosing-signed-urls-cookies.html">CloudFront signed URLs and signed cookies</a></li>
+<li><a href="https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/private-content-restricting-access-to-s3.html">Restricting access to an S3 origin</a></li>
+</ul>

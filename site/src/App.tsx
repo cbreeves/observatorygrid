@@ -1,25 +1,46 @@
+import type { ReactNode } from 'react';
 import { Navigate, Route, Routes } from 'react-router';
 import BlogNav from './components/BlogNav';
-import PostPage from './components/PostPage';
+import Header from './components/Header';
 import NotFound from './components/NotFound';
+import PostPage from './components/PostPage';
+import Landing from './pages/Landing';
+import Profile from './pages/Profile';
+import Register from './pages/Register';
+import SignIn from './pages/SignIn';
 import { posts } from './posts';
 
-export default function App() {
+function BlogLayout({ children }: { children: ReactNode }) {
   return (
     <div className="layout">
       <BlogNav />
-      <main className="content">
-        <Routes>
-          <Route path="/" element={<Navigate to={`/blog/${posts[0].slug}`} replace />} />
-          <Route path="/blog/:slug" element={<PostPage />} />
-          {/* Preserve the article's original Starlight URL. */}
-          <Route
-            path="/guides/establishing-the-static-foundation"
-            element={<Navigate to="/blog/establishing-the-static-foundation" replace />}
-          />
-          <Route path="*" element={<NotFound />} />
-        </Routes>
-      </main>
+      <main className="content">{children}</main>
     </div>
+  );
+}
+
+function AppPage({ children }: { children: ReactNode }) {
+  return <main className="content app-content">{children}</main>;
+}
+
+export default function App() {
+  return (
+    <>
+      <Header />
+      <Routes>
+        <Route path="/" element={<AppPage><Landing /></AppPage>} />
+        <Route path="/register" element={<AppPage><Register /></AppPage>} />
+        <Route path="/signin" element={<AppPage><SignIn /></AppPage>} />
+        <Route path="/profile" element={<AppPage><Profile /></AppPage>} />
+        <Route path="/blog" element={<Navigate to={`/blog/${posts[0].slug}`} replace />} />
+        <Route path="/blog/:slug" element={<BlogLayout><PostPage /></BlogLayout>} />
+        {/* Preserve the article's original Starlight URL. */}
+        <Route
+          path="/guides/establishing-the-static-foundation"
+          element={<Navigate to="/blog/establishing-the-static-foundation" replace />}
+        />
+        <Route path="*" element={<AppPage><NotFound /></AppPage>} />
+      </Routes>
+    </>
   );
 }

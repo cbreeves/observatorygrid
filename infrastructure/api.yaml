@@ -1,0 +1,540 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: >-
+  ObservatoryGrid application API: HTTP API (served through CloudFront under
+  /api/*) with registration, sign-in, and profile routes. The auth Lambda
+  holds Cognito tokens server-side and issues nested JWEs (Cognito access
+  token encrypted with RSA-OAEP-256 + A256GCM under a KMS key); a Lambda
+  authorizer decrypts them with KMS and validates the inner JWT. Profiles and
+  sessions live in DynamoDB, encrypted with a customer-managed key. Package
+  with `aws cloudformation package` (Lambda code paths are local).
+
+Metadata:
+  AWSToolsMetrics:
+    AWSAgentToolkit: aws-cloudformation@3
+
+Parameters:
+  DomainName:
+    Type: String
+    Default: observatorygrid.space
+    Description: Site origin; the API is reached at https://<DomainName>/api/*.
+  AuthorizerCacheSeconds:
+    Type: Number
+    Default: 0
+    MinValue: 0
+    MaxValue: 300
+    Description: >-
+      API Gateway authorizer result cache. 0 decrypts every request (one KMS
+      call each). A higher value saves KMS calls but keeps a token usable for
+      up to that long after its expiry.
+  LogRetentionDays:
+    Type: Number
+    Default: 90
+    AllowedValues: [30, 60, 90, 180, 365]
+
+Resources:
+  # ---------------------------------------------------------------- KMS keys
+
+  DataKey:
+    Type: AWS::KMS::Key
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: Encrypts the profile and auth tables at rest and the refresh tokens stored in sessions.
+        must:
+          - Outlive ProfileTable, which is retained and unreadable without this key.
+    Properties:
+      Description: ObservatoryGrid API data (DynamoDB tables and stored refresh tokens)
+      EnableKeyRotation: true
+      PendingWindowInDays: 30
+      KeyPolicy:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: EnableAccountIAMPermissions
+            Effect: Allow
+            Principal:
+              AWS: !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:root
+            Action: kms:*
+            Resource: '*'
+
+  DataKeyAlias:
+    Type: AWS::KMS::Alias
+    Properties:
+      AliasName: alias/observatorygrid-api-data
+      TargetKeyId: !Ref DataKey
+
+  JweKey:
+    Type: AWS::KMS::Key
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: >-
+          RSA key pair for JWE key encryption. The auth Lambda encrypts with the
+          public half locally; only the authorizer may Decrypt, and only with
+          RSAES_OAEP_SHA_256.
+        must:
+          - Stay ENCRYPT_DECRYPT RSA; the JWE alg is RSA-OAEP-256.
+          - Replacing it invalidates outstanding JWEs (at most one access-token lifetime, 15 minutes).
+    Properties:
+      Description: ObservatoryGrid JWE key encryption (RSA-OAEP-256)
+      KeySpec: RSA_2048
+      KeyUsage: ENCRYPT_DECRYPT
+      PendingWindowInDays: 7
+      KeyPolicy:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: EnableAccountIAMPermissions
+            Effect: Allow
+            Principal:
+              AWS: !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:root
+            Action: kms:*
+            Resource: '*'
+
+  JweKeyAlias:
+    Type: AWS::KMS::Alias
+    Properties:
+      AliasName: alias/observatorygrid-jwe
+      TargetKeyId: !Ref JweKey
+
+  # ---------------------------------------------------------------- Tables
+
+  ProfileTable:
+    Type: AWS::DynamoDB::Table
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: Source of truth for user profiles (names, communication consent), keyed by Cognito sub.
+        must:
+          - Keep the key schema; changing it replaces the table.
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: sub
+          AttributeType: S
+      KeySchema:
+        - AttributeName: sub
+          KeyType: HASH
+      SSESpecification:
+        SSEEnabled: true
+        SSEType: KMS
+        KMSMasterKeyId: !Ref DataKey
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+      DeletionProtectionEnabled: true
+
+  AuthTable:
+    Type: AWS::DynamoDB::Table
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: >-
+          Short-lived server-side state: sessions (hashed ID, KMS-encrypted
+          refresh token) and OAuth transactions (PKCE verifiers). Losing it
+          signs everyone out and nothing else.
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: pk
+          AttributeType: S
+      KeySchema:
+        - AttributeName: pk
+          KeyType: HASH
+      TimeToLiveSpecification:
+        AttributeName: ttl
+        Enabled: true
+      SSESpecification:
+        SSEEnabled: true
+        SSEType: KMS
+        KMSMasterKeyId: !Ref DataKey
+
+  # ---------------------------------------------------------------- Logs
+
+  AuthLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: /observatorygrid/api/auth
+      RetentionInDays: !Ref LogRetentionDays
+
+  AuthorizerLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: /observatorygrid/api/authorizer
+      RetentionInDays: !Ref LogRetentionDays
+
+  ProfileLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: /observatorygrid/api/profile
+      RetentionInDays: !Ref LogRetentionDays
+
+  AccessLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: /observatorygrid/api/access
+      RetentionInDays: !Ref LogRetentionDays
+
+  # ---------------------------------------------------------------- Roles
+
+  AuthRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: { Service: lambda.amazonaws.com }
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals:
+                aws:SourceAccount: !Ref AWS::AccountId
+      Policies:
+        - PolicyName: auth
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Sid: Logs
+                Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                Resource: !Sub ${AuthLogGroup.Arn}:*
+              - Sid: CognitoAdminSignIn
+                Effect: Allow
+                Action: cognito-idp:AdminInitiateAuth
+                Resource: !ImportValue observatorygrid-user-pool-arn
+              - Sid: ClientSecret
+                Effect: Allow
+                Action: secretsmanager:GetSecretValue
+                Resource: !ImportValue observatorygrid-user-pool-client-secret-arn
+              - Sid: Sessions
+                Effect: Allow
+                Action: [dynamodb:GetItem, dynamodb:PutItem, dynamodb:DeleteItem]
+                Resource: !GetAtt AuthTable.Arn
+              - Sid: ProfileOnSignIn
+                Effect: Allow
+                Action: dynamodb:UpdateItem
+                Resource: !GetAtt ProfileTable.Arn
+              - Sid: SealRefreshTokens
+                Effect: Allow
+                Action: [kms:Encrypt, kms:Decrypt]
+                Resource: !GetAtt DataKey.Arn
+                Condition:
+                  StringEquals:
+                    kms:EncryptionContext:purpose: refresh-token
+              - Sid: JwePublicKey
+                Effect: Allow
+                Action: kms:GetPublicKey
+                Resource: !GetAtt JweKey.Arn
+
+  AuthorizerRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: { Service: lambda.amazonaws.com }
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals:
+                aws:SourceAccount: !Ref AWS::AccountId
+      Policies:
+        - PolicyName: authorizer
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Sid: Logs
+                Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                Resource: !Sub ${AuthorizerLogGroup.Arn}:*
+              - Sid: UnwrapJweContentKey
+                Effect: Allow
+                Action: kms:Decrypt
+                Resource: !GetAtt JweKey.Arn
+                Condition:
+                  StringEquals:
+                    kms:EncryptionAlgorithm: RSAES_OAEP_SHA_256
+
+  ProfileRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: { Service: lambda.amazonaws.com }
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals:
+                aws:SourceAccount: !Ref AWS::AccountId
+      Policies:
+        - PolicyName: profile
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Sid: Logs
+                Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                Resource: !Sub ${ProfileLogGroup.Arn}:*
+              - Sid: Profiles
+                Effect: Allow
+                Action: [dynamodb:GetItem, dynamodb:UpdateItem]
+                Resource: !GetAtt ProfileTable.Arn
+              - Sid: Subscriptions
+                Effect: Allow
+                Action: [ses:CreateContact, ses:UpdateContact]
+                Resource: !Sub
+                  - arn:${AWS::Partition}:ses:${AWS::Region}:${AWS::AccountId}:contact-list/${List}
+                  - List: !ImportValue observatorygrid-email-contact-list
+
+  # ---------------------------------------------------------------- Functions
+
+  AuthFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      Description: Registration, sign-in, social sign-in, session refresh, and sign-out
+      Runtime: nodejs24.x
+      Architectures: [arm64]
+      Handler: index.handler
+      Code: ../api/dist/auth
+      MemorySize: 512
+      Timeout: 15
+      Role: !GetAtt AuthRole.Arn
+      LoggingConfig:
+        LogGroup: !Ref AuthLogGroup
+        LogFormat: JSON
+      Environment:
+        Variables:
+          SITE_ORIGIN: !Sub https://${DomainName}
+          USER_POOL_ID: !ImportValue observatorygrid-user-pool-id
+          USER_POOL_CLIENT_ID: !ImportValue observatorygrid-user-pool-client-id
+          USER_POOL_CLIENT_SECRET_ARN: !ImportValue observatorygrid-user-pool-client-secret-arn
+          COGNITO_DOMAIN: !ImportValue observatorygrid-cognito-domain
+          ENABLED_PROVIDERS: !ImportValue observatorygrid-enabled-providers
+          AUTH_TABLE: !Ref AuthTable
+          PROFILE_TABLE: !Ref ProfileTable
+          DATA_KEY_ID: !GetAtt DataKey.Arn
+          JWE_KEY_ID: !GetAtt JweKey.Arn
+          SESSION_DAYS: '30'
+
+  AuthorizerFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      Description: Decrypts bearer JWEs with KMS and validates the nested Cognito access token
+      Runtime: nodejs24.x
+      Architectures: [arm64]
+      Handler: index.handler
+      Code: ../api/dist/authorizer
+      MemorySize: 512
+      Timeout: 5
+      Role: !GetAtt AuthorizerRole.Arn
+      LoggingConfig:
+        LogGroup: !Ref AuthorizerLogGroup
+        LogFormat: JSON
+      Environment:
+        Variables:
+          USER_POOL_ID: !ImportValue observatorygrid-user-pool-id
+          USER_POOL_CLIENT_ID: !ImportValue observatorygrid-user-pool-client-id
+          JWE_KEY_ID: !GetAtt JweKey.Arn
+
+  ProfileFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      Description: Reads and updates the caller's profile and email preferences
+      Runtime: nodejs24.x
+      Architectures: [arm64]
+      Handler: index.handler
+      Code: ../api/dist/profile
+      MemorySize: 256
+      Timeout: 10
+      Role: !GetAtt ProfileRole.Arn
+      LoggingConfig:
+        LogGroup: !Ref ProfileLogGroup
+        LogFormat: JSON
+      Environment:
+        Variables:
+          PROFILE_TABLE: !Ref ProfileTable
+          CONTACT_LIST: !ImportValue observatorygrid-email-contact-list
+          CONTACT_TOPIC: !ImportValue observatorygrid-email-updates-topic
+
+  # ---------------------------------------------------------------- HTTP API
+
+  HttpApi:
+    Type: AWS::ApiGatewayV2::Api
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: Reached through CloudFront at https://<DomainName>/api/*, so the browser sees one origin and no CORS is needed.
+    Properties:
+      Name: observatorygrid-api
+      ProtocolType: HTTP
+
+  Stage:
+    Type: AWS::ApiGatewayV2::Stage
+    # RouteSettings can only name routes that already exist.
+    DependsOn: [RegisterRoute, ResendRoute, ForgotRoute, LoginRoute]
+    Properties:
+      ApiId: !Ref HttpApi
+      StageName: $default
+      AutoDeploy: true
+      DefaultRouteSettings:
+        ThrottlingBurstLimit: 100
+        ThrottlingRateLimit: 50
+      # Tighter limits on the routes that create accounts, send email, or check passwords.
+      RouteSettings:
+        POST /api/auth/register: { ThrottlingBurstLimit: 10, ThrottlingRateLimit: 2 }
+        POST /api/auth/resend: { ThrottlingBurstLimit: 5, ThrottlingRateLimit: 1 }
+        POST /api/auth/forgot: { ThrottlingBurstLimit: 5, ThrottlingRateLimit: 1 }
+        POST /api/auth/login: { ThrottlingBurstLimit: 20, ThrottlingRateLimit: 5 }
+      AccessLogSettings:
+        DestinationArn: !GetAtt AccessLogGroup.Arn
+        Format: >-
+          {"requestId":"$context.requestId","ip":"$context.identity.sourceIp","routeKey":"$context.routeKey",
+          "status":"$context.status","latencyMs":"$context.responseLatency","authorizerError":"$context.authorizer.error",
+          "integrationError":"$context.integrationErrorMessage","time":"$context.requestTime"}
+
+  AuthIntegration:
+    Type: AWS::ApiGatewayV2::Integration
+    Properties:
+      ApiId: !Ref HttpApi
+      IntegrationType: AWS_PROXY
+      IntegrationUri: !GetAtt AuthFunction.Arn
+      PayloadFormatVersion: '2.0'
+      TimeoutInMillis: 15000
+
+  ProfileIntegration:
+    Type: AWS::ApiGatewayV2::Integration
+    Properties:
+      ApiId: !Ref HttpApi
+      IntegrationType: AWS_PROXY
+      IntegrationUri: !GetAtt ProfileFunction.Arn
+      PayloadFormatVersion: '2.0'
+      TimeoutInMillis: 10000
+
+  JweAuthorizer:
+    Type: AWS::ApiGatewayV2::Authorizer
+    Properties:
+      ApiId: !Ref HttpApi
+      Name: jwe
+      AuthorizerType: REQUEST
+      AuthorizerPayloadFormatVersion: '2.0'
+      EnableSimpleResponses: true
+      IdentitySource: [$request.header.Authorization]
+      AuthorizerResultTtlInSeconds: !Ref AuthorizerCacheSeconds
+      AuthorizerUri: !Sub arn:${AWS::Partition}:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${AuthorizerFunction.Arn}/invocations
+
+  ProvidersRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: GET /api/auth/providers
+      Target: !Sub integrations/${AuthIntegration}
+  RegisterRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: POST /api/auth/register
+      Target: !Sub integrations/${AuthIntegration}
+  ConfirmRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: POST /api/auth/confirm
+      Target: !Sub integrations/${AuthIntegration}
+  ResendRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: POST /api/auth/resend
+      Target: !Sub integrations/${AuthIntegration}
+  LoginRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: POST /api/auth/login
+      Target: !Sub integrations/${AuthIntegration}
+  ForgotRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: POST /api/auth/forgot
+      Target: !Sub integrations/${AuthIntegration}
+  ResetRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: POST /api/auth/reset
+      Target: !Sub integrations/${AuthIntegration}
+  RefreshRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: POST /api/auth/refresh
+      Target: !Sub integrations/${AuthIntegration}
+  LogoutRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: POST /api/auth/logout
+      Target: !Sub integrations/${AuthIntegration}
+  SocialRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: GET /api/auth/social/{provider}
+      Target: !Sub integrations/${AuthIntegration}
+  CallbackRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: GET /api/auth/callback
+      Target: !Sub integrations/${AuthIntegration}
+
+  GetProfileRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: GET /api/profile
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${ProfileIntegration}
+  PatchProfileRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: PATCH /api/profile
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${ProfileIntegration}
+
+  AuthInvokePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref AuthFunction
+      Action: lambda:InvokeFunction
+      Principal: apigateway.amazonaws.com
+      SourceAccount: !Ref AWS::AccountId
+      SourceArn: !Sub arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${HttpApi}/*
+
+  ProfileInvokePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref ProfileFunction
+      Action: lambda:InvokeFunction
+      Principal: apigateway.amazonaws.com
+      SourceAccount: !Ref AWS::AccountId
+      SourceArn: !Sub arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${HttpApi}/*
+
+  AuthorizerInvokePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref AuthorizerFunction
+      Action: lambda:InvokeFunction
+      Principal: apigateway.amazonaws.com
+      SourceAccount: !Ref AWS::AccountId
+      SourceArn: !Sub arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${HttpApi}/authorizers/${JweAuthorizer}
+
+Outputs:
+  ApiOriginDomainName:
+    Description: Pass to the hosting stack as ApiOriginDomainName.
+    Value: !Sub ${HttpApi}.execute-api.${AWS::Region}.${AWS::URLSuffix}
+  ProfileTableName:
+    Value: !Ref ProfileTable
+  AuthTableName:
+    Value: !Ref AuthTable

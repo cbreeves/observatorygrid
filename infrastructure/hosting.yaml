@@ -1,7 +1,12 @@
 AWSTemplateFormatVersion: '2010-09-09'
 Description: >-
-  ObservatoryGrid static website: private KMS-encrypted S3 origin behind
-  CloudFront with Origin Access Control, plus Route 53 aliases.
+  ObservatoryGrid website: private KMS-encrypted S3 origin behind CloudFront
+  with Origin Access Control, Route 53 aliases, and (once api.yaml is
+  deployed) the application API under /api/*.
+
+Metadata:
+  AWSToolsMetrics:
+    AWSAgentToolkit: aws-cloudformation@3
 
 Parameters:
   DomainName:
@@ -14,13 +19,23 @@ Parameters:
     Type: String
     AllowedPattern: '^arn:aws:acm:us-east-1:\d{12}:certificate/.+$'
     Description: Validated ACM certificate in us-east-1 (the certificate stack's CertificateArn output).
+  ApiOriginDomainName:
+    Type: String
+    Default: ''
+    Description: >-
+      The api stack's ApiOriginDomainName output (<id>.execute-api.<region>.amazonaws.com).
+      Leave empty to serve the static site only.
+
+Conditions:
+  HasApi: !Not [!Equals [!Ref ApiOriginDomainName, '']]
 
 Mappings:
   # AWS-managed CloudFront policies and the fixed CloudFront alias hosted zone.
   CloudFront:
     Managed:
       CachingOptimized: 658327ea-f89d-4fab-a63d-7e88639e58f6
-      SecurityHeaders: 67f7725c-6f97-4210-82d7-5512b31e9d03
+      CachingDisabled: 4135ea2d-6df8-44a3-9df3-4b5a84be39ad
+      AllViewerExceptHostHeader: b689b0a8-53d0-40ab-baf2-68738e2966ac
       HostedZoneId: Z2FDTNDATAQYW2
 
 Resources:
@@ -116,6 +131,74 @@ Resources:
         SigningBehavior: always
         SigningProtocol: sigv4
 
+  # Runs on every viewer request. Redirects www to the apex, so sign-in
+  # cookies (host-only __Host- cookies) always belong to one host, and serves
+  # index.html for client-side routes. It replaces distribution-wide custom
+  # error responses, which would also have rewritten API errors into 200s.
+  ViewerRequestFunction:
+    Type: AWS::CloudFront::Function
+    Properties:
+      Name: observatorygrid-viewer-request
+      AutoPublish: true
+      FunctionConfig:
+        Comment: www to apex redirect and SPA routing
+        Runtime: cloudfront-js-2.0
+      FunctionCode: !Sub |
+        function handler(event) {
+          var request = event.request;
+          var host = request.headers.host ? request.headers.host.value : '';
+          if (host === 'www.${DomainName}') {
+            var qs = Object.keys(request.querystring).map(function (k) {
+              var v = request.querystring[k];
+              return v.multiValue
+                ? v.multiValue.map(function (m) { return k + '=' + m.value; }).join('&')
+                : k + '=' + v.value;
+            }).join('&');
+            return {
+              statusCode: 301,
+              statusDescription: 'Moved Permanently',
+              headers: { location: { value: 'https://${DomainName}' + request.uri + (qs ? '?' + qs : '') } }
+            };
+          }
+          if (request.uri.indexOf('/api/') === 0) return request;
+          var last = request.uri.split('/').pop();
+          if (last.indexOf('.') === -1) request.uri = '/index.html';
+          return request;
+        }
+
+  # Managed SecurityHeaders plus a Content-Security-Policy. The JWE lives in
+  # page memory, so script injection is the main threat: only same-origin
+  # scripts run. Inline styles stay allowed for post table alignment.
+  SecurityHeadersPolicy:
+    Type: AWS::CloudFront::ResponseHeadersPolicy
+    Properties:
+      ResponseHeadersPolicyConfig:
+        Name: observatorygrid-security-headers
+        Comment: HSTS, CSP, and related headers for ObservatoryGrid
+        SecurityHeadersConfig:
+          ContentSecurityPolicy:
+            Override: true
+            ContentSecurityPolicy: >-
+              default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline';
+              img-src 'self' data:; connect-src 'self'; font-src 'self';
+              object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'
+          ContentTypeOptions:
+            Override: true
+          FrameOptions:
+            FrameOption: DENY
+            Override: true
+          ReferrerPolicy:
+            ReferrerPolicy: strict-origin-when-cross-origin
+            Override: true
+          StrictTransportSecurity:
+            AccessControlMaxAgeSec: 31536000
+            IncludeSubdomains: false
+            Override: true
+          XSSProtection:
+            ModeBlock: true
+            Protection: true
+            Override: true
+
   # The origin domain is built from the deterministic bucket name rather than
   # referencing SiteBucket. The key policy references the distribution and the
   # bucket references the key, so a direct reference would form a cycle.
@@ -138,6 +221,15 @@ Resources:
             OriginAccessControlId: !GetAtt OriginAccessControl.Id
             S3OriginConfig:
               OriginAccessIdentity: ''
+          - !If
+            - HasApi
+            - Id: api
+              DomainName: !Ref ApiOriginDomainName
+              CustomOriginConfig:
+                OriginProtocolPolicy: https-only
+                HTTPSPort: 443
+                OriginSSLProtocols: [TLSv1.2]
+            - !Ref AWS::NoValue
         DefaultCacheBehavior:
           TargetOriginId: site-s3
           ViewerProtocolPolicy: redirect-to-https
@@ -145,18 +237,27 @@ Resources:
           CachedMethods: [GET, HEAD]
           Compress: true
           CachePolicyId: !FindInMap [CloudFront, Managed, CachingOptimized]
-          ResponseHeadersPolicyId: !FindInMap [CloudFront, Managed, SecurityHeaders]
-        # The React app routes on the client. Paths with no matching object
-        # (S3 answers 403 to OAC requests for missing keys) get index.html.
-        CustomErrorResponses:
-          - ErrorCode: 403
-            ResponseCode: 200
-            ResponsePagePath: /index.html
-            ErrorCachingMinTTL: 10
-          - ErrorCode: 404
-            ResponseCode: 200
-            ResponsePagePath: /index.html
-            ErrorCachingMinTTL: 10
+          ResponseHeadersPolicyId: !Ref SecurityHeadersPolicy
+          FunctionAssociations:
+            - EventType: viewer-request
+              FunctionARN: !GetAtt ViewerRequestFunction.FunctionMetadata.FunctionARN
+        # The API is never cached; all viewer headers (including Authorization
+        # and cookies) and query strings are forwarded, except Host.
+        CacheBehaviors: !If
+          - HasApi
+          - - PathPattern: /api/*
+              TargetOriginId: api
+              ViewerProtocolPolicy: https-only
+              AllowedMethods: [GET, HEAD, OPTIONS, PUT, PATCH, POST, DELETE]
+              CachedMethods: [GET, HEAD]
+              Compress: true
+              CachePolicyId: !FindInMap [CloudFront, Managed, CachingDisabled]
+              OriginRequestPolicyId: !FindInMap [CloudFront, Managed, AllViewerExceptHostHeader]
+              ResponseHeadersPolicyId: !Ref SecurityHeadersPolicy
+              FunctionAssociations:
+                - EventType: viewer-request
+                  FunctionARN: !GetAtt ViewerRequestFunction.FunctionMetadata.FunctionARN
+          - !Ref AWS::NoValue
         ViewerCertificate:
           AcmCertificateArn: !Ref CertificateArn
           SslSupportMethod: sni-only
