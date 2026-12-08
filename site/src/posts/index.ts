@@ -1,6 +1,7 @@
 import apiSecurityArchitectures from './api-security-architectures.html?raw';
 import apiSecurityFoundations from './api-security-foundations.html?raw';
 import apiSecurityObservatoryGrid from './api-security-observatorygrid.html?raw';
+import federatingCognito from './federating-cognito-with-social-providers.html?raw';
 // import foundation from './establishing-the-static-foundation.html?raw';
 import foundationCloudFormation from './establishing-the-foundation-with-cloudformation.html?raw';
 
@@ -15,6 +16,14 @@ export interface Post {
 
 // Newest first. Each post body is a trusted HTML fragment authored in this repository.
 export const posts: Post[] = [
+  {
+    slug: 'federating-cognito-with-social-providers',
+    title: 'Federating Cognito with Google, Facebook, and Apple',
+    description:
+      'What Google, Facebook, and Apple each require before Cognito can federate with them, the console settings that matter, and the CloudFormation side.',
+    published: '2026-12-08',
+    html: federatingCognito,
+  },
   {
     slug: 'api-security-observatorygrid',
     title: 'API Security on AWS: The ObservatoryGrid Architecture',

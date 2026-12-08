@@ -57,8 +57,10 @@ export default function Privacy() {
       </div>
       <p>
         If you sign in with Google, Facebook, or Apple, we receive only your email address and name from them. We do
-        not receive your contacts, posts, or other account data, and we do not post on your behalf. If you use
-        Apple&rsquo;s Hide My Email, we receive a relay address instead of your real one.
+        not receive your contacts, posts, or other account data, and we do not post on your behalf. Facebook&rsquo;s
+        consent screen mentions your profile picture because it is part of Facebook&rsquo;s basic permission;
+        ObservatoryGrid does not request or store it. If you use Apple&rsquo;s Hide My Email, we receive a relay
+        address instead of your real one.
       </p>
 
       <h2 id="cookies">Cookies</h2>

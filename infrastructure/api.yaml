@@ -245,6 +245,14 @@ Resources:
                 Resource: !Sub
                   - arn:${AWS::Partition}:ses:${AWS::Region}:${AWS::AccountId}:contact-list/${List}
                   - List: !ImportValue observatorygrid-email-contact-list
+              - Sid: TableEncryptionViaDynamoDB
+                Effect: Allow
+                # The tables use the data key; DynamoDB uses it on the caller's behalf.
+                Action: [kms:Decrypt, kms:Encrypt, kms:GenerateDataKey, kms:DescribeKey]
+                Resource: !GetAtt DataKey.Arn
+                Condition:
+                  StringEquals:
+                    kms:ViaService: !Sub dynamodb.${AWS::Region}.amazonaws.com
               - Sid: SealRefreshTokens
                 Effect: Allow
                 Action: [kms:Encrypt, kms:Decrypt]
@@ -311,6 +319,14 @@ Resources:
                 Effect: Allow
                 Action: [dynamodb:GetItem, dynamodb:UpdateItem]
                 Resource: !GetAtt ProfileTable.Arn
+              - Sid: TableEncryptionViaDynamoDB
+                Effect: Allow
+                # The tables use the data key; DynamoDB uses it on the caller's behalf.
+                Action: [kms:Decrypt, kms:Encrypt, kms:GenerateDataKey, kms:DescribeKey]
+                Resource: !GetAtt DataKey.Arn
+                Condition:
+                  StringEquals:
+                    kms:ViaService: !Sub dynamodb.${AWS::Region}.amazonaws.com
               - Sid: Subscriptions
                 Effect: Allow
                 Action: [ses:CreateContact, ses:UpdateContact]
