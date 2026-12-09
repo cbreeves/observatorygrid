@@ -23,7 +23,7 @@ import {
   ListUsersInGroupCommand,
   UpdateGroupCommand,
 } from '@aws-sdk/client-cognito-identity-provider';
-import { GetCommand, QueryCommand, type QueryCommandInput } from '@aws-sdk/lib-dynamodb';
+import { DeleteCommand, GetCommand, QueryCommand, type QueryCommandInput, UpdateCommand } from '@aws-sdk/lib-dynamodb';
 import {
   ADMIN,
   type AuditKey,
@@ -37,7 +37,7 @@ import {
   isReservedPermission,
   type TransactItem,
 } from '../lib/authz.ts';
-import { auditOrUndo, retried, type Sleep, sleep, undoAll } from '../lib/audit-guard.ts';
+import { auditOrUndo, retried, type Sleep, sleep, undoAll, UndoFailed } from '../lib/audit-guard.ts';
 import { config } from '../lib/config.ts';
 import {
   FLAG_NAMES,
@@ -96,6 +96,12 @@ const EMAIL_PREFIX = /^[^"\\\x00-\x1f\x7f]{1,100}$/;
 // Flag names as declared in lib/flags.ts (lowercase words joined by "-").
 const FLAG_NAME = /^[a-z0-9][a-z0-9-]{0,63}$/;
 const FLAG_STATES: readonly FlagStateName[] = ['off', 'roles', 'everyone'];
+/**
+ * A role deletion marker older than this is left over from a deletion that
+ * crashed: the next deletion may take it over, and adds proceed
+ * (docs/design/authorization.md §5). A deletion takes seconds (Lambda timeout 15 s).
+ */
+export const ROLE_DELETING_STALE_MS = 5 * 60_000;
 
 // ------------------------------------------------------------ helpers
 
@@ -259,13 +265,44 @@ class Admin {
     }
   }
 
-  /** Transaction items that fail if a permission was retired meanwhile. */
-  existenceChecks(names: readonly string[]): TransactItem[] {
-    return names
-      .filter((n) => n !== AUTHENTICATED)
-      .map((n) => ({
-        ConditionCheck: { TableName: this.#d.table, Key: { pk: `PERM#${n}`, sk: 'META' }, ConditionExpression: 'attribute_exists(pk)' },
-      }));
+  /**
+   * Transaction items that keep each permission's use count (PERM#<name>/META
+   * `uses`, docs/design/authorization.md §5) in step with a change: +1 per added
+   * use, -1 per removed one. Each is conditional on the permission existing, so
+   * a permission retired meanwhile cancels the transaction (this replaces a
+   * plain ConditionCheck). A removed use of a permission that no longer exists
+   * (a grant left behind before counting began) moves no count.
+   */
+  async useCounts(added: readonly string[], removed: readonly string[]): Promise<TransactItem[]> {
+    const counted = (names: readonly string[]) => names.filter((n) => n !== AUTHENTICATED);
+    const stillExisting = await Promise.all(
+      counted(removed).map(async (n) => ((await this.get(`PERM#${n}`, 'META')) ? n : undefined)),
+    );
+    const update = (name: string, delta: 1 | -1): TransactItem => ({
+      Update: {
+        TableName: this.#d.table,
+        Key: { pk: `PERM#${name}`, sk: 'META' },
+        UpdateExpression: 'ADD #uses :delta',
+        ConditionExpression: 'attribute_exists(pk)',
+        ExpressionAttributeNames: { '#uses': 'uses' },
+        ExpressionAttributeValues: { ':delta': delta },
+      },
+    });
+    return [
+      ...counted(added).map((n) => update(n, 1)),
+      ...stillExisting.filter((n): n is string => n !== undefined).map((n) => update(n, -1)),
+    ];
+  }
+
+  /** The time before which a role deletion marker is stale (ISO, like the marker). */
+  staleBefore(): string {
+    return new Date(this.#d.clock() - ROLE_DELETING_STALE_MS).toISOString();
+  }
+
+  /** True if the role is being deleted: a fresh marker on ROLE#<role>/META, read strongly consistently. */
+  async roleDeleting(role: string): Promise<boolean> {
+    const marker = (await this.get(`ROLE#${role}`, 'META'))?.deleting;
+    return typeof marker === 'string' && marker >= this.staleBefore();
   }
 
   async group(role: string): Promise<{ name: string; description: string } | undefined> {
@@ -318,6 +355,20 @@ class Admin {
       token = out.NextToken;
     } while (token);
     return count;
+  }
+
+  /** Every user in the role (all pages of ListUsersInGroup). */
+  async members(role: string): Promise<CognitoUser[]> {
+    const users: CognitoUser[] = [];
+    let token: string | undefined;
+    do {
+      const out = (await this.#d.cognito.send(
+        new ListUsersInGroupCommand({ UserPoolId: this.#d.userPoolId, GroupName: role, Limit: 60, NextToken: token }),
+      )) as { Users?: CognitoUser[]; NextToken?: string };
+      users.push(...(out.Users ?? []));
+      token = out.NextToken;
+    } while (token);
+    return users;
   }
 
   /** The API's deployed routes, from API Gateway. */
@@ -375,7 +426,7 @@ async function createPermission(a: Admin, principal: Principal, body: Record<str
   const name = checkPermissionName(body.name, 'create');
   const desc = description(body);
   const { table, store } = a.deps;
-  const item = { pk: `PERM#${name}`, sk: 'META', description: desc, createdAt: a.now(), createdBy: principal.sub };
+  const item = { pk: `PERM#${name}`, sk: 'META', description: desc, createdAt: a.now(), createdBy: principal.sub, uses: 0 };
   if (await a.get(item.pk, 'META')) throw new HttpError(409, 'exists', `The permission "${name}" already exists.`);
   await store.writeWithAudit(
     [{ Put: { TableName: table, Item: item, ConditionExpression: 'attribute_not_exists(pk)' } }],
@@ -410,19 +461,51 @@ async function describePermission(a: Admin, principal: Principal, event: APIGate
   return json(200, { name, description: desc });
 }
 
+/** The count of a permission's uses, if it has one (not before the back-fill, §5). */
+const useCount = (item: Item | undefined): number | undefined => (typeof item?.uses === 'number' ? item.uses : undefined);
+
 async function retirePermission(a: Admin, principal: Principal, event: APIGatewayProxyEventV2): Promise<Result> {
   const name = checkPermissionName(pathParam(event, 'name'), 'delete');
   const current = await a.get(`PERM#${name}`, 'META');
   if (!current) throw new HttpError(404, 'not_found', `There is no permission "${name}".`);
-  const uses = await a.uses(name);
-  if (uses.roles.length || uses.users.length || uses.routes.length) {
-    return json(409, { error: 'in_use', message: `"${name}" is still in use. Remove these uses first.`, uses });
-  }
+  // Decided by the consistent `uses` count; the by-perm index (eventually
+  // consistent) only lists the uses for the message. A permission counted
+  // before the back-fill has no count and falls back to the index.
+  const inUse = async (count: number | undefined) => {
+    const uses = await a.uses(name);
+    const listed = uses.roles.length + uses.users.length + uses.routes.length;
+    if (count === undefined ? listed === 0 : count === 0) return undefined;
+    const message = listed
+      ? `"${name}" is still in use. Remove these uses first.`
+      : `"${name}" is still in use, by a change that is not listed yet. Reload and try again.`;
+    return json(409, { error: 'in_use', message, uses, ...(count !== undefined ? { count } : {}) });
+  };
+  const refused = await inUse(useCount(current));
+  if (refused) return refused;
   const { table, store } = a.deps;
-  await store.writeWithAudit(
-    [{ Delete: { TableName: table, Key: { pk: `PERM#${name}`, sk: 'META' }, ConditionExpression: 'attribute_exists(pk)' } }],
-    { actorSub: principal.sub, action: 'permission.retire', target: `PERM#${name}`, before: { description: current.description } },
-  );
+  try {
+    await store.writeWithAudit(
+      [
+        {
+          Delete: {
+            TableName: table,
+            Key: { pk: `PERM#${name}`, sk: 'META' },
+            // A use added since the read above cancels the retirement.
+            ConditionExpression: 'attribute_exists(pk) AND (attribute_not_exists(#uses) OR #uses = :zero)',
+            ExpressionAttributeNames: { '#uses': 'uses' },
+            ExpressionAttributeValues: { ':zero': 0 },
+          },
+        },
+      ],
+      { actorSub: principal.sub, action: 'permission.retire', target: `PERM#${name}`, before: { description: current.description } },
+    );
+  } catch (err) {
+    if (errName(err) !== 'TransactionCanceledException') throw err;
+    const now = await a.get(`PERM#${name}`, 'META');
+    const count = useCount(now);
+    if (now && count !== undefined && count !== 0) return (await inUse(count))!;
+    throw err;
+  }
   return json(200, { name, retired: true });
 }
 
@@ -512,20 +595,92 @@ async function deleteRole(a: Admin, principal: Principal, event: APIGatewayProxy
   refuseProviderGroup(a, role);
   if (role === ADMIN) throw new HttpError(409, 'protected', `The "${ADMIN}" role cannot be deleted.`);
   const current = await a.requireGroup(role);
-  if (await a.hasMembers(role)) {
-    throw new HttpError(409, 'has_members', `"${role}" still has members. Remove them from the role first.`);
+  const hasMembers = () => new HttpError(409, 'has_members', `"${role}" still has members. Remove them from the role first.`);
+  if (await a.hasMembers(role)) throw hasMembers();
+
+  // The deletion marker (authorization.md §5): set before members are checked
+  // again, so a member added meanwhile is either seen here (has_members) or
+  // sees the marker after its own add and undoes it (setUserRoles). A stale
+  // marker, left by a deletion that crashed, is taken over.
+  const { db, table, store, cognito, userPoolId } = a.deps;
+  const marker = { pk: `ROLE#${role}`, sk: 'META' };
+  const at = a.now();
+  try {
+    await db.send(
+      new UpdateCommand({
+        TableName: table,
+        Key: marker,
+        UpdateExpression: 'SET #deleting = :at',
+        ConditionExpression: 'attribute_not_exists(#deleting) OR #deleting < :stale',
+        ExpressionAttributeNames: { '#deleting': 'deleting' },
+        ExpressionAttributeValues: { ':at': at, ':stale': a.staleBefore() },
+      }),
+    );
+  } catch (err) {
+    if (errName(err) !== 'ConditionalCheckFailedException') throw err;
+    throw new HttpError(409, 'role_deleting', `"${role}" is already being deleted. Reload in a moment.`);
   }
-  const grants = await a.roleGrants(role);
-  const { table, store, cognito, userPoolId } = a.deps;
-  // Grants and the audit entry go first: if deleting the group then fails, the
-  // role is left with no permissions (fail closed), never a future group of the
-  // same name inheriting old grants, and the group is never deleted unaudited.
-  await store.writeWithAudit(
-    grants.map((p) => ({ Delete: { TableName: table, Key: { pk: `ROLE#${role}`, sk: `PERM#${p}` } } })),
-    { actorSub: principal.sub, action: 'role.delete', target: `ROLE#${role}`, before: { description: current.description, permissions: grants } },
-  );
-  await cognito.send(new DeleteGroupCommand({ UserPoolId: userPoolId, GroupName: role }));
+  // Removes our own marker only (not one that took over a stale one).
+  const clearMarker = () =>
+    db
+      .send(
+        new DeleteCommand({
+          TableName: table,
+          Key: marker,
+          ConditionExpression: '#deleting = :at',
+          ExpressionAttributeNames: { '#deleting': 'deleting' },
+          ExpressionAttributeValues: { ':at': at },
+        }),
+      )
+      .catch((err: unknown) => console.error('admin: role deletion marker not cleared; it goes stale', { role, error: errName(err) || 'Error' }));
+
+  try {
+    if (await a.hasMembers(role)) throw hasMembers();
+    const grants = await a.roleGrants(role);
+    // Grants and the audit entry go first: if deleting the group then fails, the
+    // role is left with no permissions (fail closed), never a future group of the
+    // same name inheriting old grants, and the group is never deleted unaudited.
+    await store.writeWithAudit(
+      [
+        ...grants.map((p) => ({ Delete: { TableName: table, Key: { pk: `ROLE#${role}`, sk: `PERM#${p}` }, ConditionExpression: 'attribute_exists(pk)' } })),
+        ...(await a.useCounts([], grants)),
+        // Still our marker: not taken over by another deletion.
+        {
+          ConditionCheck: {
+            TableName: table,
+            Key: marker,
+            ConditionExpression: '#deleting = :at',
+            ExpressionAttributeNames: { '#deleting': 'deleting' },
+            ExpressionAttributeValues: { ':at': at },
+          },
+        },
+      ],
+      { actorSub: principal.sub, action: 'role.delete', target: `ROLE#${role}`, before: { description: current.description, permissions: grants } },
+    );
+    await cognito.send(new DeleteGroupCommand({ UserPoolId: userPoolId, GroupName: role }));
+  } finally {
+    await clearMarker();
+  }
   return json(200, { name: role, deleted: true });
+}
+
+/** Cognito reports accounts that only sign in through a provider (no password, so no TOTP) as EXTERNAL_PROVIDER. */
+const isSocialOnly = (status: string | null | undefined) => status === 'EXTERNAL_PROVIDER';
+
+/** "Google" from the pool's `<pool>_Google` group, else from a `google_…` username. */
+function providerLabel(poolId: string, username: string, groups: string[]): string {
+  const fromGroup = groups.map((g) => providerOf(poolId, g)).find((p) => p !== undefined);
+  if (fromGroup) return fromGroup;
+  const prefix = /^([A-Za-z]+)_/.exec(username)?.[1];
+  return prefix ? prefix.charAt(0).toUpperCase() + prefix.slice(1) : 'a social provider';
+}
+
+function socialOnlyAdmin(email: string | null, provider: string): HttpError {
+  return new HttpError(
+    409,
+    'social_only_admin',
+    `${email ?? 'This user'} signs in with ${provider} only and can't set up two-factor authentication, which admin requires.`,
+  );
 }
 
 async function setRolePermissions(a: Admin, principal: Principal, event: APIGatewayProxyEventV2, body: Record<string, unknown>): Promise<Result> {
@@ -541,16 +696,32 @@ async function setRolePermissions(a: Admin, principal: Principal, event: APIGate
   const removed = current.filter((p) => !wanted.includes(p));
   if (added.length === 0 && removed.length === 0) return json(200, { name: role, permissions: current });
   await a.assertPermissionsExist(added);
+  if (added.includes(ADMIN)) {
+    const social = (await a.members(role)).map(userRef).filter((u): u is UserRef => !!u && isSocialOnly(u.status));
+    if (social.length) {
+      const list = social.map((u) => u.email ?? u.sub).join(', ');
+      throw new HttpError(
+        409,
+        'social_only_admin',
+        `"${role}" has members who sign in with a social provider only and can't set up two-factor authentication, which admin requires: ${list}. Remove them from the role first.`,
+      );
+    }
+  }
 
   const { table, store } = a.deps;
   const at = a.now();
   await store.writeWithAudit(
     [
       ...added.map((p) => ({
-        Put: { TableName: table, Item: { pk: `ROLE#${role}`, sk: `PERM#${p}`, grantedAt: at, grantedBy: principal.sub } },
+        Put: {
+          TableName: table,
+          Item: { pk: `ROLE#${role}`, sk: `PERM#${p}`, grantedAt: at, grantedBy: principal.sub },
+          // Exactly one use per grant: a concurrent identical change cancels.
+          ConditionExpression: 'attribute_not_exists(pk)',
+        },
       })),
-      ...removed.map((p) => ({ Delete: { TableName: table, Key: { pk: `ROLE#${role}`, sk: `PERM#${p}` } } })),
-      ...a.existenceChecks(added),
+      ...removed.map((p) => ({ Delete: { TableName: table, Key: { pk: `ROLE#${role}`, sk: `PERM#${p}` }, ConditionExpression: 'attribute_exists(pk)' } })),
+      ...(await a.useCounts(added, removed)),
     ],
     { actorSub: principal.sub, action: 'role.permissions.set', target: `ROLE#${role}`, before: { permissions: current }, after: { permissions: wanted } },
   );
@@ -599,11 +770,21 @@ async function setRoutePermissions(a: Admin, principal: Principal, event: APIGat
   await a.assertPermissionsExist(wanted);
 
   const { table, store } = a.deps;
+  // The requirement must be as read, so the use counts move by exactly what changed.
+  const unchanged = !currentItem
+    ? { ConditionExpression: 'attribute_not_exists(pk)' }
+    : current.length === 0
+      ? { ConditionExpression: 'attribute_not_exists(#p)', ExpressionAttributeNames: { '#p': 'permissions' } }
+      : { ConditionExpression: '#p = :current', ExpressionAttributeNames: { '#p': 'permissions' }, ExpressionAttributeValues: { ':current': new Set(current) } };
   const change: TransactItem =
     wanted.length === 0
-      ? { Delete: { TableName: table, Key: { pk, sk: 'META' } } }
-      : { Put: { TableName: table, Item: { pk, sk: 'META', permissions: new Set(wanted), updatedAt: a.now(), updatedBy: principal.sub } } };
-  await store.writeWithAudit([change, ...a.existenceChecks(wanted)], {
+      ? { Delete: { TableName: table, Key: { pk, sk: 'META' }, ...unchanged } }
+      : { Put: { TableName: table, Item: { pk, sk: 'META', permissions: new Set(wanted), updatedAt: a.now(), updatedBy: principal.sub }, ...unchanged } };
+  const counts = await a.useCounts(
+    wanted.filter((p) => !current.includes(p)),
+    current.filter((p) => !wanted.includes(p)),
+  );
+  await store.writeWithAudit([change, ...counts], {
     actorSub: principal.sub,
     action: 'route.permissions.set',
     target: pk,
@@ -879,6 +1060,18 @@ async function setUserRoles(a: Admin, principal: Principal, event: APIGatewayPro
     }
   }
   for (const r of added) await a.requireGroup(r);
+  // A role being deleted takes no new members (authorization.md §5): checked
+  // before the add, and again after it (below).
+  const deletingRole = (role: string) =>
+    new HttpError(409, 'role_deleting', `"${role}" is being deleted, so nobody can be added to it. Nothing changed.`);
+  for (const r of added) if (await a.roleDeleting(r)) throw deletingRole(r);
+  if (isSocialOnly(user.status)) {
+    for (const r of added) {
+      if (r === ADMIN || (await a.roleGrants(r)).includes(ADMIN)) {
+        throw socialOnlyAdmin(user.email, providerLabel(a.deps.userPoolId, user.username, providerGroups));
+      }
+    }
+  }
 
   // Removals first: if Cognito fails partway, the user is left with less access, never more.
   const { cognito, userPoolId, store } = a.deps;
@@ -906,6 +1099,37 @@ async function setUserRoles(a: Admin, principal: Principal, event: APIGatewayPro
     const input = { UserPoolId: userPoolId, Username: user.username, GroupName: role };
     return () => cognito.send(change === 'add' ? new AdminAddUserToGroupCommand(input) : new AdminRemoveUserFromGroupCommand(input));
   };
+  const undo = () =>
+    undoAll([
+      ...applied.added.map((role) => ({ label: `remove from ${role}`, run: membership('remove', role) })),
+      ...applied.removed.map((role) => ({ label: `add back to ${role}`, run: membership('add', role) })),
+    ]);
+  const manualFix = `Set the roles of user ${sub} back to: ${current.length ? current.join(', ') : '(none)'}.`;
+
+  // The second check: a deletion that set its marker after our first check
+  // may not have seen this member, so the change is undone rather than the
+  // member being dropped silently with the role.
+  let deleting: string | undefined;
+  for (const r of applied.added) {
+    if (await a.roleDeleting(r)) {
+      deleting = r;
+      break;
+    }
+  }
+  if (deleting) {
+    try {
+      await undo();
+    } catch (undoError) {
+      console.error('admin: role being deleted; change not undone; fix by hand', {
+        action: 'user.roles.set',
+        sub,
+        role: deleting,
+        undoError: undoError instanceof UndoFailed ? undoError.steps : errName(undoError) || 'Error',
+      });
+      throw new HttpError(500, 'partially_applied', `"${deleting}" is being deleted, and undoing this change failed. ${manualFix}`);
+    }
+    throw deletingRole(deleting);
+  }
   await auditOrUndo({
     write: () =>
       store.writeWithAudit([u.tokensValidAfter(sub)], {
@@ -916,15 +1140,11 @@ async function setUserRoles(a: Admin, principal: Principal, event: APIGatewayPro
         before: { roles: current },
         after: { roles, ...(failed ? { incomplete: true } : {}) },
       }),
-    undo: () =>
-      undoAll([
-        ...applied.added.map((role) => ({ label: `remove from ${role}`, run: membership('remove', role) })),
-        ...applied.removed.map((role) => ({ label: `add back to ${role}`, run: membership('add', role) })),
-      ]),
+    undo,
     wait: a.deps.wait,
     retryable,
     context: { action: 'user.roles.set', sub },
-    manualFix: `Set the roles of user ${sub} back to: ${current.length ? current.join(', ') : '(none)'}.`,
+    manualFix,
   });
   if (failed) {
     return json(502, {
@@ -943,13 +1163,17 @@ async function setUserPermissions(a: Admin, principal: Principal, event: APIGate
   const sub = subParam(event);
   const wanted = permissionList(body, 'grant');
   const u = new Users(a);
-  await u.require(sub);
+  const user = await u.require(sub);
   const current = await u.directGrants(sub);
   const added = wanted.filter((p) => !current.includes(p));
   const removed = current.filter((p) => !wanted.includes(p));
   if (added.length === 0 && removed.length === 0) return json(200, { sub, permissions: current });
   if (sub === principal.sub && removed.includes(ADMIN)) {
     throw new HttpError(409, 'self_lockout', `You cannot remove your own "${ADMIN}" permission.`);
+  }
+  if (added.includes(ADMIN) && isSocialOnly(user.status)) {
+    const { providerGroups } = splitGroups(a.deps.userPoolId, await u.groups(user.username));
+    throw socialOnlyAdmin(user.email, providerLabel(a.deps.userPoolId, user.username, providerGroups));
   }
   await a.assertPermissionsExist(added);
 
@@ -959,10 +1183,14 @@ async function setUserPermissions(a: Admin, principal: Principal, event: APIGate
   await store.writeWithAudit(
     [
       ...added.map((p) => ({
-        Put: { TableName: table, Item: { pk: `USER#${sub}`, sk: `PERM#${p}`, grantedAt: at, grantedBy: principal.sub } },
+        Put: {
+          TableName: table,
+          Item: { pk: `USER#${sub}`, sk: `PERM#${p}`, grantedAt: at, grantedBy: principal.sub },
+          ConditionExpression: 'attribute_not_exists(pk)',
+        },
       })),
-      ...removed.map((p) => ({ Delete: { TableName: table, Key: { pk: `USER#${sub}`, sk: `PERM#${p}` } } })),
-      ...a.existenceChecks(added),
+      ...removed.map((p) => ({ Delete: { TableName: table, Key: { pk: `USER#${sub}`, sk: `PERM#${p}` }, ConditionExpression: 'attribute_exists(pk)' } })),
+      ...(await a.useCounts(added, removed)),
     ],
     { actorSub: principal.sub, action: 'user.permissions.set', target: `USER#${sub}`, targetSub: sub, before: { permissions: current }, after: { permissions: wanted } },
   );

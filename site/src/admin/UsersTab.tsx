@@ -134,8 +134,21 @@ function UserDetailView({ sub, roles, permissions, me, onChanged }: { sub: strin
       },
     });
 
-  const lockedRoles: Record<string, string> = self && user.roles.includes('admin') ? { admin: 'you cannot remove your own admin role' } : {};
-  const lockedGrants: Record<string, string> = self && user.directPermissions.includes('admin') ? { admin: 'you cannot remove your own admin grant' } : {};
+  // A social-only account can't enrol TOTP, which admin requires: the API refuses (social_only_admin), so don't offer it.
+  // One already holding admin stays editable, so the grant can be taken away.
+  const socialOnly = user.status === 'EXTERNAL_PROVIDER';
+  const provider = user.providerGroups?.length ? providerName(user.providerGroups[0]) : 'a social provider';
+  const socialReason = `${provider} sign-in only: can't set up two-factor authentication, which admin requires`;
+  const lockedRoles: Record<string, string> = {
+    ...(socialOnly
+      ? Object.fromEntries(roles.filter((r) => (r.name === 'admin' || r.permissions.includes('admin')) && !user.roles.includes(r.name)).map((r) => [r.name, socialReason]))
+      : {}),
+    ...(self && user.roles.includes('admin') ? { admin: 'you cannot remove your own admin role' } : {}),
+  };
+  const lockedGrants: Record<string, string> = {
+    ...(socialOnly && !user.directPermissions.includes('admin') ? { admin: socialReason } : {}),
+    ...(self && user.directPermissions.includes('admin') ? { admin: 'you cannot remove your own admin grant' } : {}),
+  };
 
   return (
     <Stack gap={5} className="admin-user" aria-label={`User ${who}`} role="region">

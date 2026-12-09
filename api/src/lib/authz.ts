@@ -3,7 +3,9 @@
 // caller's user record) and the admin function (writes with audit).
 //
 // Table layout (AuthzTable, pk/sk):
-//   PERM#<name>      META          description, createdAt, createdBy
+//   PERM#<name>      META          description, createdAt, createdBy, uses (number of grants and
+//                                  route requirements, moved in the same transaction as each)
+//   ROLE#<group>     META          deleting (ISO time; set while the role is being deleted)
 //   ROLE#<group>     PERM#<name>   grantedAt, grantedBy
 //   USER#<sub>       META          tokensValidAfter
 //   USER#<sub>       PERM#<name>   grantedAt, grantedBy
@@ -304,7 +306,7 @@ export class AuthzStore {
 
   // Role grants live in one partition per role; the by-perm index lists them
   // per permission, so this is one query per existing permission. A grant of
-  // a permission with no PERM# item (retiring one with grants is refused) is
+  // a permission with no PERM# item (retiring one still counted as used is refused) is
   // not seen, which can only deny.
   async #loadRoleGrants(): Promise<Map<string, Set<string>>> {
     const names = (await this.#metaItems('PERM#')).map((i) => String(i.pk).slice('PERM#'.length));

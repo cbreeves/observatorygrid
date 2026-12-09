@@ -18,6 +18,7 @@ Steps (run in the order given):
     artifacts     Lambda code bucket
     api           test, build, package, and deploy the API
     authz-bootstrap  make --admin-email the first admin (idempotent; lockout recovery)
+    authz-uses    recount each permission's uses (idempotent back-fill; authz-bootstrap runs it too)
     foundation    certificate hosting site
     app           email identity artifacts api hosting site
 
@@ -136,7 +137,62 @@ def bootstrap_authz_items(at: str, admin_routes: list[str], actor: str = BOOTSTR
     for route, permission in bootstrap_route_requirements(admin_routes).items():
         items.append({"pk": s(f"ROUTE#{route}"), "sk": s("META"), "permissions": {"SS": [permission]},
                       "updatedAt": s(at), "updatedBy": s(actor)})
-    return items
+    return with_uses(items)
+
+
+def permission_uses(items: list[dict]) -> dict[str, int]:
+    """Permission -> its number of uses (docs/design/authorization.md §5): role grants
+    (ROLE#<role> / PERM#<name>), direct grants (USER#<sub> / PERM#<name>) and route
+    requirements (ROUTE#<key> / META naming it). `authenticated` is never counted."""
+    counts: dict[str, int] = {}
+    for item in items:
+        pk, sk = item["pk"]["S"], item["sk"]["S"]
+        if pk.startswith(("ROLE#", "USER#")) and sk.startswith("PERM#"):
+            names = [sk[len("PERM#"):]]
+        elif pk.startswith("ROUTE#") and sk == "META":
+            names = item.get("permissions", {}).get("SS", [])
+        else:
+            continue
+        for name in names:
+            if name != "authenticated":
+                counts[name] = counts.get(name, 0) + 1
+    return counts
+
+
+def with_uses(items: list[dict]) -> list[dict]:
+    """The items, each PERM#<name> / META carrying the uses the other items give it:
+    right for a fresh table. On an existing one, put_if_absent keeps what is there, so
+    the back-fill (backfill_uses) runs afterwards."""
+    counts = permission_uses(items)
+    return [{**i, "uses": {"N": str(counts.get(i["pk"]["S"][len("PERM#"):], 0))}}
+            if i["pk"]["S"].startswith("PERM#") and i["sk"]["S"] == "META" else i
+            for i in items]
+
+
+def backfill_uses(scan_permissions, scan_uses, set_uses, attempts: int = 5) -> dict[str, int]:
+    """Sets each permission's `uses` to its count, from consistent reads of the table.
+
+    scan_permissions() -> {name: current uses or None}; scan_uses() -> the grant and route
+    items; set_uses(name, count, expected) -> False if `uses` is no longer `expected` (an
+    admin change moved it meanwhile). The permissions are read before the uses, and each
+    write is conditional on what was read, so a change committed at any point is either
+    counted or makes that permission be counted again. Returns the counts written."""
+    written: dict[str, int] = {}
+    for _ in range(attempts):
+        current = scan_permissions()
+        counts = permission_uses(scan_uses())
+        retry = False
+        for name, before in sorted(current.items()):
+            count = counts.get(name, 0)
+            if before == count:
+                continue
+            if set_uses(name, count, before):
+                written[name] = count
+            else:
+                retry = True
+        if not retry:
+            return written
+    raise DeployError(f"use counts kept changing during {attempts} attempts; run authz-uses again")
 
 
 class DeployError(Exception):
@@ -491,7 +547,75 @@ class Deployer:
                                   "UpdateExpression": "ADD #v :one",
                                   "ExpressionAttributeNames": {"#v": "version"},
                                   "ExpressionAttributeValues": {":one": {"N": "1"}}}}])])
+        # Grants put just now into an existing table are not in its counts yet.
+        self.backfill_uses(table)
         print(f"\nDone: {email} is an admin. Their next API call picks up the new group.")
+
+    # -- authz-uses ------------------------------------------------------
+
+    def scan(self, table: str, filter_expression: str, projection: str, names: dict, values: dict) -> list[dict]:
+        """A strongly consistent scan (read-only; the CLI follows every page)."""
+        result = self.capture([
+            "aws", "dynamodb", "scan", "--region", REGION, "--table-name", table, "--consistent-read",
+            "--filter-expression", filter_expression, "--projection-expression", projection,
+            "--expression-attribute-names", json.dumps(names),
+            "--expression-attribute-values", json.dumps(values), "--output", "json"])
+        if result.returncode != 0:
+            raise DeployError(f"scan failed: {result.stderr.strip()}")
+        return json.loads(result.stdout or "{}").get("Items", [])
+
+    def backfill_uses(self, table: str) -> None:
+        """Recounts every permission's `uses` (docs/design/authorization.md §5)."""
+        if self.args.dry_run:
+            print("\nWould recount each permission's uses in", table,
+                  "(consistent scans, then a conditional update-item per changed count).")
+            print("  (dry run: not executed)")
+            return
+
+        def scan_permissions() -> dict[str, int | None]:
+            items = self.scan(table, "sk = :meta AND begins_with(pk, :perm)", "pk, #uses",
+                              {"#uses": "uses"}, {":meta": {"S": "META"}, ":perm": {"S": "PERM#"}})
+            return {i["pk"]["S"][len("PERM#"):]: int(i["uses"]["N"]) if "uses" in i else None for i in items}
+
+        def scan_uses() -> list[dict]:
+            return self.scan(
+                table,
+                "(begins_with(sk, :perm) AND (begins_with(pk, :role) OR begins_with(pk, :user)))"
+                " OR (sk = :meta AND begins_with(pk, :route))",
+                "pk, sk, #p", {"#p": "permissions"},
+                {":perm": {"S": "PERM#"}, ":role": {"S": "ROLE#"}, ":user": {"S": "USER#"},
+                 ":meta": {"S": "META"}, ":route": {"S": "ROUTE#"}})
+
+        def set_uses(name: str, count: int, expected: int | None) -> bool:
+            values = {":n": {"N": str(count)}}
+            if expected is None:
+                condition = "attribute_exists(pk) AND attribute_not_exists(#uses)"
+            else:
+                condition = "attribute_exists(pk) AND #uses = :before"
+                values[":before"] = {"N": str(expected)}
+            cmd = ["aws", "dynamodb", "update-item", "--region", REGION, "--table-name", table,
+                   "--key", json.dumps({"pk": {"S": f"PERM#{name}"}, "sk": {"S": "META"}}),
+                   "--update-expression", "SET #uses = :n", "--condition-expression", condition,
+                   "--expression-attribute-names", json.dumps({"#uses": "uses"}),
+                   "--expression-attribute-values", json.dumps(values)]
+            print(f"\n$ {shlex.join(cmd)}", flush=True)
+            result = self.capture(cmd)
+            if result.returncode == 0:
+                print(f"  {name}: {expected if expected is not None else 'no count'} -> {count}")
+                return True
+            if "ConditionalCheckFailedException" in result.stderr:
+                print(f"  {name} changed meanwhile: counting again")
+                return False
+            raise DeployError(f"update-item failed: {result.stderr.strip()}")
+
+        written = backfill_uses(scan_permissions, scan_uses, set_uses)
+        print(f"\nUse counts: {len(written)} corrected" if written else "\nUse counts: all correct")
+
+    def step_authz_uses(self) -> None:
+        self.heading("Authorization use counts")
+        if self.args.review:
+            raise DeployError("authz-uses has no change sets; use --dry-run to preview it")
+        self.backfill_uses(self.output("api", "AuthzTableName"))
 
 
 def researcher_notice_version() -> str:
@@ -504,7 +628,7 @@ def researcher_notice_version() -> str:
 
 
 STEP_NAMES = ["lint", "certificate", "hosting", "site", "email", "email-status",
-              "identity", "artifacts", "api", "authz-bootstrap"]
+              "identity", "artifacts", "api", "authz-bootstrap", "authz-uses"]
 
 
 def parse_args(argv: list[str]) -> argparse.Namespace:
