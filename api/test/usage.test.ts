@@ -113,6 +113,7 @@ test('pageParts: allow-list, slug rules and the other fallback', () => {
   assert.deepEqual(pageParts('/blog/:slug', undefined), ['/blog/:slug']);
   assert.deepEqual(pageParts('/blog/:slug', 'Bad Slug'), ['other']);
   assert.deepEqual(pageParts('/blog/:slug', 'a'.repeat(81)), ['other']);
+  assert.deepEqual(pageParts('/researcher', 'someone-private'), ['/researcher'], '/researcher is counted, slug ignored');
   assert.deepEqual(pageParts('/profile', 'someone-private'), ['/profile'], 'slug ignored on non-public pages');
   assert.deepEqual(pageParts('/users/123', undefined), ['other']);
   assert.deepEqual(pageParts('/?token=abc', undefined), ['other']);
