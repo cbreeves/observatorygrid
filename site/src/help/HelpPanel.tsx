@@ -3,6 +3,7 @@
 // back to the opener on close (Escape or ✕). The page and its forms stay intact beside it.
 import { useEffect, useMemo, useRef, type MouseEvent } from 'react';
 import { Link } from 'react-router';
+import ContactLink from '../features/ContactLink';
 import { Stack } from '../ui';
 import { useHelp } from './HelpContext';
 import { renderableHtml } from '.';
@@ -71,6 +72,7 @@ export function HelpPanel() {
           </nav>
         )}
         <Link to={`/help/${article.id}`} onClick={help.close}>Open in help center</Link>
+        <p className="muted">Still stuck? <ContactLink onNavigate={help.close} label="Contact us" /></p>
       </Stack>
     </aside>
   );
