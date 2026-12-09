@@ -5,7 +5,7 @@
 # Usage: tools/check.sh [--all] [--area AREA]...
 #   (no option)   check only the areas whose files changed against HEAD (tracked or untracked):
 #                   api/            typecheck + node tests (no bundle)
-#                   site/           typecheck (tsc -b; no vite build) + vitest
+#                   site/           typecheck (tsc -b; no vite build) + vitest + stylelint
 #                   infrastructure/ cfn-lint on the changed templates; deploy.py byte-compiled
 #                   tools/, tests/python/  Python tests
 #   --area AREA   check AREA (api, site, infrastructure, tools) whether or not it changed
@@ -90,6 +90,7 @@ if [ -n "${want[site]:-}" ]; then
   run "site deps" deps site
   run "site typecheck" npm --prefix site exec --silent -- tsc -b site
   run "site tests" npm --prefix site test --silent
+  run "site lint" npm --prefix site run --silent lint:css
 fi
 if [ -n "${want[infrastructure]:-}" ] || [ -n "${want[tools]:-}" ]; then
   run "python venv" tools/bootstrap-venv.sh

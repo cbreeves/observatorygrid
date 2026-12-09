@@ -81,7 +81,7 @@ Days are UTC. One `Query` per day returns everything for that day; a 90-day char
 - Charts: page views and visits over time. Tables: top pages, top referrer hosts, API calls by route with error rate (4xx, 5xx), feature events. All with totals for the window.
 
 **Lambda execution** (CloudWatch `AWS/Lambda`, read live, nothing stored):
-- For each of the API's functions (auth, authorizer, profile, admin, usage collector, usage reader), per bucket: **invocation count** (`Invocations`, Sum), **average, median and maximum execution time** (`Duration`: Average, p50, Maximum, in ms), and **errors** (`Errors`, Sum).
+- For each of the API's functions (auth, authorizer, profile, admin, researcher, usage collector, usage reader), per bucket: **invocation count** (`Invocations`, Sum), **average, median and maximum execution time** (`Duration`: Average, p50, Maximum, in ms), and **errors** (`Errors`, Sum).
 - Window: last 1 h / 3 h / 12 h / 24 h / 7 d / 30 d, or custom start and end. Bucket: 1 min, 5 min, 15 min, 30 min, 1 h, 6 h, 1 day.
 - Not every bucket fits every window. The UI disables a bucket that won't work and says why; the API refuses it with the same reason:
   - CloudWatch keeps 1-minute data for 15 days, 5-minute data for 63 days, and 1-hour data for 455 days. A window that starts further back needs at least that bucket size.

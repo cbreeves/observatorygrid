@@ -76,10 +76,10 @@ const ROWS: Row[] = [
       ) : null,
   },
   { group: 'Your research', field: 'researchAreas', label: 'Research areas', render: (f) => (f.researchAreas ?? []).map((a) => lookup(RESEARCH_AREAS, a)).join(', ') || null },
-  { group: 'Your research', field: 'nearTermGoals', label: 'Near-term goals', render: (f) => <span style={{ whiteSpace: 'pre-wrap' }}>{f.nearTermGoals}</span> },
-  { group: 'Your research', field: 'longTermGoals', label: 'Long-term goals', render: (f) => <span style={{ whiteSpace: 'pre-wrap' }}>{f.longTermGoals}</span> },
+  { group: 'Your research', field: 'nearTermGoals', label: 'Near-term goals', render: (f) => <span className="preserve">{f.nearTermGoals}</span> },
+  { group: 'Your research', field: 'longTermGoals', label: 'Long-term goals', render: (f) => <span className="preserve">{f.longTermGoals}</span> },
   { group: 'Your research', field: 'observationKinds', label: 'Observations expected', render: (f) => (f.observationKinds ?? []).map((a) => lookup(OBSERVATION_KINDS, a)).join(', ') || null },
-  { group: 'Your research', field: 'notesForReviewers', label: 'Anything else reviewers should know', render: (f) => <span style={{ whiteSpace: 'pre-wrap' }}>{f.notesForReviewers}</span> },
+  { group: 'Your research', field: 'notesForReviewers', label: 'Anything else reviewers should know', render: (f) => <span className="preserve">{f.notesForReviewers}</span> },
 ];
 
 function Answers({ form, changed = [] }: { form: ApplicationForm; changed?: string[] }) {
@@ -241,7 +241,7 @@ function TermsFields({ resub, setResub, days, setDays }: { resub: ResubmissionCh
         <input type="radio" name="resub" checked={resub === 'after_days'} onChange={() => setResub('after_days')} />
         <span>
           May submit a new application after{' '}
-          <input type="number" aria-label="Days" min={1} max={365} value={Number.isNaN(days) ? '' : days} disabled={resub !== 'after_days'} onChange={(e) => setDays(e.target.valueAsNumber)} style={{ width: '5rem' }} /> days
+          <input type="number" aria-label="Days" min={1} max={365} value={Number.isNaN(days) ? '' : days} disabled={resub !== 'after_days'} onChange={(e) => setDays(e.target.valueAsNumber)} className="review-days" /> days
         </span>
       </label>
       <label className="checkbox"><input type="radio" name="resub" checked={resub === 'banned'} onChange={() => setResub('banned')} /> <span>Banned from resubmission</span></label>

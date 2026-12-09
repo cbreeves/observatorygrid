@@ -11,6 +11,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -29,7 +30,9 @@ def fail(msg):
 if svc == "cloudformation":
     key = [a for a in args if "OutputKey" in a][0]
     stack = args[args.index("--stack-name") + 1]
-    print(cfg["outputs"][stack.rsplit("-", 1)[-1]][key.split("'")[1]]); sys.exit(0)
+    out = cfg["outputs"].get(stack.rsplit("-", 1)[-1], {}).get(key.split("'")[1])
+    if out is None: fail("None")
+    print(out); sys.exit(0)
 if (svc, op) == ("cognito-idp", "list-users"):
     print(json.dumps({"Users": cfg["users"]}))
 elif (svc, op) == ("cognito-idp", "admin-get-user"):
@@ -61,15 +64,15 @@ MUTATING = {("cognito-idp", "create-group"), ("cognito-idp", "admin-add-user-to-
 
 class BootstrapTest(unittest.TestCase):
     def run_step(self, *extra, users=(USER,), mfa=("SOFTWARE_TOKEN_MFA",), group_exists=False,
-                 existing=()):
+                 existing=(), outputs=None):
         with tempfile.TemporaryDirectory() as tmp:
             tmp = Path(tmp)
             aws = tmp / "aws"
             aws.write_text(FAKE_AWS)
             aws.chmod(aws.stat().st_mode | stat.S_IXUSR)
             (tmp / "config.json").write_text(json.dumps({
-                "outputs": {"api": {"AuthzTableName": "authz-table"},
-                            "identity": {"UserPoolId": "pool-1"}},
+                "outputs": outputs if outputs is not None else
+                {"api": {"AuthzTableName": "authz-table"}, "identity": {"UserPoolId": "pool-1"}},
                 "users": list(users), "mfa": list(mfa), "group_exists": group_exists,
                 "existing": existing if existing == "all" else list(existing)}))
             env = dict(os.environ, PATH=f"{tmp}{os.pathsep}{os.environ['PATH']}",
@@ -140,6 +143,44 @@ class BootstrapTest(unittest.TestCase):
         self.assertEqual(items[0]["Put"]["Item"]["actorSub"], {"S": "bootstrap"})
         self.assertEqual(items[1]["Update"]["Key"], {"pk": {"S": "CONFIG"}, "sk": {"S": "VERSION"}})
         self.assertNotIn("sub-123", result.stderr)
+
+    def test_tokens_valid_after_is_epoch_seconds(self):
+        before = time.time()
+        result, calls = self.run_step()
+        after = time.time()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        update = [c for c in calls if c[1] == "update-item"][0]
+        values = json.loads(update[update.index("--expression-attribute-values") + 1])
+        number = values[":t"]["N"]
+        self.assertRegex(number, r"^\d+$", "an integer")
+        # Seconds, as compared with the token's iat; milliseconds would be ~1000x larger.
+        self.assertGreaterEqual(int(number), int(before) - 5)
+        self.assertLessEqual(int(number), int(after) + 5)
+
+    def test_user_is_added_to_admin_group(self):
+        _, calls = self.run_step()
+        add = [c for c in calls if c[1] == "admin-add-user-to-group"]
+        self.assertEqual(len(add), 1)
+        self.assertEqual(add[0][add[0].index("--group-name") + 1], "admin")
+
+    def test_audit_put_and_version_bump_are_one_conditional_transaction(self):
+        _, calls = self.run_step()
+        transacts = [c for c in calls if c[1] == "transact-write-items"]
+        self.assertEqual(len(transacts), 1)
+        items = json.loads(transacts[0][transacts[0].index("--transact-items") + 1])
+        self.assertEqual(len(items), 2)
+        self.assertEqual(items[0]["Put"]["ConditionExpression"], "attribute_not_exists(pk)")
+        self.assertEqual(items[0]["Put"]["Item"]["pk"]["S"][:6], "AUDIT#")
+        self.assertIn("Update", items[1])
+        self.assertEqual(items[1]["Update"]["Key"], {"pk": {"S": "CONFIG"}, "sk": {"S": "VERSION"}})
+
+    def test_missing_stack_output_fails_without_writes(self):
+        for outputs in ({"identity": {"UserPoolId": "pool-1"}},
+                        {"api": {"AuthzTableName": "authz-table"}}):
+            result, calls = self.run_step(outputs=outputs)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("output", result.stderr)
+            self.assertEqual(self.mutations(calls), [])
 
     def test_admin_routes_are_found_in_api_yaml(self):
         sys.path.insert(0, str(DEPLOY.parent))
