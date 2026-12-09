@@ -894,8 +894,10 @@ Resources:
                 Resource: !Sub ${AuthTable.Arn}/index/by-sub
               - Sid: AuthorizationData
                 Effect: Allow
-                # The only writer of AuthzTable. ConditionCheckItem: audited
-                # transactions check that the permissions they use still exist.
+                # The only writer of AuthzTable. UpdateItem also keeps each
+                # permission's use count and a role's deletion marker
+                # (docs/design/authorization.md §5); ConditionCheckItem: a role
+                # deletion's audited transaction checks its marker.
                 Action:
                   - dynamodb:GetItem
                   - dynamodb:Query

@@ -177,11 +177,12 @@ def s(v: str) -> dict:
 
 
 def authz_items(at: str, admin_routes: list[str]) -> list[dict]:
-    """deploy.py's bootstrap items, then the local roles' grants (all put if absent)."""
+    """deploy.py's bootstrap items, then the local roles' grants (all put if absent), with
+    each permission's use count covering both (docs/design/authorization.md §5)."""
     items = deploy.bootstrap_authz_items(at, admin_routes, actor=SEED_ACTOR)
     for role, perm in LOCAL_GRANTS:
         items.append({"pk": s(f"ROLE#{role}"), "sk": s(f"PERM#{perm}"), "grantedAt": s(at), "grantedBy": s(SEED_ACTOR)})
-    return items
+    return deploy.with_uses(items)
 
 
 def flag_items(at: str, flags: list[str], on: bool) -> list[dict]:

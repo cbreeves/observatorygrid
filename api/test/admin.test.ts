@@ -1,7 +1,7 @@
 import { test, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import type { APIGatewayProxyEventV2 } from 'aws-lambda';
-import { GetCommand, QueryCommand, TransactWriteCommand } from '@aws-sdk/lib-dynamodb';
+import { DeleteCommand, GetCommand, QueryCommand, TransactWriteCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb';
 import { AuthzStore, type DocClient } from '../src/lib/authz.ts';
 import { adminRoutes, createHandler, type AdminDeps, type Sender } from '../src/handlers/admin.ts';
 
@@ -17,9 +17,9 @@ function awsError(name: string): Error {
 
 // ------------------------------------------------------------ fakes (no AWS)
 
-// In-memory AuthzTable: Get, Query (base table and by-perm, paginated) and
-// TransactWrite with the conditions admin.ts and authz.ts use. A failed
-// condition cancels the whole transaction, as DynamoDB does.
+// In-memory AuthzTable: Get, Query (base table and by-perm, paginated),
+// Update, Delete and TransactWrite with the conditions admin.ts and authz.ts
+// use. A failed condition cancels the whole transaction, as DynamoDB does.
 class FakeTable {
   items: Item[] = [];
   transactions: Item[][] = [];
@@ -54,7 +54,44 @@ class FakeTable {
     }
     if (cmd instanceof QueryCommand) return this.query(input);
     if (cmd instanceof TransactWriteCommand) return this.transact(input.TransactItems as Item[]);
+    if (cmd instanceof UpdateCommand || cmd instanceof DeleteCommand) {
+      const key = input.Key as Item;
+      if (!this.holds(this.find(key.pk, key.sk), input.ConditionExpression, input)) throw awsError('ConditionalCheckFailedException');
+      if (cmd instanceof UpdateCommand) this.update(input);
+      else this.items = this.items.filter((i) => !(i.pk === key.pk && i.sk === key.sk));
+      return {};
+    }
     throw new Error(`unexpected command ${(cmd as object).constructor.name}`);
+  }
+
+  /**
+   * Evaluates a condition: atoms attribute_exists(a), attribute_not_exists(a),
+   * a = :v and a < :v, joined by AND and OR, with at most one level of
+   * parentheses. Sets compare by their members.
+   */
+  holds(item: Item | undefined, condition: unknown, body: Item): boolean {
+    if (!condition) return true;
+    const names = (body.ExpressionAttributeNames ?? {}) as Record<string, string>;
+    const values = (body.ExpressionAttributeValues ?? {}) as Record<string, unknown>;
+    const attr = (n: string) => item?.[names[n] ?? n];
+    const norm = (v: unknown) => (v instanceof Set ? JSON.stringify([...v].sort()) : v);
+    const atom = (text: string): boolean => {
+      const t = text.trim();
+      if (t === 'TRUE' || t === 'FALSE') return t === 'TRUE';
+      let m = /^attribute_(not_)?exists\((\S+)\)$/.exec(t);
+      if (m) return (attr(m[2]) !== undefined) !== !!m[1];
+      m = /^(\S+) (=|<) (:\w+)$/.exec(t);
+      assert.ok(m, `unexpected condition ${t}`);
+      const [a, b] = [attr(m[1]), values[m[3]]];
+      if (a === undefined) return false;
+      return m[2] === '=' ? norm(a) === norm(b) : (a as string | number) < (b as string | number);
+    };
+    const or = (text: string): boolean => text.split(' OR ').some((part) => part.split(' AND ').every(atom));
+    // Functions first, then one level of parentheses.
+    const flat = String(condition)
+      .replace(/attribute_(?:not_)?exists\(\S+?\)/g, (f) => (atom(f) ? 'TRUE' : 'FALSE'))
+      .replace(/\(([^()]*)\)/g, (_, inner: string) => (or(inner) ? 'TRUE' : 'FALSE'));
+    return or(flat);
   }
 
   query(input: Item) {
@@ -87,16 +124,14 @@ class FakeTable {
 
   transact(ops: Item[]) {
     assert.ok(ops.length <= 100);
+    const keys = ops.map((op) => {
+      const [kind, body] = Object.entries(op)[0] as [string, Item];
+      const key = (kind === 'Put' ? body.Item : body.Key) as Item;
+      return `${key.pk}|${key.sk}`;
+    });
+    assert.equal(new Set(keys).size, keys.length, 'one operation per item in a transaction');
     const check = (key: Item, condition: unknown, body: Item) => {
-      if (!condition) return;
-      const item = this.find(key.pk, key.sk);
-      const exists = item !== undefined;
-      // "#name = :value", as completeAudit uses it.
-      const eq = /^(#\w+) = (:\w+)$/.exec(String(condition));
-      const holds = eq
-        ? item?.[(body.ExpressionAttributeNames as Record<string, string>)[eq[1]]] === (body.ExpressionAttributeValues as Item)[eq[2]]
-        : condition === 'attribute_exists(pk)' ? exists : condition === 'attribute_not_exists(pk)' ? !exists : false;
-      if (!holds) throw awsError('TransactionCanceledException');
+      if (!this.holds(this.find(key.pk, key.sk), condition, body)) throw awsError('TransactionCanceledException');
     };
     for (const op of ops) {
       const [kind, body] = Object.entries(op)[0] as [string, Item];
@@ -328,9 +363,10 @@ beforeEach(() => {
 
   // What authz-bootstrap leaves behind, plus a little more.
   table.put({ pk: 'CONFIG', sk: 'VERSION', version: 5 });
-  table.put({ pk: 'PERM#admin', sk: 'META', description: 'Admin API', createdAt: '2026-12-01T00:00:00.000Z' });
-  table.put({ pk: 'PERM#observations:submit', sk: 'META', description: 'Submit observations', createdAt: '2026-12-02T00:00:00.000Z' });
-  table.put({ pk: 'PERM#telescopes:manage', sk: 'META', description: 'Manage telescopes', createdAt: '2026-12-03T00:00:00.000Z' });
+  // `uses` as the back-fill leaves it: grants and route requirements of each.
+  table.put({ pk: 'PERM#admin', sk: 'META', description: 'Admin API', createdAt: '2026-12-01T00:00:00.000Z', uses: 3 });
+  table.put({ pk: 'PERM#observations:submit', sk: 'META', description: 'Submit observations', createdAt: '2026-12-02T00:00:00.000Z', uses: 3 });
+  table.put({ pk: 'PERM#telescopes:manage', sk: 'META', description: 'Manage telescopes', createdAt: '2026-12-03T00:00:00.000Z', uses: 0 });
   table.put({ pk: 'ROLE#admin', sk: 'PERM#admin' });
   table.put({ pk: 'ROLE#observers', sk: 'PERM#observations:submit' });
   table.put({ pk: 'USER#u2', sk: 'PERM#observations:submit' });
@@ -394,6 +430,18 @@ function lastAudit(versionBefore = 5) {
   assert.equal(entry.actorSub, ADMIN_SUB);
   assert.equal(entry.pk, 'AUDIT#2026-12');
   return entry;
+}
+
+/** A permission's use count (PERM#<name>/META `uses`). */
+function uses(name: string) {
+  return table.find(`PERM#${name}`, 'META')?.uses as number | undefined;
+}
+
+/** Puts a grant as a committed change leaves it: the item and its counted use. */
+function putGrant(pk: string, perm: string) {
+  table.put({ pk, sk: `PERM#${perm}` });
+  const meta = table.find(`PERM#${perm}`, 'META')!;
+  meta.uses = ((meta.uses as number | undefined) ?? 0) + 1;
 }
 
 function assertNoChange() {
@@ -541,6 +589,119 @@ test('DELETE permissions/{name} refuses admin and authenticated, and 404s an unk
   assertNoChange();
 });
 
+// ------------------------------------------------------------ use counts (T-052)
+
+/** Hides items from the by-perm index, as its eventual consistency may. */
+function lagIndex(hidden: (i: Item) => boolean) {
+  const real = table.query.bind(table);
+  table.query = (input: Item) => {
+    const out = real(input);
+    return input.IndexName === 'by-perm' ? { ...out, Items: out.Items.filter((i) => !hidden(i)) } : out;
+  };
+}
+
+test('DELETE permissions/{name}: a grant the index does not show yet still blocks retirement (409)', async () => {
+  putGrant('ROLE#empty', 'telescopes:manage');
+  lagIndex((i) => i.pk === 'ROLE#empty');
+  const r = await call('DELETE /api/admin/permissions/{name}', { path: { name: 'telescopes:manage' } });
+  assert.equal(r.status, 409);
+  assert.equal(r.body.error, 'in_use');
+  assert.equal(r.body.count, 1);
+  assert.deepEqual(r.body.uses, { roles: [], users: [], routes: [] });
+  assert.ok(table.find('PERM#telescopes:manage', 'META'));
+  assertNoChange();
+});
+
+test('DELETE permissions/{name}: a grant committed after the check cancels the retirement (409 in_use)', async () => {
+  const real = table.send.bind(table);
+  table.send = async (cmd: unknown) => {
+    // Another admin's grant commits just before the retirement's transaction.
+    if (cmd instanceof TransactWriteCommand && table.find('ROLE#empty', 'PERM#telescopes:manage') === undefined) putGrant('ROLE#empty', 'telescopes:manage');
+    return real(cmd);
+  };
+  const r = await call('DELETE /api/admin/permissions/{name}', { path: { name: 'telescopes:manage' } });
+  assert.equal(r.status, 409);
+  assert.equal(r.body.error, 'in_use');
+  assert.deepEqual(r.body.uses.roles, ['empty']);
+  assert.ok(table.find('PERM#telescopes:manage', 'META'));
+  assertNoChange();
+});
+
+test('uses go up and down with role grants, direct grants and route requirements; retiring after the last works', async () => {
+  assert.equal((await call('POST /api/admin/permissions', { body: { name: 'reports:read', description: 'Read reports' } })).status, 201);
+  assert.equal(uses('reports:read'), 0);
+  const role = (permissions: string[]) => call('PUT /api/admin/roles/{role}/permissions', { path: { role: 'empty' }, body: { permissions } });
+  const user = (permissions: string[]) => call('PUT /api/admin/users/{sub}/permissions', { path: { sub: 'u3' }, body: { permissions } });
+  const route = (permissions: string[]) => call('PUT /api/admin/routes/{routeKey}', { path: { routeKey: 'GET /api/telescopes' }, body: { permissions } });
+
+  assert.equal((await role(['reports:read'])).status, 200);
+  assert.equal(uses('reports:read'), 1);
+  assert.equal((await user(['reports:read'])).status, 200);
+  assert.equal(uses('reports:read'), 2);
+  assert.equal((await route(['authenticated', 'reports:read'])).status, 200);
+  assert.equal(uses('reports:read'), 3);
+  // Swapping a route's permission moves both counts.
+  assert.equal((await route(['authenticated', 'telescopes:manage'])).status, 200);
+  assert.equal(uses('reports:read'), 2);
+  assert.equal(uses('telescopes:manage'), 1);
+
+  assert.equal((await call('DELETE /api/admin/permissions/{name}', { path: { name: 'reports:read' } })).status, 409);
+  assert.equal((await role([])).status, 200);
+  assert.equal(uses('reports:read'), 1);
+  assert.equal((await user([])).status, 200);
+  assert.equal(uses('reports:read'), 0);
+  const retired = await call('DELETE /api/admin/permissions/{name}', { path: { name: 'reports:read' } });
+  assert.equal(retired.status, 200);
+  assert.equal(table.find('PERM#reports:read', 'META'), undefined);
+  // Clearing the route moves telescopes:manage back down; authenticated is never counted.
+  assert.equal((await route([])).status, 200);
+  assert.equal(uses('telescopes:manage'), 0);
+  assert.equal(table.find('PERM#authenticated', 'META'), undefined);
+});
+
+test('the same grant made twice at once is counted once (the second cancels)', async () => {
+  const real = table.send.bind(table);
+  table.send = async (cmd: unknown) => {
+    // The other admin's identical change commits first.
+    if (cmd instanceof TransactWriteCommand && !table.find('ROLE#empty', 'PERM#telescopes:manage')) putGrant('ROLE#empty', 'telescopes:manage');
+    return real(cmd);
+  };
+  const r = await call('PUT /api/admin/roles/{role}/permissions', { path: { role: 'empty' }, body: { permissions: ['telescopes:manage'] } });
+  assert.equal(r.status, 409);
+  assert.equal(uses('telescopes:manage'), 1);
+});
+
+test('PUT routes/{routeKey}: a requirement changed meanwhile cancels the change, so counts stay right', async () => {
+  const real = table.send.bind(table);
+  table.send = async (cmd: unknown) => {
+    if (cmd instanceof TransactWriteCommand) table.find('ROUTE#POST /api/observations', 'META')!.permissions = new Set(['admin']);
+    return real(cmd);
+  };
+  const r = await call('PUT /api/admin/routes/{routeKey}', { path: { routeKey: 'POST /api/observations' }, body: { permissions: ['telescopes:manage'] } });
+  assert.equal(r.status, 409);
+  assert.equal(uses('observations:submit'), 3);
+  assert.equal(uses('telescopes:manage'), 0);
+});
+
+test('removing a grant of a permission that no longer exists moves no count and creates nothing', async () => {
+  table.put({ pk: 'ROLE#observers', sk: 'PERM#ghost' });
+  const r = await call('PUT /api/admin/roles/{role}/permissions', { path: { role: 'observers' }, body: { permissions: ['observations:submit'] } });
+  assert.equal(r.status, 200);
+  assert.equal(table.find('ROLE#observers', 'PERM#ghost'), undefined);
+  assert.equal(table.find('PERM#ghost', 'META'), undefined);
+  assert.equal(uses('observations:submit'), 3);
+});
+
+test('a permission not yet back-filled (no uses) falls back to the index for retirement', async () => {
+  delete table.find('PERM#telescopes:manage', 'META')!.uses;
+  table.put({ pk: 'USER#u3', sk: 'PERM#telescopes:manage' });
+  const used = await call('DELETE /api/admin/permissions/{name}', { path: { name: 'telescopes:manage' } });
+  assert.equal(used.status, 409);
+  assert.deepEqual(used.body.uses.users, ['u3']);
+  table.items = table.items.filter((i) => !(i.pk === 'USER#u3'));
+  assert.equal((await call('DELETE /api/admin/permissions/{name}', { path: { name: 'telescopes:manage' } })).status, 200);
+});
+
 // ------------------------------------------------------------ roles
 
 test('GET roles lists Cognito groups (all pages) with their permissions', async () => {
@@ -606,7 +767,7 @@ test('PATCH roles/{role}: unknown is 404, bad name or description is 400', async
 });
 
 test('DELETE roles/{role} deletes an empty group and its grants, with an audit entry', async () => {
-  table.put({ pk: 'ROLE#empty', sk: 'PERM#telescopes:manage' });
+  putGrant('ROLE#empty', 'telescopes:manage');
   const r = await call('DELETE /api/admin/roles/{role}', { path: { role: 'empty' } });
   assert.equal(r.status, 200);
   assert.equal(cognito.groups.has('empty'), false);
@@ -615,6 +776,9 @@ test('DELETE roles/{role} deletes an empty group and its grants, with an audit e
   assert.equal(entry.action, 'role.delete');
   assert.deepEqual(entry.before, { description: 'Nobody yet', permissions: ['telescopes:manage'] });
   assert.ok(cognito.calls.includes('DeleteGroupCommand'));
+  // The grant's use is uncounted in the same transaction, and the marker is gone.
+  assert.equal(uses('telescopes:manage'), 0);
+  assert.equal(table.find('ROLE#empty', 'META'), undefined);
 });
 
 test('DELETE roles/{role} is refused while the group has members', async () => {
@@ -642,12 +806,117 @@ test('DELETE roles/{role} 404s an unknown role', async () => {
 });
 
 test('DELETE roles/{role}: if Cognito then fails, the role is left without grants (fail closed)', async () => {
-  table.put({ pk: 'ROLE#empty', sk: 'PERM#telescopes:manage' });
+  putGrant('ROLE#empty', 'telescopes:manage');
   cognito.fail.DeleteGroupCommand = 'TooManyRequestsException';
   const r = await call('DELETE /api/admin/roles/{role}', { path: { role: 'empty' } });
   assert.equal(r.status, 500);
   assert.equal(table.find('ROLE#empty', 'PERM#telescopes:manage'), undefined);
   assert.equal(lastAudit().action, 'role.delete');
+  // The marker is cleared, so the deletion can be retried at once.
+  assert.equal(table.find('ROLE#empty', 'META'), undefined);
+});
+
+// ------------------------------------------------------------ role deletion marker (T-052)
+
+const FRESH_MARKER = '2026-12-09T11:59:00.000Z';
+const STALE_MARKER = '2026-12-09T11:50:00.000Z';
+
+test('DELETE roles/{role}: a member added before the marker is seen by the second check (409 has_members)', async () => {
+  const real = cognito.send.bind(cognito);
+  let checks = 0;
+  cognito.send = async (cmd: unknown) => {
+    const out = await real(cmd);
+    // Someone joins right after the first member check.
+    if ((cmd as object).constructor.name === 'ListUsersInGroupCommand' && checks++ === 0) cognito.groups.get('empty')!.members.push('u2-name');
+    return out;
+  };
+  const r = await call('DELETE /api/admin/roles/{role}', { path: { role: 'empty' } });
+  assert.equal(r.status, 409);
+  assert.equal(r.body.error, 'has_members');
+  assert.equal(checks, 2);
+  assert.deepEqual(cognito.groups.get('empty')!.members, ['u2-name']);
+  // The marker was set, then cleared.
+  assert.equal(table.find('ROLE#empty', 'META'), undefined);
+  assertNoChange();
+});
+
+test('PUT users/{sub}/roles: a role being deleted takes no members (409 role_deleting)', async () => {
+  table.put({ pk: 'ROLE#empty', sk: 'META', deleting: FRESH_MARKER });
+  const r = await call('PUT /api/admin/users/{sub}/roles', { path: { sub: 'u2' }, body: { roles: ['empty'] } });
+  assert.equal(r.status, 409);
+  assert.equal(r.body.error, 'role_deleting');
+  assert.ok(!cognito.calls.includes('AdminAddUserToGroupCommand'));
+  assertNoChange();
+});
+
+test('PUT users/{sub}/roles: a deletion that starts during the add makes it undo itself (409 role_deleting)', async () => {
+  const real = cognito.send.bind(cognito);
+  cognito.send = async (cmd: unknown) => {
+    // The deletion sets its marker between the add's two checks.
+    if ((cmd as object).constructor.name === 'AdminAddUserToGroupCommand') table.put({ pk: 'ROLE#empty', sk: 'META', deleting: new Date(NOW).toISOString() });
+    return real(cmd);
+  };
+  const r = await call('PUT /api/admin/users/{sub}/roles', { path: { sub: 'u3' }, body: { roles: ['empty'] } });
+  assert.equal(r.status, 409);
+  assert.equal(r.body.error, 'role_deleting');
+  // Every applied change is undone: removed from empty, back in observers.
+  assert.deepEqual(cognito.groupsOf('u3-name'), ['observers']);
+  assertNoChange();
+  // So the deletion, which has passed its member check, drops nobody.
+  assert.deepEqual(cognito.groups.get('empty')!.members, []);
+});
+
+test('PUT users/{sub}/roles: if undoing an add to a role being deleted fails, 500 partially_applied names the fix', async () => {
+  const real = cognito.send.bind(cognito);
+  cognito.send = async (cmd: unknown) => {
+    if ((cmd as object).constructor.name === 'AdminAddUserToGroupCommand') table.put({ pk: 'ROLE#empty', sk: 'META', deleting: new Date(NOW).toISOString() });
+    if ((cmd as object).constructor.name === 'AdminRemoveUserFromGroupCommand') throw awsError('TooManyRequestsException');
+    return real(cmd);
+  };
+  const r = await call('PUT /api/admin/users/{sub}/roles', { path: { sub: 'u2' }, body: { roles: ['empty'] } });
+  assert.equal(r.status, 500);
+  assert.equal(r.body.error, 'partially_applied');
+  assert.match(r.body.message, /u2/);
+  assert.ok(errors.length > 0);
+  assert.ok(!JSON.stringify(errors).includes('ada@example.test'));
+  assert.ok(!JSON.stringify(errors).includes('u2-name'));
+});
+
+test('a stale deletion marker (a crashed deletion) lets adds proceed and is taken over by the next deletion', async () => {
+  table.put({ pk: 'ROLE#empty', sk: 'META', deleting: STALE_MARKER });
+  const add = await call('PUT /api/admin/users/{sub}/roles', { path: { sub: 'u2' }, body: { roles: ['empty'] } });
+  assert.equal(add.status, 200);
+  assert.deepEqual(cognito.groupsOf('u2-name'), ['empty']);
+  cognito.groups.get('empty')!.members = [];
+  const del = await call('DELETE /api/admin/roles/{role}', { path: { role: 'empty' } });
+  assert.equal(del.status, 200);
+  assert.equal(cognito.groups.has('empty'), false);
+  assert.equal(table.find('ROLE#empty', 'META'), undefined);
+});
+
+test('DELETE roles/{role}: a fresh marker of another deletion refuses a second one (409 role_deleting)', async () => {
+  table.put({ pk: 'ROLE#empty', sk: 'META', deleting: FRESH_MARKER });
+  const r = await call('DELETE /api/admin/roles/{role}', { path: { role: 'empty' } });
+  assert.equal(r.status, 409);
+  assert.equal(r.body.error, 'role_deleting');
+  assert.ok(cognito.groups.has('empty'));
+  // The other deletion's marker stays.
+  assert.equal(table.find('ROLE#empty', 'META')!.deleting, FRESH_MARKER);
+  assertNoChange();
+});
+
+test('DELETE roles/{role}: a marker taken over meanwhile cancels the deletion', async () => {
+  const real = table.send.bind(table);
+  table.send = async (cmd: unknown) => {
+    if (cmd instanceof TransactWriteCommand) table.find('ROLE#empty', 'META')!.deleting = '2026-12-09T13:00:00.000Z';
+    return real(cmd);
+  };
+  const r = await call('DELETE /api/admin/roles/{role}', { path: { role: 'empty' } });
+  assert.equal(r.status, 409);
+  assert.ok(cognito.groups.has('empty'));
+  assert.ok(!cognito.calls.includes('DeleteGroupCommand'));
+  // Not our marker any more, so it is left alone.
+  assert.equal(table.find('ROLE#empty', 'META')!.deleting, '2026-12-09T13:00:00.000Z');
 });
 
 test('PUT roles/{role}/permissions adds and removes grants, with an audit entry and a version bump', async () => {
@@ -665,9 +934,15 @@ test('PUT roles/{role}/permissions adds and removes grants, with an audit entry 
   assert.equal(entry.target, 'ROLE#observers');
   assert.deepEqual(entry.before, { permissions: ['observations:submit'] });
   assert.deepEqual(entry.after, { permissions: ['telescopes:manage'] });
-  // The added permission is checked inside the transaction, so a concurrent retire cannot slip in.
+  // The use counts move inside the transaction, conditional on the permission
+  // existing, so a concurrent retire cannot slip in.
   const tx = table.transactions.at(-1)!;
-  assert.ok(tx.some((op) => ((op.ConditionCheck as Item | undefined)?.Key as Item | undefined)?.pk === 'PERM#telescopes:manage'));
+  const countOf = (pk: string) => tx.find((op) => ((op.Update as Item | undefined)?.Key as Item | undefined)?.pk === pk)?.Update as Item;
+  assert.equal(countOf('PERM#telescopes:manage').ConditionExpression, 'attribute_exists(pk)');
+  assert.deepEqual(countOf('PERM#telescopes:manage').ExpressionAttributeValues, { ':delta': 1 });
+  assert.deepEqual(countOf('PERM#observations:submit').ExpressionAttributeValues, { ':delta': -1 });
+  assert.equal(uses('telescopes:manage'), 1);
+  assert.equal(uses('observations:submit'), 2);
 });
 
 test('PUT roles/{role}/permissions with no change writes nothing', async () => {
@@ -911,7 +1186,7 @@ test('GET users refuses a missing, overlong or filter-breaking q', async () => {
 
 test('GET users/{sub} returns groups, direct and effective permissions, and MFA status', async () => {
   cognito.groups.get('observers')!.members.push('u2-name');
-  table.put({ pk: 'ROLE#observers', sk: 'PERM#telescopes:manage' });
+  putGrant('ROLE#observers', 'telescopes:manage');
   const r = await call('GET /api/admin/users/{sub}', { path: { sub: 'u2' } });
   assert.equal(r.status, 200);
   assert.deepEqual(r.body, {
@@ -1105,7 +1380,7 @@ test('PUT users/{sub}/permissions refuses an admin removing their own admin gran
   assert.ok(table.find(`USER#${ADMIN_SUB}`, 'PERM#admin'));
   assertNoChange();
   // Another admin's direct admin grant can be removed (they keep the role or not; the role floor is separate).
-  table.put({ pk: 'USER#u2', sk: 'PERM#admin' });
+  putGrant('USER#u2', 'admin');
   const other = await call('PUT /api/admin/users/{sub}/permissions', { path: { sub: 'u2' }, body: { permissions: ['observations:submit'] } });
   assert.equal(other.status, 200);
   assert.equal(table.find('USER#u2', 'PERM#admin'), undefined);
