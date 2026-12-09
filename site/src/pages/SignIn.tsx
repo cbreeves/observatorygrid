@@ -5,6 +5,7 @@ import { usePageTitle } from '../usePageTitle';
 import { ApiError, apiFetch } from '../auth/api';
 import LegalNotice from '../components/LegalNotice';
 import SocialButtons from '../components/SocialButtons';
+import { Field, Group, Stack } from '../ui';
 
 type Mode = 'signin' | 'forgot' | 'reset' | 'mfa';
 
@@ -106,77 +107,92 @@ export default function SignIn() {
       <h1>{mode === 'signin' ? 'Sign in' : mode === 'mfa' ? 'Enter your code' : 'Reset your password'}</h1>
 
       {mode === 'mfa' && (
-        <form className="form" onSubmit={submitMfa}>
-          <p>Open your authenticator app and enter the 6-digit code for ObservatoryGrid.</p>
-          <label>
-            Authentication code
-            <input
-              required
-              autoFocus
-              inputMode="numeric"
-              autoComplete="one-time-code"
-              pattern="[0-9 ]{6,7}"
-              maxLength={7}
-              value={code}
-              onChange={(e) => setCode(e.target.value)}
-            />
-          </label>
-          {error && <p className="error" role="alert">{error}</p>}
-          <button className="button" type="submit" disabled={busy}>{busy ? 'Verifying…' : 'Verify and sign in'}</button>
-          <button className="link-button" type="button" onClick={() => { setChallenge(null); setError(null); setMode('signin'); }}>
-            Start over
-          </button>
+        <form onSubmit={submitMfa}>
+          <Group
+            actions={
+              <>
+                <button className="button" type="submit" disabled={busy}>{busy ? 'Verifying…' : 'Verify and sign in'}</button>
+                <button className="link-button" type="button" onClick={() => { setChallenge(null); setError(null); setMode('signin'); }}>
+                  Start over
+                </button>
+              </>
+            }
+          >
+            <p>Open your authenticator app and enter the 6-digit code for ObservatoryGrid.</p>
+            <Field id="signin-mfa-code" label="Authentication code">
+              <input
+                required
+                autoFocus
+                inputMode="numeric"
+                autoComplete="one-time-code"
+                pattern="[0-9 ]{6,7}"
+                maxLength={7}
+                value={code}
+                onChange={(e) => setCode(e.target.value)}
+              />
+            </Field>
+            {error && <p className="error" role="alert">{error}</p>}
+          </Group>
         </form>
       )}
 
       {mode === 'signin' && (
-        <>
+        <Stack gap={4}>
           <SocialButtons />
-          <form className="form" onSubmit={submitSignIn}>
-            {info && <p className="info" role="status">{info}</p>}
-            <label>
-              Email
-              <input required type="email" autoComplete="email" value={email} onChange={(e) => setEmail(e.target.value)} />
-            </label>
-            <label>
-              Password
-              <input required type="password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} />
-            </label>
-            {error && <p className="error" role="alert">{error}</p>}
-            <button className="button" type="submit" disabled={busy}>{busy ? 'Signing in…' : 'Sign in'}</button>
-            <button className="link-button" type="button" onClick={() => { setError(null); setMode('forgot'); }}>
-              Forgot your password?
-            </button>
+          <form onSubmit={submitSignIn}>
+            <Group
+              actions={
+                <>
+                  <button className="button" type="submit" disabled={busy}>{busy ? 'Signing in…' : 'Sign in'}</button>
+                  <button className="link-button" type="button" onClick={() => { setError(null); setMode('forgot'); }}>
+                    Forgot your password?
+                  </button>
+                </>
+              }
+            >
+              {info && <p className="info" role="status">{info}</p>}
+              <Field id="signin-email" label="Email">
+                <input required type="email" autoComplete="email" value={email} onChange={(e) => setEmail(e.target.value)} />
+              </Field>
+              <Field id="signin-password" label="Password">
+                <input required type="password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} />
+              </Field>
+              {error && <p className="error" role="alert">{error}</p>}
+            </Group>
           </form>
-        </>
+        </Stack>
       )}
 
       {mode === 'forgot' && (
-        <form className="form" onSubmit={submitForgot}>
-          <label>
-            Email
-            <input required type="email" autoComplete="email" value={email} onChange={(e) => setEmail(e.target.value)} />
-          </label>
-          {error && <p className="error" role="alert">{error}</p>}
-          <button className="button" type="submit" disabled={busy}>Send reset code</button>
-          <button className="link-button" type="button" onClick={() => setMode('signin')}>Back to sign in</button>
+        <form onSubmit={submitForgot}>
+          <Group
+            actions={
+              <>
+                <button className="button" type="submit" disabled={busy}>Send reset code</button>
+                <button className="link-button" type="button" onClick={() => setMode('signin')}>Back to sign in</button>
+              </>
+            }
+          >
+            <Field id="forgot-email" label="Email">
+              <input required type="email" autoComplete="email" value={email} onChange={(e) => setEmail(e.target.value)} />
+            </Field>
+            {error && <p className="error" role="alert">{error}</p>}
+          </Group>
         </form>
       )}
 
       {mode === 'reset' && (
-        <form className="form" onSubmit={submitReset}>
-          {info && <p className="info" role="status">{info}</p>}
-          <label>
-            Reset code
-            <input required inputMode="numeric" autoComplete="one-time-code" value={code} onChange={(e) => setCode(e.target.value)} />
-          </label>
-          <label>
-            New password
-            <input required type="password" minLength={12} autoComplete="new-password" value={password} onChange={(e) => setPassword(e.target.value)} />
-            <span className="hint">At least 12 characters, with upper- and lowercase letters and a number.</span>
-          </label>
-          {error && <p className="error" role="alert">{error}</p>}
-          <button className="button" type="submit" disabled={busy}>Reset password and sign in</button>
+        <form onSubmit={submitReset}>
+          <Group actions={<button className="button" type="submit" disabled={busy}>Reset password and sign in</button>}>
+            {info && <p className="info" role="status">{info}</p>}
+            <Field id="reset-code" label="Reset code">
+              <input required inputMode="numeric" autoComplete="one-time-code" value={code} onChange={(e) => setCode(e.target.value)} />
+            </Field>
+            <Field id="reset-password" label="New password" hint="At least 12 characters, with upper- and lowercase letters and a number.">
+              <input required type="password" minLength={12} autoComplete="new-password" value={password} onChange={(e) => setPassword(e.target.value)} />
+            </Field>
+            {error && <p className="error" role="alert">{error}</p>}
+          </Group>
         </form>
       )}
 

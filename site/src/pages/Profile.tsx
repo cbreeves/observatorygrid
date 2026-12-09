@@ -5,6 +5,7 @@ import { usePageTitle } from '../usePageTitle';
 import { ApiError, type Profile as ProfileData } from '../auth/api';
 import DeleteAccountPanel from '../components/DeleteAccountPanel';
 import MfaPanel from '../components/MfaPanel';
+import { CheckField, Field, Group, Stack } from '../ui';
 import ResearcherStatusLine from '../researcher/ResearcherStatusLine';
 
 const PROVIDER_NAMES: Record<string, string> = {
@@ -88,53 +89,51 @@ export default function Profile() {
 
       {message && <p className={message.kind} role={message.kind === 'error' ? 'alert' : 'status'}>{message.text}</p>}
 
-      <section className="panel">
-        <h2>Name</h2>
-        <form className="form" onSubmit={submitNames}>
-          <div className="row">
-            <label>
-              First name
+      <Stack gap={5}>
+        <form onSubmit={submitNames}>
+          <Group title="Name" actions={<button className="button" type="submit" disabled={busy}>Save name</button>}>
+            <Field id="profile-given-name" label="First name">
               <input required maxLength={100} autoComplete="given-name" value={names.givenName}
                 onChange={(e) => setNames((n) => ({ ...n, givenName: e.target.value }))} />
-            </label>
-            <label>
-              Last name
+            </Field>
+            <Field id="profile-family-name" label="Last name">
               <input required maxLength={100} autoComplete="family-name" value={names.familyName}
                 onChange={(e) => setNames((n) => ({ ...n, familyName: e.target.value }))} />
-            </label>
-          </div>
-          <button className="button" type="submit" disabled={busy}>Save name</button>
+            </Field>
+          </Group>
         </form>
-      </section>
 
-      <MfaPanel profile={profile} onChange={setProfile} />
+        <MfaPanel profile={profile} onChange={setProfile} />
 
-      <section className="panel">
-        <h2>Email communications</h2>
-        <p>
-          ObservatoryGrid only sends updates and news to people who ask for them. Account emails, such as
-          verification codes and password resets, are sent either way.
-        </p>
-        <label className="checkbox">
-          <input
-            type="checkbox"
-            checked={profile.commsOptIn}
-            disabled={busy || (!profile.emailVerified && !profile.commsOptIn)}
-            onChange={(e) => toggleComms(e.target.checked)}
-          />
-          <span>Email me ObservatoryGrid updates and news at {profile.email}.</span>
-        </label>
-        {!profile.emailVerified && <p className="hint">Verify your email address to opt in.</p>}
-        {profile.commsUpdatedAt && (
-          <p className="hint">Last changed {dateFormat.format(new Date(profile.commsUpdatedAt))}.</p>
-        )}
-      </section>
+        <Group title="Email communications">
+          <p>
+            ObservatoryGrid only sends updates and news to people who ask for them. Account emails, such as
+            verification codes and password resets, are sent either way.
+          </p>
+          <CheckField
+            label={`Email me ObservatoryGrid updates and news at ${profile.email}.`}
+            hint={[
+              !profile.emailVerified && 'Verify your email address to opt in.',
+              profile.commsUpdatedAt && `Last changed ${dateFormat.format(new Date(profile.commsUpdatedAt))}.`,
+            ].filter(Boolean).join(' ') || undefined}
+          >
+            <input
+              type="checkbox"
+              checked={profile.commsOptIn}
+              disabled={busy || (!profile.emailVerified && !profile.commsOptIn)}
+              onChange={(e) => toggleComms(e.target.checked)}
+            />
+          </CheckField>
+        </Group>
 
-      <ResearcherStatusLine />
+        <ResearcherStatusLine />
 
-      <DeleteAccountPanel profile={profile} />
+        <DeleteAccountPanel profile={profile} />
 
-      <button className="button button-quiet" type="button" onClick={() => void doSignOut()}>Sign out</button>
+        <div>
+          <button className="button button-quiet" type="button" onClick={() => void doSignOut()}>Sign out</button>
+        </div>
+      </Stack>
     </div>
   );
 }

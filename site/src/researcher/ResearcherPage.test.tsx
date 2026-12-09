@@ -99,6 +99,18 @@ describe('the form', () => {
     expect(screen.getByLabelText(/^Position/).closest('.field')!.textContent).toContain('shown to observers');
   });
 
+  test('the submit button is in the last group footer, and every 👁 marker is inside its label', async () => {
+    await view();
+    const submit = screen.getByRole('button', { name: 'Submit application' });
+    expect(submit.closest('.group-footer')).toBeTruthy();
+    expect(submit.closest('form')!.querySelectorAll('.group-footer')).toHaveLength(1);
+    const markers = [...document.querySelectorAll('.application-form .field-marker')];
+    expect(markers).toHaveLength(13);
+    for (const m of markers) expect(m.closest('label, legend')).toBeTruthy();
+    // The marker is inline after the label text, not on a line of its own.
+    expect(screen.getByLabelText(/^Position/).closest('.field')!.querySelector('label .field-marker')).toBeTruthy();
+  });
+
   test('independent researcher: the institution label becomes "Affiliation, if any" and is optional', async () => {
     await view();
     fireEvent.change(screen.getByLabelText(/Kind of institution/), { target: { value: 'independent' } });

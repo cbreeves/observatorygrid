@@ -2,17 +2,10 @@
 
 /* ------------------------------------------------------------ Sign-in and registration */
 
-.form .row {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: var(--space-2);
-}
-
 .social {
   display: flex;
   flex-direction: column;
-  gap: var(--space-2);
-  margin-bottom: var(--space-4);
+  gap: var(--space-1);
 }
 
 .social .button {
@@ -77,6 +70,11 @@
   background: #fff;
 }
 
+/* The researcher status line below is still a legacy panel; the profile's gap comes from its Stack. */
+.profile-page .panel {
+  margin-bottom: 0;
+}
+
 .secret {
   color: var(--heading);
   letter-spacing: 0.05em;
@@ -84,66 +82,6 @@
 }
 
 /* ------------------------------------------------------------ Researcher application (/researcher) */
-
-.application-form fieldset {
-  min-width: 0;
-}
-
-.application-form .panel {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-2);
-}
-
-.application-form legend h2 {
-  margin: 0;
-}
-
-.application-form .field {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-1);
-}
-
-.application-form .field > label {
-  color: var(--heading);
-  font-weight: 600;
-}
-
-.application-form select,
-.application-form textarea,
-.application-form input[type='url'] {
-  padding: var(--space-1) var(--space-2);
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  background: var(--code-bg);
-  color: var(--heading);
-  font: inherit;
-  font-weight: 400;
-}
-
-.application-form select:focus-visible,
-.application-form textarea:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
-}
-
-.application-form [aria-invalid='true'] {
-  border-color: var(--danger);
-}
-
-.application-form .choices {
-  border: 0;
-  padding: 0;
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-2);
-}
-
-.application-form .choices legend {
-  color: var(--heading);
-  font-weight: 600;
-}
 
 .choice-grid {
   display: grid;
@@ -153,12 +91,4 @@
 
 .count {
   align-self: flex-end;
-}
-
-/* ------------------------------------------------------------ Narrow screens */
-
-@media (width <= 48rem) {
-  .form .row {
-    grid-template-columns: 1fr;
-  }
 }

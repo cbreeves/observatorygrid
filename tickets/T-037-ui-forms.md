@@ -2,7 +2,7 @@
 id: T-037
 title: Forms onto the UI primitives
 milestone: M6 UI density
-status: todo
+status: done
 depends: [T-036]
 size: M
 model: sonnet
@@ -30,11 +30,11 @@ Move these onto `Field`/`CheckField`/`FieldGroup`/`Group`/`Stack`, and their CSS
 - Narrow-screen layouts (desktop only, `docs/design/ui.md` §3).
 
 ## Acceptance criteria
-- [ ] Each form in Scope 1–3 uses the primitives; no field takes more than one line plus one line of hint or error.
-- [ ] The 👁 marker is inline after its label (test).
-- [ ] Every form's buttons are in its own group footer (tests).
-- [ ] Unused legacy form CSS is removed; `lint:css` passes.
-- [ ] `tools/ci.sh` passes.
+- [x] Each form in Scope 1–3 uses the primitives; no field takes more than one line plus one line of hint or error.
+- [x] The 👁 marker is inline after its label (test).
+- [x] Every form's buttons are in its own group footer (tests).
+- [x] Unused legacy form CSS is removed; `lint:css` passes.
+- [x] `tools/ci.sh` passes.
 
 ## Verify
 ```bash
@@ -44,6 +44,13 @@ tools/ci.sh
 ```
 
 ## Follow-ups
--
+- After T-038/T-039: delete legacy `.form`, `.form label`, `.actions`, `.panel`, `.hint`, `.error`, `.info` from `primitives.css`.
 
 ## Progress log
+
+### 2026-12-09
+- Moved the researcher application, sign in / forgot / reset / MFA code, register / confirm code, profile (name, email opt-in), `MfaPanel` and `DeleteAccountPanel` (danger group) onto `Field`/`CheckField`/`FieldGroup`/`Group`/`Stack`; social buttons are in a `Cluster`. Each form's buttons are in its own `Group` footer; 👁 is the `marker` of `Field`/`FieldGroup`.
+- `forms.css`: removed `.form .row`, the narrow-screen override and all `.application-form` rules. Kept `.social`, `.choice-grid`, `.count` and the profile rules, re-spaced on tokens.
+- Deviation: the legacy `.form`, `.form label`, `.actions`, `.panel`, `.hint`, `.error`, `.info` rules in `primitives.css` are still used by the admin screens (T-038) and `ResearcherStatusLine` (T-039), so they stay; a search showed no other legacy rule is now unused. T-038/T-039 should delete them.
+- Tests: added a footer test per form (`pages/forms.test.tsx`) and a footer + 👁-in-label test for the application form. Existing behaviour tests unchanged and passing. The `Eye` marker lost its leading space (the marker has its own margin); no test depended on it.
+- Verify: `npm --prefix site run lint:css`, `npm --prefix site test` (164 pass), `tools/ci.sh` all OK.
