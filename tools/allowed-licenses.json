@@ -1,0 +1,21 @@
+{
+  "_comment": "Machine-readable copy of CLAUDE.md hard rule 1's allow-list (SPDX ids). Change both together. Read by tools/check_licenses.py for npm and Python dependencies.",
+  "allowed": [
+    "Apache-2.0",
+    "MIT",
+    "MIT-0",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "0BSD",
+    "Zlib",
+    "Python-2.0",
+    "CC0-1.0",
+    "Unlicense",
+    "BlueOak-1.0.0",
+    "MPL-2.0"
+  ],
+  "notes": {
+    "MPL-2.0": "allowed as an unmodified dependency only"
+  }
+}

@@ -31,7 +31,8 @@ ROOT = Path(__file__).resolve().parents[2]
 TICKETS = ROOT / "tickets"
 RUNS = TICKETS / "runs"
 WORKTREES = ROOT / ".worktrees"
-SHARED_IGNORED = ["tools/.venv"]  # symlinked into worktrees (read-mostly); node_modules are installed per worktree
+SHARED_IGNORED = ["tools/.venv", "tools/bin", "local-infra/.venv"]  # symlinked into worktrees (read-mostly; tools/bin is
+# gitleaks from tools/bootstrap-security.sh); node_modules are installed per worktree
 STATUSES = ["todo", "in-progress", "done", "blocked", "needs-attention"]
 ICON = {"todo": "·", "in-progress": "▶", "done": "✔", "blocked": "✖", "needs-attention": "!"}
 

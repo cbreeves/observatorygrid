@@ -265,6 +265,7 @@ Resources:
 
   WebClientSecret:
     Type: AWS::SecretsManager::Secret
+    # checkov:skip=CKV_AWS_149:Encrypted with the AWS-managed aws/secretsmanager key; a customer key adds a key policy for no gain while only AuthFunction's role may read the secret.
     Metadata:
       com.aws.cloudformation.Context:
         why: Gives the auth Lambda the client secret without placing it in environment variables or outputs.

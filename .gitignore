@@ -164,6 +164,7 @@ crash.*.log
 tickets/runs/
 .worktrees/
 tools/.venv
+tools/bin/
 local-infra/.venv/
 local-infra/.generated/
 __pycache__/
