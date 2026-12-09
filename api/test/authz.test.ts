@@ -399,3 +399,44 @@ test('writeWithAudit: a failed transaction writes nothing and surfaces the error
   await assert.rejects(store.writeWithAudit([], { actorSub: 'a', action: 'x', target: 'y' }), /Throughput/);
   assert.equal(t.items.length, 0);
 });
+
+test('writeWithAudit: a pending entry is marked and its key returned; completeAudit completes it once', async () => {
+  const t = new FakeTable();
+  const now = { ms: Date.parse('2026-12-09T10:00:00.000Z') };
+  const store = makeStore(t, now);
+  const key = await store.writeWithAudit([], { actorSub: 'a', action: 'user.signout', target: 'USER#b', targetSub: 'b', pending: true });
+  const put = (t.calls[0].input.TransactItems as Record<string, Record<string, Record<string, unknown>>>[])[0].Put.Item;
+  assert.equal(put.status, 'pending');
+  assert.deepEqual(key, { pk: put.pk, sk: put.sk });
+
+  // Ordinary entries carry no status.
+  await store.writeWithAudit([], { actorSub: 'a', action: 'user.revoke', target: 'USER#b' });
+  const plain = (t.calls[1].input.TransactItems as Record<string, Record<string, Record<string, unknown>>>[])[0].Put.Item;
+  assert.ok(!('status' in plain));
+
+  now.ms += 1000;
+  const change: TransactItem = { Update: { TableName: 'authz', Key: { pk: 'USER#b', sk: 'META' }, UpdateExpression: 'SET tokensValidAfter = :t', ExpressionAttributeValues: { ':t': 1 } } };
+  await store.completeAudit(key, 'done', [change]);
+  const items = t.calls[2].input.TransactItems as Record<string, Record<string, unknown>>[];
+  assert.equal(items.length, 3);
+  assert.equal(items[0], change);
+  const complete = items[1].Update;
+  assert.deepEqual(complete.Key, key);
+  assert.equal(complete.ConditionExpression, '#s = :pending');
+  assert.deepEqual(complete.ExpressionAttributeNames, { '#s': 'status' });
+  assert.deepEqual(complete.ExpressionAttributeValues, { ':outcome': 'done', ':at': '2026-12-09T10:00:01.000Z', ':pending': 'pending' });
+  assert.deepEqual((items[2].Update as Record<string, unknown>).Key, { pk: 'CONFIG', sk: 'VERSION' });
+
+  // Marking it failed changes no data: no version bump.
+  await store.completeAudit(key, 'failed');
+  const failed = t.calls[3].input.TransactItems as Record<string, Record<string, Record<string, unknown>>>[];
+  assert.equal(failed.length, 1);
+  assert.equal(failed[0].Update.ExpressionAttributeValues[':outcome'], 'failed');
+});
+
+test('completeAudit: a failed transaction surfaces the error', async () => {
+  const t = new FakeTable();
+  const store = makeStore(t, { ms: 0 });
+  t.failNext = 1;
+  await assert.rejects(store.completeAudit({ pk: 'AUDIT#1970-01', sk: 'x' }, 'done'), /Throughput/);
+});
