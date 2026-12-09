@@ -84,6 +84,25 @@ class ReadyTest(unittest.TestCase):
             self.assertFalse(tk.is_ready(ts["T-002"], ts))
 
 
+class SchedulerTest(unittest.TestCase):
+    def test_runs_launched_elsewhere_are_waited_for(self):
+        ts = {"T-001": {"status": "in-progress"}, "T-002": {"status": "in-progress"},
+              "T-003": {"status": "todo"}, "T-004": {"status": "done"}}
+        self.assertEqual(tk.in_progress_elsewhere(ts, {"T-002": object()}), ["T-001"])
+        self.assertEqual(tk.in_progress_elsewhere(ts, {}), ["T-001", "T-002"])
+
+    def test_only_one_scheduler_holds_the_lock(self):
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / ".git").mkdir()
+            with mock.patch.object(tk, "ROOT", Path(d)):
+                with tk.scheduler_lock() as first:
+                    self.assertTrue(first)
+                    with tk.scheduler_lock() as second:
+                        self.assertFalse(second)
+                with tk.scheduler_lock() as again:
+                    self.assertTrue(again)
+
+
 class RenderTest(unittest.TestCase):
     def test_tool_use_and_result_lines(self):
         line = '{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Bash","input":{"description":"Run the gate"}}]}}'

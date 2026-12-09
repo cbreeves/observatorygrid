@@ -147,6 +147,38 @@ def merge_lock():
         lf.close()
 
 
+@contextmanager
+def scheduler_lock():
+    """One scheduler at a time: two would race to launch the same ready ticket. Yields False if
+    another scheduler holds the lock (its pid is in the lock file)."""
+    path = ROOT / ".git" / "observatorygrid-tickets-scheduler.lock"
+    lf = open(path, "a+")
+    try:
+        fcntl.flock(lf, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        lf.close()
+        yield False
+        return
+    try:
+        lf.seek(0); lf.truncate(); lf.write(str(os.getpid())); lf.flush()
+        yield True
+    finally:
+        fcntl.flock(lf, fcntl.LOCK_UN)
+        lf.close()
+
+
+def other_scheduler_pid():
+    try:
+        return (ROOT / ".git" / "observatorygrid-tickets-scheduler.lock").read_text().strip() or "?"
+    except OSError:
+        return "?"
+
+
+def in_progress_elsewhere(ts, mine):
+    """Tickets running that this scheduler didn't launch (a `run --bg`, or an earlier scheduler)."""
+    return sorted(tid for tid, t in ts.items() if t["status"] == "in-progress" and tid not in mine)
+
+
 def base_branch():
     return git("rev-parse", "--abbrev-ref", "HEAD", check=True).stdout.strip()
 
@@ -406,6 +438,10 @@ def cmd_parallel(a):
         sys.exit("parallel runs need worktrees; --in-place isn't allowed here")
     if git("rev-parse", "--verify", "--quiet", "HEAD").returncode != 0:
         sys.exit("worktree runs need at least one commit")
+    with scheduler_lock() as free:
+        if not free:
+            sys.exit(f"another scheduler is running (pid {other_scheduler_pid()}); "
+                     f"it picks up newly committed tickets by itself")
     if a.bg:
         args = [sys.executable, __file__, "parallel", "-j", str(a.jobs), "--max", str(a.max), *passthrough(a)]
         RUNS.mkdir(parents=True, exist_ok=True)
@@ -414,8 +450,20 @@ def cmd_parallel(a):
         print(f"scheduler started in background (pid {p.pid}), log tickets/runs/parallel.out")
         return
 
+    with scheduler_lock() as mine:
+        if not mine:
+            print(f"{now()} another scheduler is running (pid {other_scheduler_pid()}); not starting a second", flush=True)
+            return
+        schedule(a)
+
+
+def schedule(a):
+    """Launch ready tickets until nothing is running or can start. Runs this scheduler didn't
+    launch count toward -j and are waited for, since their completion can make more tickets
+    ready; a needs-attention result from any run stops new launches."""
     procs, launched, stop = {}, 0, False
     print(f"{now()} scheduler: up to {a.jobs} at once, at most {a.max} tickets", flush=True)
+    watched = set()
     while True:
         for tid, p in list(procs.items()):
             if p.poll() is not None:
@@ -425,10 +473,21 @@ def cmd_parallel(a):
                 if st["status"] == "needs-attention":
                     stop = True  # often a usage limit or a merge problem; don't start more work
                     print(f"{now()} scheduler: not starting new tickets after a needs-attention result", flush=True)
+        ts = load()
+        elsewhere = in_progress_elsewhere(ts, procs)
+        for tid in sorted(watched - set(elsewhere)):
+            st = ts.get(tid, {})
+            print(f"{now()} {tid} finished (not launched here): {st.get('status', '?')} "
+                  f"{short(st.get('note', ''), 200)}", flush=True)
+            if st.get("status") == "needs-attention" and not stop:
+                stop = True
+                print(f"{now()} scheduler: not starting new tickets after a needs-attention result", flush=True)
+        for tid in sorted(set(elsewhere) - watched):
+            print(f"{now()} waiting for {tid} (running, not launched here)", flush=True)
+        watched = set(elsewhere)
         if not stop:
-            ts = load()
             for tid, t in ts.items():
-                if len(procs) >= a.jobs or launched >= a.max:
+                if len(procs) + len(elsewhere) >= a.jobs or launched >= a.max:
                     break
                 if tid in procs or not is_ready(t, ts) or running(tid):
                     continue
@@ -439,7 +498,7 @@ def cmd_parallel(a):
                 launched += 1
                 print(f"{now()} launched {tid}: {t['title']}", flush=True)
                 time.sleep(2)  # let the runner write its state before the next readiness check
-        if not procs:
+        if not procs and (stop or not elsewhere):
             break
         time.sleep(5)
     print(f"{now()} scheduler done: launched {launched}", flush=True)
