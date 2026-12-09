@@ -12,6 +12,7 @@ import Profile from './pages/Profile';
 import Register from './pages/Register';
 import SignIn from './pages/SignIn';
 import { posts } from './posts';
+import { useUsageBeacon } from './usage/beacon';
 
 function BlogLayout({ children }: { children: ReactNode }) {
   return (
@@ -27,6 +28,7 @@ function AppPage({ children }: { children: ReactNode }) {
 }
 
 export default function App() {
+  useUsageBeacon();
   return (
     <>
       <Header />
