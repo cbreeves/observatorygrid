@@ -126,7 +126,7 @@ describe('permissions', () => {
   test('toolbar first, then the table with row actions after their row', async () => {
     const root = view(<PermissionsTab />);
     await screen.findByText('observations:submit');
-    await expectTabOrder(root, ['Name', 'Description', 'Edit description of admin', 'Edit description of observations:submit', 'Retire observations:submit']);
+    await expectTabOrder(root, ['Name', 'Description', 'ⓘAbout Used by', 'Edit description of admin', 'Edit description of observations:submit', 'Retire observations:submit']);
     await expectNoAxeViolations(root);
   });
 
@@ -223,7 +223,7 @@ describe('routes', () => {
   test('each route row has its edit action after it; the editor opens in place', async () => {
     const root = view(<RoutesTab />);
     await screen.findByText('GET /api/zzz');
-    await expectTabOrder(root, ['Edit requirements of GET /api/zzz', 'Edit requirements of GET /api/admin/users']);
+    await expectTabOrder(root, ['ⓘAbout Unmapped', 'Edit requirements of GET /api/zzz', 'Edit requirements of GET /api/admin/users']);
     await expectNoAxeViolations(root);
     await userEvent.setup().click(screen.getByRole('button', { name: 'Edit requirements of GET /api/zzz' }));
     await expectNoAxeViolations(root);
@@ -234,7 +234,7 @@ describe('features', () => {
   test('each flag is one group of radios (one tab stop each)', async () => {
     const root = view(<FeaturesTab />);
     await screen.findByText('beacon-test description');
-    await expectTabOrder(root, ['Off', 'Everyone']);
+    await expectTabOrder(root, ['ⓘAbout Change delay', 'ⓘAbout Feature state', 'Off', 'ⓘAbout Feature state', 'Everyone']);
     await expectNoAxeViolations(root);
   });
 
@@ -266,6 +266,7 @@ describe('usage', () => {
     await expectTabOrder(root, [
       'Refresh',
       /^Window/, /^Bucket/, 'Data table: Page views and visits',
+      'ⓘAbout Views', 'ⓘAbout Visits', 'ⓘAbout Signed-in views', 'ⓘAbout 4xx and 5xx',
       /^Window/, /^Bucket/, /^Function/,
       'Data table: auth: invocations and errors', 'Data table: auth: execution time',
     ]);
@@ -296,7 +297,7 @@ describe('researchers', () => {
   test('filter toolbar first, then each application with its Review action', async () => {
     const root = view(<ResearchersTab />);
     await screen.findByRole('cell', { name: 'Alice Example' });
-    await expectTabOrder(root, [/^Status/, 'Review Alice Example']);
+    await expectTabOrder(root, [/^Status/, 'ⓘAbout Waiting', 'Review Alice Example']);
     await expectNoAxeViolations(root);
   });
 });

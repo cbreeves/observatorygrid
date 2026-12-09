@@ -8,6 +8,13 @@ import gettingStarted from './articles/getting-started.html?raw';
 import securingYourAccount from './articles/securing-your-account.html?raw';
 import yourDataAndPrivacy from './articles/your-data-and-privacy.html?raw';
 import becomingAResearcher from './articles/becoming-a-researcher.html?raw';
+import adminUsersAndRoles from './articles/admin-users-and-roles.html?raw';
+import adminPermissions from './articles/admin-permissions.html?raw';
+import adminRoutes from './articles/admin-routes.html?raw';
+import adminFeatureFlags from './articles/admin-feature-flags.html?raw';
+import adminAuditLog from './articles/admin-audit-log.html?raw';
+import adminUsage from './articles/admin-usage.html?raw';
+import adminReviewingApplications from './articles/admin-reviewing-applications.html?raw';
 import yourEquipment from './articles/your-equipment.html?raw';
 import imagingTrains from './articles/imaging-trains.html?raw';
 import observingSites from './articles/observing-sites.html?raw';
@@ -90,6 +97,76 @@ export const ARTICLES: HelpArticle[] = [
     routes: ['/researcher'],
     access: { feature: 'researchers' },
     html: becomingAResearcher,
+  },
+  {
+    id: 'admin-users-and-roles',
+    title: 'Users and roles',
+    area: 'Administration',
+    summary: 'Find a person, see why they hold each permission, and change their roles and grants.',
+    keywords: ['users', 'roles', 'grants', 'revoke', 'sign out', 'mfa', 'effective permissions'],
+    routes: ['/admin'],
+    access: { permission: 'admin' },
+    html: adminUsersAndRoles,
+  },
+  {
+    id: 'admin-permissions',
+    title: 'Permissions and exclusions',
+    area: 'Administration',
+    summary: 'What permissions, default grants and exclusions are, and how they combine.',
+    keywords: ['permission', 'default grant', 'exclusion', 'retire', 'admin'],
+    routes: ['/admin'],
+    access: { permission: 'admin' },
+    html: adminPermissions,
+  },
+  {
+    id: 'admin-routes',
+    title: 'Routes',
+    area: 'Administration',
+    summary: 'Choose which permissions each API route requires, and what Unmapped means.',
+    keywords: ['route', 'requirement', 'unmapped', 'stale', 'api'],
+    routes: ['/admin'],
+    access: { permission: 'admin' },
+    html: adminRoutes,
+  },
+  {
+    id: 'admin-feature-flags',
+    title: 'Feature flags',
+    area: 'Administration',
+    summary: 'Turn features off, on for chosen roles or on for everyone, and how long a change takes.',
+    keywords: ['feature', 'flag', 'beta', 'release', 'propagation', 'delay'],
+    routes: ['/admin'],
+    access: { permission: 'admin' },
+    html: adminFeatureFlags,
+  },
+  {
+    id: 'admin-audit-log',
+    title: 'Audit log',
+    area: 'Administration',
+    summary: 'Read the record of administrative changes, including entries for deleted accounts.',
+    keywords: ['audit', 'log', 'history', 'pseudonym', 'deleted user'],
+    routes: ['/admin'],
+    access: { permission: 'admin' },
+    html: adminAuditLog,
+  },
+  {
+    id: 'admin-usage',
+    title: 'Usage',
+    area: 'Administration',
+    summary: 'What the usage counters mean and what they never contain.',
+    keywords: ['usage', 'views', 'visits', 'referrers', 'api calls', '4xx', '5xx', 'counters'],
+    routes: ['/admin'],
+    access: { permission: 'usage:read' },
+    html: adminUsage,
+  },
+  {
+    id: 'admin-reviewing-applications',
+    title: 'Reviewing researcher applications',
+    area: 'Administration',
+    summary: 'Read the queue, approve or reject, choose what the applicant may do next.',
+    keywords: ['researcher', 'review', 'approve', 'reject', 'resubmit', 'ban', 'applications'],
+    routes: ['/admin'],
+    access: { feature: 'researchers', permission: 'researchers:review' },
+    html: adminReviewingApplications,
   },
   {
     id: 'your-equipment',
