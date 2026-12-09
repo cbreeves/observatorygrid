@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import type { Routes } from '../src/lib/middleware.ts';
+import { isDeclaredFlag } from '../src/lib/flags.ts';
 import { routes as adminRoutes } from '../src/handlers/admin.ts';
 import { routes as authRoutes } from '../src/handlers/auth.ts';
 import { routes as profileRoutes } from '../src/handlers/profile.ts';
@@ -46,6 +47,18 @@ export function compare(tpl: { key: string; jwe: boolean }[], tables: Record<str
   return problems;
 }
 
+/** Routes whose `flag` is not a declared flag (docs/design/feature-flags.md §4). */
+export function undeclaredFlags(tables: Record<string, Routes>): string[] {
+  const problems: string[] = [];
+  for (const table of Object.values(tables)) {
+    for (const [key, route] of Object.entries(table)) {
+      const flag: unknown = route.flag;
+      if (flag !== undefined && !isDeclaredFlag(flag)) problems.push(`${key} uses undeclared flag "${String(flag)}"`);
+    }
+  }
+  return problems;
+}
+
 const tpl = templateRoutes(readFileSync(template, 'utf8'));
 
 test('the template has routes to compare', () => {
@@ -67,4 +80,20 @@ test('a route added to only one side fails', () => {
 test('a JWE route without auth fails', () => {
   const noAuth = { ...profileRoutes, 'GET /api/profile': { handle: () => ({ statusCode: 200 }) } } as Routes;
   assert.deepEqual(compare(tpl, { ...handlerTables, profile: noAuth }), ['GET /api/profile uses JweAuthorizer but declares no auth']);
+});
+
+test('every route flag is a declared flag', () => {
+  assert.deepEqual(undeclaredFlags(handlerTables), []);
+});
+
+test('a route naming an undeclared flag fails', () => {
+  const bad = { 'GET /api/x': { flag: 'no-such-flag', handle: () => ({ statusCode: 200 }) } } as unknown as Routes;
+  const ok = { 'GET /api/y': { flag: 'researchers', handle: () => ({ statusCode: 200 }) } } as Routes;
+  assert.deepEqual(undeclaredFlags({ ...handlerTables, bad, ok }), ['GET /api/x uses undeclared flag "no-such-flag"']);
+});
+
+test('GET /api/features is public (no JWE authorizer) and GET /api/me is behind it', () => {
+  assert.deepEqual(tpl.find((r) => r.key === 'GET /api/features'), { key: 'GET /api/features', jwe: false });
+  assert.deepEqual(tpl.find((r) => r.key === 'GET /api/me'), { key: 'GET /api/me', jwe: true });
+  assert.equal(profileRoutes['GET /api/features'].auth, undefined);
 });

@@ -1,20 +1,45 @@
-// Profile API. Reached only through the JWE authorizer, which supplies the
-// caller's Cognito subject; the profile itself lives in DynamoDB.
+// Profile API. Reached through the JWE authorizer, which supplies the caller's
+// Cognito subject; the profile itself lives in DynamoDB. The one public route,
+// GET /api/features, tells signed-out visitors which features are on for everyone.
 import { CreateContactCommand, SESv2Client, UpdateContactCommand } from '@aws-sdk/client-sesv2';
 import { config } from '../lib/config.ts';
-import { HttpError, json } from '../lib/http.ts';
+import { publicFlagStates } from '../lib/flag-states.ts';
+import { enabledFlags, type FlagStates } from '../lib/flags.ts';
+import { HttpError, json, type Result } from '../lib/http.ts';
 import { api, type Routes } from '../lib/middleware.ts';
 import { count } from '../lib/usage.ts';
 import { getProfile, updateProfile, type Profile, type ProfileChanges } from '../lib/profiles.ts';
 
 const ses = new SESv2Client({});
 
+type FlagSource = () => Promise<FlagStates | undefined>;
+let flagSource: FlagSource = publicFlagStates;
+
+/** Replaces where GET /api/features reads flag states; for tests. Pass undefined to restore the default. */
+export function setFlagSource(fn: FlagSource | undefined): void {
+  flagSource = fn ?? publicFlagStates;
+}
+
+/** GET /api/features: the flags on for everyone. Knows nothing about the visitor: no cookies, no context. */
+async function features(): Promise<Result> {
+  const loaded = await flagSource();
+  return {
+    statusCode: 200,
+    // Shared caches may keep it: it is the same for every visitor. Not cached while nothing could be read.
+    headers: { 'cache-control': loaded ? 'public, max-age=30' : 'no-store', 'content-type': 'application/json' },
+    body: JSON.stringify({ features: enabledFlags(undefined, loaded) }),
+  };
+}
+
 export const routes: Routes = {
-  // Who the caller is and what they may do, straight from the authorizer's context (no table read).
+  // Who the caller is, what they may do and which features are on for them,
+  // straight from the authorizer's context (no table read).
   'GET /api/me': {
     auth: 'authenticated',
-    handle: ({ principal }) => json(200, { sub: principal.sub, permissions: [...principal.permissions].sort() }),
+    handle: ({ principal }) =>
+      json(200, { sub: principal.sub, permissions: [...principal.permissions].sort(), features: [...principal.features].sort() }),
   },
+  'GET /api/features': { body: false, handle: () => features() },
   'GET /api/profile': { auth: 'authenticated', handle: async ({ principal }) => json(200, view(await requireProfile(principal.sub))) },
   'PATCH /api/profile': {
     auth: 'authenticated',

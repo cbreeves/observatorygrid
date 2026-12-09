@@ -6,7 +6,8 @@
   "scripts": {
     "typecheck": "tsc --noEmit",
     "build": "node build.mjs",
-    "test": "node --test --experimental-strip-types test/*.test.ts"
+    "test": "node --test --experimental-strip-types test/*.test.ts",
+    "gen:flags": "node scripts/gen-flag-names.mjs"
   },
   "dependencies": {
     "@aws-sdk/client-apigatewayv2": "^3.1187.0",

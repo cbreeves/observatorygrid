@@ -169,3 +169,75 @@ test('errors and 404s are logged too', async () => {
   await handler(event('GET /nope'));
   assert.equal(JSON.parse(logs[0]).status, 404);
 });
+
+// ------------------------------------------------------------ feature flags
+
+const flagged: Routes = {
+  'GET /beta': { auth: 'authenticated', flag: 'researchers', handle: () => json(200, { ok: true }) },
+  'GET /beta/admin': { auth: 'admin', flag: 'researchers', handle: () => json(200, { ok: true }) },
+  'POST /public': { flag: 'usage-counting', handle: () => json(200, { ok: true }) },
+  'POST /public/csrf': { csrf: true, flag: 'usage-counting', handle: () => json(200, { ok: true }) },
+};
+
+test('flag: an authorizer route reads features from the context; off is 404 not_found', async () => {
+  const h = api(flagged, { flags: async () => { throw new Error('authorizer routes must not read flag states'); } });
+  const off = await h(event('GET /beta', { lambda: { ...user, features: 'usage-counting' } }));
+  assert.equal(off.statusCode, 404);
+  assert.deepEqual(parse(off), { error: 'not_found' });
+  assert.equal((await h(event('GET /beta', { lambda: user }))).statusCode, 404);
+  const on = await h(event('GET /beta', { lambda: { ...user, features: 'researchers usage-counting' } }));
+  assert.equal(on.statusCode, 200);
+});
+
+test('flag: the 404 comes before the permission check (no 403 reveals the feature)', async () => {
+  const h = api(flagged, { flags: async () => new Map() });
+  const off = await h(event('GET /beta/admin', { lambda: { ...user, permissions: 'read' } }));
+  assert.equal(off.statusCode, 404);
+  assert.deepEqual(parse(off), { error: 'not_found' });
+  const on = await h(event('GET /beta/admin', { lambda: { ...user, permissions: 'read', features: 'researchers' } }));
+  assert.equal(on.statusCode, 403);
+  const allowed = await h(event('GET /beta/admin', { lambda: { ...user, permissions: 'admin', features: 'researchers' } }));
+  assert.equal(allowed.statusCode, 200);
+});
+
+test('flag: a public route evaluates as an anonymous caller through the flag reader', async () => {
+  let state: 'off' | 'roles' | 'everyone' = 'off';
+  let reads = 0;
+  const h = api(flagged, {
+    flags: async () => {
+      reads++;
+      return new Map([['usage-counting', { state, roles: ['beta'] }]]);
+    },
+  });
+  assert.equal((await h(event('POST /public'))).statusCode, 404);
+  // Roles never apply to an anonymous caller.
+  state = 'roles';
+  assert.equal((await h(event('POST /public'))).statusCode, 404);
+  state = 'everyone';
+  assert.equal((await h(event('POST /public'))).statusCode, 200);
+  assert.equal(reads, 3);
+  // Unflagged routes never read flag states.
+  await h(event('GET /nope'));
+  assert.equal(reads, 3);
+});
+
+test('flag: a public route whose flag states cannot be loaded is off (fail closed)', async () => {
+  const h = api(flagged, { flags: async () => undefined });
+  assert.equal((await h(event('POST /public'))).statusCode, 404);
+});
+
+test('flag: off is 404 before the CSRF check too', async () => {
+  const h = api(flagged, { flags: async () => new Map() });
+  assert.equal((await h(event('POST /public/csrf'))).statusCode, 404);
+  const on = api(flagged, { flags: async () => new Map([['usage-counting', { state: 'everyone' as const, roles: [] }]]) });
+  assert.equal((await on(event('POST /public/csrf'))).statusCode, 403);
+});
+
+test('principal carries features and groups from the context', async () => {
+  const h = api({
+    'GET /who': { auth: 'authenticated', handle: ({ principal }) => json(200, { f: [...principal.features], g: principal.groups }) },
+  });
+  const r = await h(event('GET /who', { lambda: { ...user, features: 'researchers  usage-counting', groups: 'beta staff' } }));
+  assert.deepEqual(parse(r), { f: ['researchers', 'usage-counting'], g: ['beta', 'staff'] });
+  assert.deepEqual(parse(await h(event('GET /who', { lambda: user }))), { f: [], g: [] });
+});
