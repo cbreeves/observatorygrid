@@ -148,6 +148,7 @@ class FakeCognito implements Sender {
   groups = new Map<string, { description: string; members: string[] }>();
   /** Username -> user. */
   users = new Map<string, FakeUser>();
+  memberPageSize = 60;
   calls: string[] = [];
   inputs: Item[] = [];
   fail: Record<string, string> = {};
@@ -246,9 +247,15 @@ class FakeCognito implements Sender {
         return {};
       case 'ListUsersInGroupCommand':
         if (!group) throw awsError('ResourceNotFoundException');
-        return {
-          Users: group.members.slice(0, (input.Limit as number) ?? 60).map((u) => ({ Username: u, Attributes: this.attributes(u) })),
-        };
+        {
+          // Pages of at most `pageSize` members, so the NextToken loop is exercised.
+          const size = Math.min((input.Limit as number) ?? 60, this.memberPageSize);
+          const i = input.NextToken ? Number(input.NextToken) : 0;
+          return {
+            Users: group.members.slice(i, i + size).map((u) => ({ Username: u, Attributes: this.attributes(u) })),
+            NextToken: i + size < group.members.length ? String(i + size) : undefined,
+          };
+        }
       default:
         throw new Error(`unexpected Cognito command ${name}`);
     }
@@ -540,10 +547,19 @@ test('GET roles lists Cognito groups (all pages) with their permissions', async 
   const r = await call('GET /api/admin/roles');
   assert.equal(r.status, 200);
   assert.deepEqual(r.body.roles, [
-    { name: 'admin', description: 'Administrators', permissions: ['admin'], protected: true },
-    { name: 'empty', description: 'Nobody yet', permissions: [], protected: false },
-    { name: 'observers', description: 'Observers', permissions: ['observations:submit'], protected: false },
+    { name: 'admin', description: 'Administrators', permissions: ['admin'], protected: true, memberCount: 1 },
+    { name: 'empty', description: 'Nobody yet', permissions: [], protected: false, memberCount: 0 },
+    { name: 'observers', description: 'Observers', permissions: ['observations:submit'], protected: false, memberCount: 1 },
   ]);
+});
+
+test('GET roles counts members across pages of ListUsersInGroup', async () => {
+  cognito.groups.get('observers')!.members.push('u2-name', 'google_u4');
+  cognito.memberPageSize = 2;
+  const r = await call('GET /api/admin/roles');
+  const counts = Object.fromEntries(r.body.roles.map((x: { name: string; memberCount: number }) => [x.name, x.memberCount]));
+  assert.deepEqual(counts, { admin: 1, empty: 0, observers: 3 });
+  assert.ok(cognito.calls.filter((c) => c === 'ListUsersInGroupCommand').length >= 4); // admin, empty, and two pages of observers
 });
 
 test('POST roles creates a Cognito group with a description, and audits it', async () => {
@@ -834,6 +850,29 @@ test('GET audit refuses a bad month, limit or cursor', async () => {
   const r = await call('GET /api/admin/audit', { query: { month: '2026-12', cursor: other } });
   assert.equal(r.status, 400);
   assert.equal(r.body.error, 'invalid_cursor');
+});
+
+test('GET audit returns a people map: each sub once, null for unknown, nothing for pseudonyms', async () => {
+  const put = (i: number, actorSub: string, targetSub?: string) =>
+    table.put({ pk: 'AUDIT#2026-11', sk: `2026-11-0${i}T00:00:00.000Z#id${i}`, at: `2026-11-0${i}`, actorSub, action: 'x', target: 't', ...(targetSub ? { targetSub } : {}) });
+  put(1, ADMIN_SUB, 'u2');
+  put(2, ADMIN_SUB, 'gone-sub');
+  put(3, 'deleted-user-1234', 'deleted-user-5678');
+  put(4, 'u3', 'u2');
+  table.pageSize = 100;
+  cognito.calls.length = 0;
+  cognito.inputs.length = 0;
+  const r = await call('GET /api/admin/audit', { query: { month: '2026-11' } });
+  assert.equal(r.status, 200);
+  assert.deepEqual(r.body.people, {
+    [ADMIN_SUB]: { name: 'Root', email: 'root@example.test' },
+    u2: { name: 'Ada', email: 'ada@example.test' },
+    u3: { name: null, email: 'adam@example.test' },
+    'gone-sub': null,
+  });
+  // One lookup per distinct real sub; pseudonyms are never looked up.
+  assert.equal(cognito.calls.length, 4);
+  assert.ok(cognito.inputs.every((i) => !String(i.Filter).includes('deleted-user-')));
 });
 
 // ------------------------------------------------------------ users

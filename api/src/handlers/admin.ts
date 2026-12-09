@@ -306,6 +306,20 @@ class Admin {
     return (out.Users?.length ?? 0) > 0;
   }
 
+  /** How many users hold the role (all pages of ListUsersInGroup). */
+  async memberCount(role: string): Promise<number> {
+    let count = 0;
+    let token: string | undefined;
+    do {
+      const out = (await this.#d.cognito.send(
+        new ListUsersInGroupCommand({ UserPoolId: this.#d.userPoolId, GroupName: role, Limit: 60, NextToken: token }),
+      )) as { Users?: unknown[]; NextToken?: string };
+      count += out.Users?.length ?? 0;
+      token = out.NextToken;
+    } while (token);
+    return count;
+  }
+
   /** The API's deployed routes, from API Gateway. */
   async apiRoutes(): Promise<{ routeKey: string; authorizer: boolean }[]> {
     const routes: { routeKey: string; authorizer: boolean }[] = [];
@@ -433,7 +447,12 @@ function refuseProviderGroup(a: Admin, name: string): void {
 async function listRoles(a: Admin): Promise<Result> {
   const groups = (await a.groups()).filter((g) => providerOf(a.deps.userPoolId, g.name) === undefined);
   const roles = await Promise.all(
-    groups.map(async (g) => ({ ...g, permissions: await a.roleGrants(g.name), protected: g.name === ADMIN })),
+    groups.map(async (g) => ({
+      ...g,
+      permissions: await a.roleGrants(g.name),
+      protected: g.name === ADMIN,
+      memberCount: await a.memberCount(g.name),
+    })),
   );
   return json(200, { roles });
 }
@@ -610,6 +629,30 @@ function decodeCursor(cursor: string, pk: string): Item {
   bad('invalid_cursor', 'The cursor is not valid for this month.');
 }
 
+/**
+ * name and email for every distinct actor and target of a page, or null when the account is unknown or deleted.
+ * `deleted-user-…` pseudonyms (api/src/lib/erasure.ts) have no account: they are left out and never looked up.
+ */
+async function auditPeople(
+  a: Admin,
+  entries: { actorSub?: unknown; targetSub?: unknown }[],
+): Promise<Record<string, { name: string | null; email: string | null } | null>> {
+  const subs = new Set<string>();
+  for (const e of entries) {
+    for (const s of [e.actorSub, e.targetSub]) if (typeof s === 'string' && !s.startsWith('deleted-user-')) subs.add(s);
+  }
+  const users = new Users(a);
+  const people: Record<string, { name: string | null; email: string | null } | null> = {};
+  await Promise.all(
+    [...subs].map(async (sub) => {
+      // A value that is no sub (it would be put in a Cognito filter) is unknown, not looked up.
+      const user = SUB.test(sub) ? await users.find(sub) : undefined;
+      people[sub] = user ? { name: user.name, email: user.email } : null;
+    }),
+  );
+  return people;
+}
+
 async function listAudit(a: Admin, event: APIGatewayProxyEventV2): Promise<Result> {
   const q = event.queryStringParameters ?? {};
   const month = q.month ?? a.now().slice(0, 7);
@@ -642,7 +685,8 @@ async function listAudit(a: Admin, event: APIGatewayProxyEventV2): Promise<Resul
     ...(i.after !== undefined ? { after: i.after } : {}),
     ...(typeof i.status === 'string' ? { status: i.status } : {}),
   }));
-  return json(200, { month, entries, next: out.LastEvaluatedKey ? encodeCursor(out.LastEvaluatedKey) : null });
+  const people = await auditPeople(a, entries);
+  return json(200, { month, entries, people, next: out.LastEvaluatedKey ? encodeCursor(out.LastEvaluatedKey) : null });
 }
 
 // ------------------------------------------------------------ users
@@ -718,12 +762,17 @@ class Users {
     return (out.Users ?? []).map(userRef).filter((u): u is UserRef => !!u);
   }
 
-  /** The user with this sub, or 404. AdminGetUser and friends need the username, which only ListUsers maps from a sub. */
-  async require(sub: string): Promise<UserRef> {
+  /** The user with this sub, or undefined. */
+  async find(sub: string): Promise<UserRef | undefined> {
     const out = (await this.#d.cognito.send(
       new ListUsersCommand({ UserPoolId: this.#d.userPoolId, Filter: `sub = "${sub}"`, Limit: 1 }),
     )) as { Users?: CognitoUser[] };
-    const user = (out.Users ?? []).map(userRef).find((u) => u?.sub === sub);
+    return (out.Users ?? []).map(userRef).find((u) => u?.sub === sub);
+  }
+
+  /** The user with this sub, or 404. AdminGetUser and friends need the username, which only ListUsers maps from a sub. */
+  async require(sub: string): Promise<UserRef> {
+    const user = await this.find(sub);
     if (!user) throw new HttpError(404, 'not_found', 'There is no such user.');
     return user;
   }
