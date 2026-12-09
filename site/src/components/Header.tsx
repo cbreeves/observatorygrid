@@ -1,26 +1,16 @@
-import { Link, NavLink } from 'react-router';
+import { Link } from 'react-router';
 import { useAuth } from '../auth/AuthContext';
-import { posts } from '../posts';
+import { TopNav } from '../features/NavRenderers';
 
 export default function Header() {
-  const { status, profile, has } = useAuth();
+  const { status, profile } = useAuth();
   return (
     <header className="topbar">
       <Link to="/" className="brand">
         <img src="/favicon.svg" alt="" width={24} height={24} />
         ObservatoryGrid
       </Link>
-      <nav className="topnav" aria-label="Site">
-        <NavLink to={`/blog/${posts[0].slug}`} className={({ isActive }) => (isActive ? 'active' : undefined)}>
-          Blog
-        </NavLink>
-        {/* A convenience only: the server enforces access. */}
-        {status === 'signedIn' && (has('admin') || has('usage:read')) && (
-          <NavLink to="/admin" className={({ isActive }) => (isActive ? 'active' : undefined)}>
-            Admin
-          </NavLink>
-        )}
-      </nav>
+      <TopNav />
       <div className="account">
         {status === 'signedIn' && profile ? (
           <Link to="/profile" className="avatar" title={`${profile.givenName} ${profile.familyName}`.trim() || profile.email}>

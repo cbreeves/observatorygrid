@@ -18,7 +18,7 @@ const call = async (path: string) => {
   return respond(path);
 };
 vi.mock('../auth/AuthContext', () => ({
-  useAuth: () => ({ sub: 'me', has: (p: string) => held.includes(p), call }),
+  useAuth: () => ({ sub: 'me', status: 'signedIn', get permissions() { return held; }, features: [], ready: true, has: (p: string) => held.includes(p), call }),
 }));
 // uPlot draws to a canvas, which jsdom lacks: show what each chart was given instead.
 vi.mock('./usage/Chart', () => ({
