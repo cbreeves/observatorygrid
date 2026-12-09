@@ -2,7 +2,7 @@
 // /dev/ui: every primitive and state from docs/design/ui.md §5–6, for reviews and ticket sessions.
 // Registered only in development builds (App.tsx); gallery.test.tsx checks production leaves it out.
 import { useState } from 'react';
-import { CheckField, Cluster, Field, FieldGroup, Group, PageHeader, Stack, Toolbar } from '../ui';
+import { CheckField, Cluster, Field, FieldGroup, Group, PageHeader, Stack, Tip, Toolbar } from '../ui';
 
 /** Searched for in the production bundle by gallery.test.tsx; it must never be found there. */
 export const GALLERY_MARKER = 'og-ui-gallery';
@@ -46,6 +46,13 @@ export default function UiGallery() {
           </Cluster>
         </Stack>
 
+        <Stack gap={5} as="section" aria-label="Tips">
+          <h2>Tips</h2>
+          <p>
+            Feature flag <Tip term="feature-flag" /> and audit log <Tip term="audit" /> explain themselves on hover, focus or tap; Escape closes.
+          </p>
+        </Stack>
+
         <Stack gap={5} as="section" aria-label="Forms">
           <h2>Fields and groups</h2>
           <form onSubmit={(e) => e.preventDefault()}>
@@ -55,6 +62,9 @@ export default function UiGallery() {
             >
               <Field id="g-name" label="Institution">
                 <input type="text" defaultValue="Example Observatory" />
+              </Field>
+              <Field id="g-mfa" label="Authenticator code" tip="mfa">
+                <input type="text" inputMode="numeric" />
               </Field>
               <Field id="g-dept" label="Department" marker={<Eye />} hint="Shown to observers matched to your requests.">
                 <input type="text" />

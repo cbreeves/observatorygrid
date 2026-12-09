@@ -35,6 +35,10 @@ export const FLAGS = {
     removeWith: 'T-024',
     everyoneRequires: 'researcherNoticeInEffect',
   },
+  help: {
+    description: 'In-app help: Help links, the help panel and /help (tips ship ungated)',
+    removeWith: 'T-092',
+  },
 } as const satisfies Record<string, FlagDeclaration>;
 
 export type FlagName = keyof typeof FLAGS;

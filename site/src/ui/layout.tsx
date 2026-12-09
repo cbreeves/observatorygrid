@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Spacing between siblings (docs/design/ui.md §5): screens use these, not one-off margins.
+import { HelpLink } from '../help/HelpLink';
 import type { ElementType, HTMLAttributes, ReactNode } from 'react';
 
 export type Gap = 1 | 2 | 3 | 4 | 5 | 6;
@@ -42,7 +43,10 @@ export function PageHeader({ title, description, actions }: { title: ReactNode; 
         <h1>{title}</h1>
         {description && <p>{description}</p>}
       </div>
-      {actions && <div className="cluster gap-2">{actions}</div>}
+      <div className="cluster gap-2">
+        {actions}
+        <HelpLink />
+      </div>
     </header>
   );
 }
