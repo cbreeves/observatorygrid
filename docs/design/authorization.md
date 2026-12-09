@@ -42,7 +42,8 @@ Reserved names:
 - **Fail closed.** A route that uses the authorizer and has no requirement is **denied** to everyone, and the admin UI lists it as unmapped. Opening a route is an explicit "map it to `authenticated`".
 - **Admin floor in code.** Every `/api/admin/*` route requires `admin`, whatever the table says. The table can add requirements to admin routes but cannot remove `admin`.
 - **No self-lockout.** The admin API refuses changes that would leave nobody holding `admin`: deleting the `admin` role or its grant, removing the last admin, or an admin removing their own `admin`. Recovery if it happens anyway: the bootstrap step (§6).
-- **Retiring a permission** that is still mapped to a route or granted is refused. The UI lists where it is used, so the admin removes those uses first. Deletes never cascade silently.
+- **Retiring a permission** that is still mapped to a route or granted is refused. The UI lists where it is used, so the admin removes those uses first. Deletes never cascade silently. "Unused" is decided by a consistent count kept in the same transaction as every use (§5, `uses`), not by the eventually consistent index, so a grant committed a moment before cannot be left behind.
+- **Deleting a role never drops a member silently.** A member added while a role is being deleted is either reported to the deleter (409 `has_members`) or refused (409 `role_deleting`), never removed with the group unrecorded (§5, the deletion marker).
 
 ## 4. Where authorization happens
 
@@ -124,7 +125,8 @@ A store added later (the observability store) adds its eraser to this list and a
 
 | pk | sk | Attributes |
 | --- | --- | --- |
-| `PERM#<name>` | `META` | description, createdAt, createdBy |
+| `PERM#<name>` | `META` | description, createdAt, createdBy, uses (number) |
+| `ROLE#<group>` | `META` | deleting (ISO time; only while the role is being deleted) |
 | `ROLE#<group>` | `PERM#<name>` | grantedAt, grantedBy |
 | `USER#<sub>` | `META` | tokensValidAfter |
 | `USER#<sub>` | `PERM#<name>` | grantedAt, grantedBy |
@@ -132,7 +134,15 @@ A store added later (the observability store) adds its eraser to this list and a
 | `CONFIG` | `VERSION` | version (number, incremented on every change to roles/routes/permissions) |
 | `AUDIT#<yyyy-mm>` | `<iso time>#<id>` | actor sub, action, target, before, after |
 
-GSI `by-perm` (sk → pk) answers "where is this permission used" for retiring permissions.
+GSI `by-perm` (sk → pk) answers "where is this permission used" for retiring permissions. Index reads are eventually consistent, so it only *lists* the uses; whether there are any is decided by `uses`.
+
+**`uses` (T-052).** The number of role grants, direct grants and route requirements naming the permission (`authenticated` has no item and is never counted). Every admin transaction that adds or removes one of those does `ADD uses :1` / `:-1` on `PERM#<name>/META` in the same transaction, conditional on `attribute_exists(pk)`; that update replaces the plain `ConditionCheck` that the permission still exists, so a grant of a permission retired meanwhile still cancels. Grant puts are conditional on the grant not existing and deletes on it existing, and a route requirement is changed only if it still holds what was read, so each use is counted exactly once. Removing a use of a permission whose item is already gone moves no count (and creates no item). New permissions start at 0. Retiring deletes `META` only if `attribute_not_exists(uses) OR uses = 0`; a refusal is 409 `in_use` with the count and the uses the index lists. A permission without `uses` (written before T-052 and not yet back-filled) falls back to the index, as before. The back-fill, `deploy.py authz-uses` (also run at the end of `authz-bootstrap`), recounts from strongly consistent scans and writes each count conditionally on the value it read, counting again if an admin change moved it meanwhile. Account erasure deletes a user's direct grants without counting them down (its role cannot update `PERM#` items, §5 above), which can only over-count: the permission cannot be retired until `authz-uses` runs again.
+
+**The role deletion marker (T-052).** Role membership lives in Cognito, which cannot share a transaction with DynamoDB, so deleting a role and adding a member are ordered through a marker on `ROLE#<role>/META`:
+1. Deleting checks for members, then sets `deleting = <now>` (conditional: no marker, or a stale one), then checks Cognito for members **again**. Members found → the marker is cleared and the deletion refused (409 `has_members`). Otherwise it deletes the grants with the audit entry (the transaction also checks the marker is still its own), deletes the group, and clears the marker. A second deletion while a fresh marker exists is refused (409 `role_deleting`).
+2. Adding a user to a role (`PUT /api/admin/users/{sub}/roles`) reads the marker with a strongly consistent `GetItem` before the Cognito add (409 `role_deleting` if set) and **again after** it. If the role became `deleting` meanwhile, the whole change is undone (the same rollback as §12) and the request fails with 409 `role_deleting`; if the undo fails, 500 `partially_applied` with the manual fix.
+
+Whichever order the two interleave in, the add either happens before the deleter's second check (which sees the member) or its second marker read comes after the marker was set (and it undoes itself). **A marker older than 5 minutes is stale** (`ROLE_DELETING_STALE_MS` in `admin.ts`): a crashed deletion left it, so adds proceed and the next deletion takes it over. A deletion finishes in seconds (the admin function's timeout is 15 s). The researcher approval's add to `researcher` does not read the marker yet (T-052 follow-up).
 
 **Authorizer reads:** one `GetItem CONFIG/VERSION` at most every 10 s. If the version changed, it reloads the route and role partitions (small: tens to hundreds of items), and does one `Query USER#<sub>` per request. KMS decrypt is already one call per request, so this adds a single-digit-millisecond read. The authorizer role gains read-only access to this table and nothing else.
 

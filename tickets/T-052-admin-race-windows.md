@@ -2,7 +2,7 @@
 id: T-052
 title: Close the race windows in retiring permissions and deleting roles
 milestone: M7 Follow-ups
-status: todo
+status: done
 depends: [T-050]
 size: M
 model: opus
@@ -41,10 +41,10 @@ Depends on T-050, which reworks the same handlers (retry and rollback around Cog
 - Deploying (rule 2): the log lists the deploy and back-fill steps the human must run.
 
 ## Acceptance criteria
-- [ ] Retirement is decided by `uses`, kept in the same transactions as every grant and route requirement change (tests).
-- [ ] A member added during role deletion is never silently removed (tests for both orders).
-- [ ] Back-fill exists for existing permissions; docs and README updated.
-- [ ] `tools/ci.sh` passes.
+- [x] Retirement is decided by `uses`, kept in the same transactions as every grant and route requirement change (tests).
+- [x] A member added during role deletion is never silently removed (tests for both orders).
+- [x] Back-fill exists for existing permissions; docs and README updated.
+- [x] `tools/ci.sh` passes.
 
 ## Verify
 ```bash
@@ -53,6 +53,20 @@ tools/ci.sh
 ```
 
 ## Follow-ups
--
+- Account erasure (`api/src/lib/erasure.ts`, `authzUser`) deletes a user's direct grants without counting them down: its role may not update `PERM#` items, and letting it would widen its IAM. Over-counting only blocks retirement until `deploy.py authz-uses` runs again. A ticket could give erasure a narrow, attribute-limited way to decrement `uses` (design + IAM review), or have the admin API offer a recount.
+- Researcher approval (`api/src/lib/researcher-review.ts`) adds applicants to `researcher` without reading the role's deletion marker; its function has no read on `ROLE#*`. Low risk (deleting `researcher` is unusual), but the same window exists there.
+- `PUT /api/admin/roles/{role}/permissions` does not check the deletion marker, so grants added while the role is being deleted can outlive the group (as before T-052). A `ConditionCheck` on the marker in that transaction would close it.
+- Transactions now carry one count update per changed permission: deleting a role with more than 48 grants, or a role/user change touching more than ~49 permissions, is refused with 400 `too_many_changes` (previously ~98). The admin must remove grants in smaller steps first.
 
 ## Progress log
+
+### 2026-12-09 — done
+- **Use counts.** `PERM#<name>/META.uses`: every role grant, direct grant and route requirement change in `api/src/handlers/admin.ts` moves it with `ADD #uses :±1` (conditional `attribute_exists(pk)`, replacing `existenceChecks`'s `ConditionCheck`) in the same transaction. To count each use exactly once, grant puts are now conditional on `attribute_not_exists(pk)`, grant deletes on `attribute_exists(pk)`, and a route requirement change on the stored set being what was read. Removing a use of a permission whose item is already gone moves no count. New permissions start at `uses: 0`. Retirement is decided by `uses` (delete conditional on `attribute_not_exists(#uses) OR #uses = :zero`; a lost race re-reads and answers 409 `in_use` with `count`); the by-perm query only lists uses. Items without `uses` (pre-back-fill) fall back to the index.
+- **Role deletion marker.** `deleteRole` checks members, sets `ROLE#<role>/META.deleting` (conditional: none or stale), re-checks members (409 `has_members`, marker cleared), deletes grants + uncounts them with the audit entry (plus a `ConditionCheck` that the marker is still its own), deletes the group, clears the marker (also on failure, so a retry is not blocked). `setUserRoles` reads the marker (consistent `GetItem`) before the Cognito changes and again after; if a role it added is now being deleted it undoes the whole change (T-050's undo steps) and returns 409 `role_deleting` (500 `partially_applied` if the undo fails). Stale after 5 minutes (`ROLE_DELETING_STALE_MS`).
+- **Back-fill.** `deploy.py authz-uses` (new, idempotent): consistent scans of permissions, then grants/requirements, then a conditional `update-item` per wrong count, recounting if one moved meanwhile. `authz-bootstrap` runs it at the end, and its items (and the local seed's, `local-infra/seed.py`) carry their counts for a fresh table (`with_uses`). `infrastructure/README.md` documents both (rule 6); `docs/design/authorization.md` §3 rules and §5 describe `uses`, the marker and the 5-minute timeout. The `AdminRole` comment in `api.yaml` was updated; no IAM change (the admin role already had `UpdateItem`/`DeleteItem`/`ConditionCheckItem` on the table).
+- **Tests.** `api/test/admin.test.ts`: the fake table gained a general condition evaluator and single-item Update/Delete. New tests: a grant hidden from the index still blocks retirement; a grant committed after the check cancels it (409 `in_use`); counts go up and down with role grants, direct grants and route requirements, and retiring after the last use works; a duplicate concurrent grant is counted once; a changed requirement cancels; removing a dangling grant creates nothing; un-back-filled fallback; a member added before the marker → `has_members`; marker present → add refused; marker set during the add → add undone; undo failure → `partially_applied` (no personal data logged); stale marker taken over and adds proceed; a fresh marker blocks a second deletion; a marker taken over mid-deletion cancels it. Fixture permissions now carry back-filled `uses`, and tests that put grants directly use a `putGrant` helper that counts them. `tests/python/test_deploy_bootstrap.py`: `permission_uses`, fresh bootstrap counts, `authz-uses` commands and conditions, recount on conflict, giving up, no-op, dry-run/review, bootstrap ends with the back-fill.
+- **Changed test (not weakened):** `tests/python/test_local_seed.py` compared the seed's bootstrap items with `deploy.py`'s byte for byte; the seed's `PERM#researchers:review` now correctly counts its extra `reviewer` grant, so the comparison ignores `uses` and a new assertion checks the counts exactly (the bootstrap's plus that grant).
+- **Verify:** `npm --prefix api test` → 388 pass, 0 fail. `tools/ci.sh` → CI OK (Python: 99 tests OK).
+- **Not verified:** DynamoDB's `=` on a string set in a condition (route requirement changes) and the CLI scans were exercised only against the fakes, not DynamoDB (Local or AWS).
+- **For the human (rule 2), in one sitting:** `python3 infrastructure/deploy.py api`, then `python3 infrastructure/deploy.py authz-uses` (preview with `--dry-run`). Until the back-fill runs, permissions without `uses` are retired as before (by the index), and changes made in between leave counts off by those changes; `authz-uses` corrects them, and is safe to re-run at any time.
+
