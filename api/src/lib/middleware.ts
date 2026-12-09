@@ -1,6 +1,9 @@
 // Route table wrapper shared by every API handler (docs/design/authorization.md §8):
-// routing, principal, permission checks, CSRF, body parsing, errors and a request log line.
+// routing, principal, feature flags (docs/design/feature-flags.md §4), permission checks,
+// CSRF, body parsing, errors and a request log line.
 import type { APIGatewayProxyEventV2 } from 'aws-lambda';
+import { publicFlagStates } from './flag-states.ts';
+import { type FlagName, type FlagStates, isEnabled } from './flags.ts';
 import { count, flush, statusClass } from './usage.ts';
 import { assertSameSite, errorResult, json, readJson, type Result } from './http.ts';
 
@@ -8,6 +11,10 @@ export interface Principal {
   sub: string;
   username: string;
   permissions: Set<string>;
+  /** Flags enabled for the caller, as the authorizer computed them. */
+  features: Set<string>;
+  /** The caller's Cognito groups. */
+  groups: string[];
   has(permission: string): boolean;
 }
 
@@ -24,6 +31,11 @@ interface RouteBase {
   require?: string;
   /** Set false for routes that never read a body, so a malformed one is not rejected. */
   body?: boolean;
+  /**
+   * The feature flag the route belongs to. While it is off for the caller the
+   * route answers 404 not_found, as if it did not exist, before any permission check.
+   */
+  flag?: FlagName;
 }
 
 export interface AuthedRoute extends RouteBase {
@@ -45,6 +57,8 @@ export interface ApiOptions {
   require?: string;
   /** Rewrites an error before it is turned into a response (e.g. Cognito exceptions). */
   mapError?: (err: unknown) => unknown;
+  /** Flag states for public routes (anonymous caller). Defaults to the cached AuthzTable reader. */
+  flags?: () => Promise<FlagStates | undefined>;
 }
 
 const BODY_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
@@ -54,16 +68,23 @@ function principalOf(event: APIGatewayProxyEventV2): Principal | undefined {
   if (!ctx || typeof ctx.sub !== 'string' || !ctx.sub) return undefined;
   const raw = typeof ctx.permissions === 'string' ? ctx.permissions : '';
   const permissions = new Set(raw.split(/\s+/).filter(Boolean));
+  const words = (v: unknown) => (typeof v === 'string' ? v.split(/\s+/).filter(Boolean) : []);
   return {
     sub: ctx.sub,
     username: typeof ctx.username === 'string' ? ctx.username : '',
     permissions,
+    features: new Set(words(ctx.features)),
+    groups: words(ctx.groups),
     has: (p) => permissions.has(p),
   };
 }
 
 export function api(routes: Routes, options: ApiOptions = {}): (event: APIGatewayProxyEventV2) => Promise<Result> {
   const table = new Map(Object.entries(routes));
+  const flagStates = options.flags ?? publicFlagStates;
+  // Behind the authorizer: what it computed. Public routes: an anonymous caller, so only `everyone` counts.
+  const flagEnabled = async (flag: FlagName, principal: Principal | undefined) =>
+    principal ? principal.features.has(flag) : isEnabled(flag, undefined, await flagStates());
   return async (event) => {
     const started = Date.now();
     const route = event.routeKey;
@@ -89,6 +110,8 @@ export function api(routes: Routes, options: ApiOptions = {}): (event: APIGatewa
         console.error('Route requires authorization but the request has no authorizer context', route);
         return json(500, { error: 'internal', message: 'Something went wrong. Please try again.' });
       }
+      // A disabled feature looks like an unknown route, so it does not reveal that it exists.
+      if (def.flag !== undefined && !(await flagEnabled(def.flag, principal))) return json(404, { error: 'not_found' });
       if (principal) {
         const needed = [def.auth !== undefined && def.auth !== 'authenticated' ? def.auth : undefined, def.require, options.require];
         if (needed.some((p) => p !== undefined && !principal!.has(p))) {

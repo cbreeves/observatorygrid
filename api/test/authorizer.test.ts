@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import type { APIGatewayRequestAuthorizerEventV2 } from 'aws-lambda';
 import { GetCommand, QueryCommand } from '@aws-sdk/lib-dynamodb';
 import { AuthzStore, type DocClient } from '../src/lib/authz.ts';
+import { FLAG_NAMES } from '../src/lib/flags.ts';
 import { type AccessClaims, type AuthorizerDeps, createHandler, readMfaEnabled } from '../src/handlers/authorizer.ts';
 
 // ------------------------------------------------------------ stubs (no AWS)
@@ -49,6 +50,9 @@ class FakeAuthzTable {
   directGrant(sub: string, perm: string) {
     this.items.push({ pk: `USER#${sub}`, sk: `PERM#${perm}` });
   }
+  flag(name: string, state: string, roles?: string[]) {
+    this.items.push({ pk: `FLAG#${name}`, sk: 'META', state, ...(roles ? { roles: new Set(roles) } : {}) });
+  }
   tokensValidAfter(sub: string, at: number) {
     this.items.push({ pk: `USER#${sub}`, sk: 'META', tokensValidAfter: at });
   }
@@ -71,7 +75,7 @@ function setup(): Setup {
   const claims: AccessClaims = { sub: SUB, username: 'observer1', iat: NOW };
   const mfa = new Map<string, boolean>();
   const logs: Setup['logs'] = [];
-  const store = new AuthzStore({ db: table.client, table: 'authz', logError: () => {} });
+  const store = new AuthzStore({ db: table.client, table: 'authz', flagNames: FLAG_NAMES, logError: () => {} });
   const handler = createHandler({
     verify: async (jwe) => {
       if (jwe !== GOOD) throw Object.assign(new Error('JWE decryption failed'), { name: 'JweError' });
@@ -178,7 +182,7 @@ test('every listed requirement is needed', async () => {
 
 // ------------------------------------------------------------ context
 
-test('the context carries sub, username and space-separated permissions, not scope', async () => {
+test('the context carries sub, username, space-separated permissions, features and groups, not scope', async () => {
   const s = setup();
   s.table.route('GET /api/profile', 'authenticated');
   s.table.perm('observations:submit');
@@ -187,8 +191,54 @@ test('the context carries sub, username and space-separated permissions, not sco
   s.claims['cognito:groups'] = ['observers'];
   assert.deepEqual(await s.run('GET /api/profile'), {
     isAuthorized: true,
-    context: { sub: SUB, username: 'observer1', permissions: 'authenticated observations:submit telescopes:manage' },
+    context: {
+      sub: SUB,
+      username: 'observer1',
+      permissions: 'authenticated observations:submit telescopes:manage',
+      features: '',
+      groups: 'observers',
+    },
   });
+});
+
+test('the context lists the flags enabled for the caller: everyone, and roles matching their groups', async () => {
+  const s = setup();
+  s.table.route('GET /api/profile', 'authenticated');
+  s.table.flag('usage-counting', 'everyone');
+  s.table.flag('researchers', 'roles', ['beta']);
+  s.table.flag('retired-flag', 'everyone');
+
+  s.claims['cognito:groups'] = ['staff', 'beta'];
+  const beta = await s.run('GET /api/profile');
+  assert.equal(beta.context?.features, 'researchers usage-counting');
+  assert.equal(beta.context?.groups, 'beta staff');
+
+  s.claims['cognito:groups'] = ['observers'];
+  const other = await s.run('GET /api/profile');
+  assert.equal(other.context?.features, 'usage-counting');
+  assert.equal(other.context?.groups, 'observers');
+
+  delete s.claims['cognito:groups'];
+  const none = await s.run('GET /api/profile');
+  assert.equal(none.context?.features, 'usage-counting');
+  assert.equal(none.context?.groups, '');
+});
+
+test('flags do not authorize: a denied caller gets no context whatever their features', async () => {
+  const s = setup();
+  s.table.route('GET /api/admin/roles', 'admin');
+  s.table.flag('researchers', 'everyone');
+  assert.deepEqual(await s.run('GET /api/admin/roles'), { isAuthorized: false });
+  assert.equal(s.logs[0].reason, 'missing_permission');
+});
+
+test('a malformed flag state is off in the context', async () => {
+  const s = setup();
+  s.table.route('GET /api/profile', 'authenticated');
+  s.table.flag('researchers', 'on');
+  s.table.flag('usage-counting', 'roles');
+  s.claims['cognito:groups'] = ['beta'];
+  assert.equal((await s.run('GET /api/profile')).context?.features, '');
 });
 
 // ------------------------------------------------------------ token and data failures

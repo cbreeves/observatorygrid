@@ -4,7 +4,9 @@
 // Then it authorizes the route (docs/design/authorization.md §4): rejects
 // tokens issued before the user's tokensValidAfter, computes the effective
 // permissions, enforces the route's requirements (fail closed, admin floor),
-// and requires MFA for admin. Denials never reach a handler.
+// and requires MFA for admin. Denials never reach a handler. It also evaluates
+// every declared feature flag for the caller (docs/design/feature-flags.md §4),
+// so handlers read `features` and `groups` from the context with no table access.
 import type { APIGatewayRequestAuthorizerEventV2 } from 'aws-lambda';
 import { GetCommand } from '@aws-sdk/lib-dynamodb';
 import { verifyAccessToken } from '../lib/cognito.ts';
@@ -12,6 +14,7 @@ import { config } from '../lib/config.ts';
 import { decryptJwe } from '../lib/jwe.ts';
 import { kidFor, kmsUnwrap } from '../lib/kms.ts';
 import { ADMIN, AuthzStore, type DocClient, effectivePermissions, isAdminRoute, isAllowed } from '../lib/authz.ts';
+import { FLAG_NAMES, enabledFlags } from '../lib/flags.ts';
 import { ddb } from '../lib/sessions.ts';
 
 interface SimpleResponse {
@@ -90,7 +93,8 @@ export function createHandler(deps: AuthorizerDeps) {
       const required = snap?.routes.get(routeKey);
       if (!snap || !required || required.length === 0) return deny('no_requirement', sub);
 
-      const effective = effectivePermissions(user.permissions, claims['cognito:groups'] ?? [], snap.roleGrants);
+      const groups = claims['cognito:groups'] ?? [];
+      const effective = effectivePermissions(user.permissions, groups, snap.roleGrants);
       if (!isAllowed(routeKey, required, effective)) return deny('missing_permission', sub);
 
       if ((isAdminRoute(routeKey) || required.includes(ADMIN)) && !(await deps.mfaEnabled(sub))) {
@@ -99,7 +103,14 @@ export function createHandler(deps: AuthorizerDeps) {
 
       return {
         isAuthorized: true,
-        context: { sub, username: claims.username, permissions: [...effective].sort().join(' ') },
+        context: {
+          sub,
+          username: claims.username,
+          permissions: [...effective].sort().join(' '),
+          // Enabled flags only. Cognito group names contain no whitespace.
+          features: enabledFlags({ groups }, snap.flags).join(' '),
+          groups: [...groups].sort().join(' '),
+        },
       };
     } catch (err) {
       return deny('authz_unavailable', sub, err instanceof Error ? err.name : 'unknown');
@@ -125,7 +136,7 @@ export const handler = createHandler({
     };
   },
   get store() {
-    store ??= new AuthzStore({ db: ddb, table: config.authzTable });
+    store ??= new AuthzStore({ db: ddb, table: config.authzTable, flagNames: FLAG_NAMES });
     return store;
   },
   mfaEnabled: (sub) => readMfaEnabled(ddb, config.profileTable, sub),
