@@ -42,6 +42,7 @@ tickets/         ticket files + runs/ (gitignored logs)
 - Every new behaviour in `api/` gets a test in `api/test/`. Tests never call AWS: inject or stub the clients.
 - CloudFormation: parameters and `!Ref`/`!GetAtt` instead of literals; every new template passes cfn-lint, and `deploy.py`/`infrastructure/README.md` learn about it (rule 6).
 - New tooling scripts and their tests start with an `SPDX-License-Identifier: Apache-2.0` comment.
+- Site UI follows `docs/design/ui.md`: build screens from `site/src/ui` primitives and the tokens; stylelint enforces them (`npm --prefix site run lint:css`).
 
 ## Ticket protocol (headless runs follow this exactly)
 You are given a ticket file `tickets/T-XXX-*.md`.

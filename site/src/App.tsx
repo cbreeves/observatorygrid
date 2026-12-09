@@ -21,6 +21,8 @@ import { useUsageBeacon } from './usage/beacon';
 
 // The admin code is a separate chunk that other visitors never download.
 const AdminPage = lazy(() => import('./admin/AdminPage'));
+// The UI gallery (/dev/ui) exists in development builds only; production builds drop this import.
+const UiGallery = import.meta.env.DEV ? lazy(() => import('./dev/UiGallery')) : null;
 
 /** /admin: shown when any admin tab is; everyone else gets the not-found page. The server enforces access anyway. */
 function AdminRoute() {
@@ -78,6 +80,12 @@ export default function App() {
         <Route path="/profile" element={<AppPage><Profile /></AppPage>} />
         <Route path="/researcher" element={<ResearcherRoute />} />
         <Route path="/admin" element={<AdminRoute />} />
+        {import.meta.env.DEV && UiGallery && (
+          <Route
+            path="/dev/ui"
+            element={<main className="content app-content"><Suspense fallback={null}><UiGallery /></Suspense></main>}
+          />
+        )}
         <Route path="/terms" element={<AppPage><Terms /></AppPage>} />
         <Route path="/privacy" element={<AppPage><Privacy /></AppPage>} />
         <Route path="/privacy/researchers" element={<AppPage><ResearcherPrivacy /></AppPage>} />
