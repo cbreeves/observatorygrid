@@ -43,9 +43,9 @@ Resources:
     UpdateReplacePolicy: Retain
     Metadata:
       com.aws.cloudformation.Context:
-        why: Encrypts the profile and auth tables at rest and the refresh tokens stored in sessions.
+        why: Encrypts the profile, auth and authz tables at rest and the refresh tokens stored in sessions.
         must:
-          - Outlive ProfileTable, which is retained and unreadable without this key.
+          - Outlive ProfileTable and AuthzTable, which are retained and unreadable without this key.
     Properties:
       Description: ObservatoryGrid API data (DynamoDB tables and stored refresh tokens)
       EnableKeyRotation: true
@@ -190,6 +190,77 @@ Resources:
           KeyType: RANGE
       PointInTimeRecoverySpecification:
         PointInTimeRecoveryEnabled: true
+      DeletionProtectionEnabled: true
+
+  AuthzTable:
+    Type: AWS::DynamoDB::Table
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: >-
+          Authorization data (docs/design/authorization.md §5): permissions,
+          role grants, direct grants, tokensValidAfter, route requirements,
+          the CONFIG/VERSION counter, and the audit log. Separate from
+          AuthTable, which is disposable and has no backups.
+        must:
+          - Keep the key schema; changing it replaces the table.
+          - Never get a TTL; audit entries are kept forever and only pseudonymized on account erasure.
+          - Stay writable only by the admin function; the authorizer gets read-only access.
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: pk
+          AttributeType: S
+        - AttributeName: sk
+          AttributeType: S
+        - AttributeName: actorSub
+          AttributeType: S
+        - AttributeName: targetSub
+          AttributeType: S
+      KeySchema:
+        - AttributeName: pk
+          KeyType: HASH
+        - AttributeName: sk
+          KeyType: RANGE
+      GlobalSecondaryIndexes:
+        # Inverted index: where a permission is used (retiring permissions), and
+        # the route/permission listings the authorizer's cache reloads.
+        - IndexName: by-perm
+          KeySchema:
+            - AttributeName: sk
+              KeyType: HASH
+            - AttributeName: pk
+              KeyType: RANGE
+          Projection:
+            ProjectionType: INCLUDE
+            NonKeyAttributes: [permissions]
+        # Sparse (audit entries only): find a user's entries without a scan, for
+        # pseudonymization on account erasure (§5.1).
+        - IndexName: audit-by-actor
+          KeySchema:
+            - AttributeName: actorSub
+              KeyType: HASH
+            - AttributeName: sk
+              KeyType: RANGE
+          Projection:
+            ProjectionType: KEYS_ONLY
+        - IndexName: audit-by-target
+          KeySchema:
+            - AttributeName: targetSub
+              KeyType: HASH
+            - AttributeName: sk
+              KeyType: RANGE
+          Projection:
+            ProjectionType: KEYS_ONLY
+      SSESpecification:
+        SSEEnabled: true
+        SSEType: KMS
+        KMSMasterKeyId: !Ref DataKey
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+        # The privacy policy promises deleted accounts leave backups within 30 days.
+        RecoveryPeriodInDays: 30
       DeletionProtectionEnabled: true
 
   # ---------------------------------------------------------------- Logs
@@ -741,3 +812,5 @@ Outputs:
     Value: !Ref AuthTable
   UsageTableName:
     Value: !Ref UsageTable
+  AuthzTableName:
+    Value: !Ref AuthzTable
