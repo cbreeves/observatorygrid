@@ -5,6 +5,7 @@ import { usePageTitle } from '../usePageTitle';
 import { ApiError, type Profile as ProfileData } from '../auth/api';
 import DeleteAccountPanel from '../components/DeleteAccountPanel';
 import MfaPanel from '../components/MfaPanel';
+import ResearcherStatusLine from '../researcher/ResearcherStatusLine';
 
 const PROVIDER_NAMES: Record<string, string> = {
   Cognito: 'Email and password',
@@ -128,6 +129,8 @@ export default function Profile() {
           <p className="hint">Last changed {dateFormat.format(new Date(profile.commsUpdatedAt))}.</p>
         )}
       </section>
+
+      <ResearcherStatusLine />
 
       <DeleteAccountPanel profile={profile} />
 
