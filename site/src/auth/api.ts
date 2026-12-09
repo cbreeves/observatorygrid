@@ -80,4 +80,6 @@ export interface Profile {
 export interface Me {
   sub: string;
   permissions: string[];
+  /** Flags enabled for the caller. */
+  features?: string[];
 }

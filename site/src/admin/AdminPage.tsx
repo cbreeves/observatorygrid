@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import { useState, type ComponentType, type KeyboardEvent } from 'react';
-import { useAuth } from '../auth/AuthContext';
+import { useNavItems } from '../features/NavRenderers';
 import { usePageTitle } from '../usePageTitle';
 import AuditTab from './AuditTab';
 import PermissionsTab from './PermissionsTab';
@@ -9,28 +9,19 @@ import RoutesTab from './RoutesTab';
 import UsageTab from './UsageTab';
 import UsersTab from './UsersTab';
 
-interface TabDef {
-  id: string;
-  label: string;
-  /** The permission that shows the tab. */
-  needs: string;
-  Component: ComponentType;
-}
-
-/** Add a tab here (e.g. Usage, needs `usage:read`); nothing else changes. */
-export const TABS: TabDef[] = [
-  { id: 'permissions', label: 'Permissions', needs: 'admin', Component: PermissionsTab },
-  { id: 'roles', label: 'Roles', needs: 'admin', Component: RolesTab },
-  { id: 'users', label: 'Users', needs: 'admin', Component: UsersTab },
-  { id: 'routes', label: 'Routes', needs: 'admin', Component: RoutesTab },
-  { id: 'audit', label: 'Audit', needs: 'admin', Component: AuditTab },
-  { id: 'usage', label: 'Usage', needs: 'usage:read', Component: UsageTab },
-];
+/** Which component renders each tab; whether a tab is shown comes from the registry (features/nav.ts). */
+const COMPONENTS: Record<string, ComponentType> = {
+  permissions: PermissionsTab,
+  roles: RolesTab,
+  users: UsersTab,
+  routes: RoutesTab,
+  audit: AuditTab,
+  usage: UsageTab,
+};
 
 export default function AdminPage() {
   usePageTitle('Admin');
-  const { has } = useAuth();
-  const visible = TABS.filter((t) => has(t.needs));
+  const visible = useNavItems('admin').flatMap((n) => (COMPONENTS[n.to] ? [{ id: n.to, label: n.label, Component: COMPONENTS[n.to] }] : []));
   const [chosen, setChosen] = useState<string | null>(() => new URLSearchParams(window.location.search).get('tab'));
   const current = visible.find((t) => t.id === chosen) ?? visible[0];
 
