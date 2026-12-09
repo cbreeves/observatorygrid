@@ -1028,7 +1028,7 @@ Resources:
   AdminFunction:
     Type: AWS::Lambda::Function
     Properties:
-      Description: Admin API for permissions, roles, users, route requirements and the audit log
+      Description: Admin API for permissions, roles, users, route requirements, feature flags and the audit log
       Runtime: nodejs24.x
       Architectures: [arm64]
       Handler: index.handler
@@ -1046,6 +1046,8 @@ Resources:
           USER_POOL_ID: !ImportValue observatorygrid-user-pool-id
           API_ID: !Ref HttpApi
           USAGE_TABLE: !Ref UsageTable
+          # The researchers flag's everyoneRequires check (docs/design/feature-flags.md §3).
+          RESEARCHER_NOTICE_VERSION: !Ref ResearcherNoticeVersion
 
   UsageReadFunction:
     Type: AWS::Lambda::Function
@@ -1530,6 +1532,31 @@ Resources:
     Properties:
       ApiId: !Ref HttpApi
       RouteKey: GET /api/admin/audit
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${AdminIntegration}
+  # Feature flag states (docs/design/feature-flags.md §6).
+  AdminListFeaturesRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: GET /api/admin/features
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${AdminIntegration}
+  AdminSetFeatureRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: PUT /api/admin/features/{name}
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${AdminIntegration}
+  AdminDeleteFeatureRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: DELETE /api/admin/features/{name}
       AuthorizationType: CUSTOM
       AuthorizerId: !Ref JweAuthorizer
       Target: !Sub integrations/${AdminIntegration}

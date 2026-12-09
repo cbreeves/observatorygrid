@@ -1,7 +1,8 @@
 // Admin API (docs/design/authorization.md §3, §5, §9): permissions, roles
 // (Cognito groups) and their permissions, route requirements, and the audit
-// log, and users (search, detail, role membership, direct grants, revoke, sign
-// out everywhere). Every route requires `admin` in code, on top of the
+// log, users (search, detail, role membership, direct grants, revoke, sign
+// out everywhere), and feature flag states (docs/design/feature-flags.md §6).
+// Every route requires `admin` in code, on top of the
 // authorizer, and every change goes through writeWithAudit (the change, its
 // audit entry and the CONFIG/VERSION bump in one transaction).
 import type { APIGatewayProxyEventV2 } from 'aws-lambda';
@@ -35,6 +36,17 @@ import {
   type TransactItem,
 } from '../lib/authz.ts';
 import { config } from '../lib/config.ts';
+import {
+  FLAG_NAMES,
+  FLAGS,
+  type FlagDeclaration,
+  type FlagName,
+  type FlagStateName,
+  isDeclaredFlag,
+  parseFlagState,
+  PRECONDITIONS,
+  type PreconditionName,
+} from '../lib/flags.ts';
 import { HttpError, json, type Result } from '../lib/http.ts';
 import { api, type Principal, type Routes } from '../lib/middleware.ts';
 import { ddb, deleteAllSessions } from '../lib/sessions.ts';
@@ -56,6 +68,8 @@ export interface AdminDeps {
   deleteSessions: (sub: string) => Promise<void>;
   /** Milliseconds; Date.now in production. */
   clock: () => number;
+  /** Environment for flag preconditions (`everyoneRequires`); process.env in production. */
+  env: Readonly<Record<string, string | undefined>>;
 }
 
 type Item = Record<string, unknown>;
@@ -74,6 +88,9 @@ const SEARCH_LIMIT = 20;
 const SUB = /^[0-9A-Za-z-]{1,64}$/;
 // An email prefix for a ListUsers filter: no quotes, backslashes or control characters.
 const EMAIL_PREFIX = /^[^"\\\x00-\x1f\x7f]{1,100}$/;
+// Flag names as declared in lib/flags.ts (lowercase words joined by "-").
+const FLAG_NAME = /^[a-z0-9][a-z0-9-]{0,63}$/;
+const FLAG_STATES: readonly FlagStateName[] = ['off', 'roles', 'everyone'];
 
 // ------------------------------------------------------------ helpers
 
@@ -854,6 +871,143 @@ async function signOutUser(a: Admin, principal: Principal, event: APIGatewayProx
   return json(200, { sub, signedOut: true });
 }
 
+// ------------------------------------------------------------ feature flags
+
+/** Why `everyone` is refused while a precondition fails; one per precondition (checked by the compiler). */
+const PRECONDITION_REASONS: Record<PreconditionName, string> = {
+  researcherNoticeInEffect:
+    'The Researcher Privacy Notice is not in effect: RESEARCHER_NOTICE_VERSION is unset or ends in "-draft". Approve the notice and deploy its version first.',
+};
+
+/** Whether `flag` may be set to `everyone` now, and if not, why. */
+function everyoneCheck(flag: FlagName, env: AdminDeps['env']): { requires: PreconditionName | null; passes: boolean; reason: string | null } {
+  const requires = (FLAGS[flag] as FlagDeclaration).everyoneRequires ?? null;
+  if (requires === null) return { requires, passes: true, reason: null };
+  const passes = PRECONDITIONS[requires](env);
+  return { requires, passes, reason: passes ? null : PRECONDITION_REASONS[requires] };
+}
+
+/** A FLAG# item as the API shows it: state, roles and last change. */
+function flagState(item: Item | undefined) {
+  const { state, roles } = parseFlagState(item);
+  return {
+    state,
+    roles: [...roles],
+    updatedAt: typeof item?.updatedAt === 'string' ? item.updatedAt : null,
+    updatedBy: typeof item?.updatedBy === 'string' ? item.updatedBy : null,
+  };
+}
+
+function flagParam(event: APIGatewayProxyEventV2): string {
+  const name = pathParam(event, 'name');
+  if (!FLAG_NAME.test(name)) bad('invalid_name', 'Flag names are lowercase letters, digits and "-".');
+  return name;
+}
+
+async function listFeatures(a: Admin): Promise<Result> {
+  const { env } = a.deps;
+  const [declared, stored] = await Promise.all([
+    Promise.all(FLAG_NAMES.map(async (name) => ({ name, item: await a.get(`FLAG#${name}`, 'META') }))),
+    // Every stored state's name; by-perm projects only keys and `permissions`.
+    a.queryAll({
+      IndexName: 'by-perm',
+      KeyConditionExpression: 'sk = :meta AND begins_with(pk, :prefix)',
+      ExpressionAttributeValues: { ':meta': 'META', ':prefix': 'FLAG#' },
+    }),
+  ]);
+  const flags = declared.map(({ name, item }) => {
+    const decl: FlagDeclaration = FLAGS[name];
+    const everyone = everyoneCheck(name, env);
+    return {
+      name,
+      description: decl.description,
+      removeWith: decl.removeWith,
+      ...flagState(item),
+      everyoneRequires: everyone.requires,
+      everyoneAllowed: everyone.passes,
+      everyoneBlockedReason: everyone.reason,
+    };
+  });
+  const staleNames = stored
+    .map((i) => String(i.pk).slice('FLAG#'.length))
+    .filter((name) => !isDeclaredFlag(name))
+    .sort();
+  const stale = (
+    await Promise.all(staleNames.map(async (name) => ({ name, item: await a.get(`FLAG#${name}`, 'META') })))
+  )
+    // Deleted between the index read and the get: nothing to list.
+    .filter(({ item }) => item !== undefined)
+    .map(({ name, item }) => ({ name, ...flagState(item), stale: true }));
+  return json(200, { flags, stale });
+}
+
+async function setFeature(a: Admin, principal: Principal, event: APIGatewayProxyEventV2, body: Record<string, unknown>): Promise<Result> {
+  const name = flagParam(event);
+  if (!isDeclaredFlag(name)) throw new HttpError(404, 'not_found', `There is no declared flag "${name}".`);
+  const state = body.state;
+  if (typeof state !== 'string' || !(FLAG_STATES as readonly string[]).includes(state)) {
+    bad('invalid_state', 'state must be "off", "roles" or "everyone".');
+  }
+  let roles: string[] = [];
+  if (state === 'roles') {
+    roles = roleList(body);
+    if (roles.length === 0) bad('invalid_roles', 'Name at least one role, or set the flag off.');
+  } else if (body.roles !== undefined && !(Array.isArray(body.roles) && body.roles.length === 0)) {
+    bad('invalid_roles', `roles apply only to the "roles" state, not "${state}".`);
+  }
+  if (state === 'everyone') {
+    const everyone = everyoneCheck(name, a.deps.env);
+    if (!everyone.passes) {
+      return json(409, {
+        error: 'precondition_failed',
+        message: `"${name}" cannot be turned on for everyone yet. ${everyone.reason}`,
+        precondition: everyone.requires,
+      });
+    }
+  }
+
+  const pk = `FLAG#${name}`;
+  const currentItem = await a.get(pk, 'META');
+  const current = flagState(currentItem);
+  if (currentItem && current.state === state && current.roles.join(' ') === roles.join(' ')) {
+    return json(200, { name, ...current });
+  }
+  const missing: string[] = [];
+  for (const r of roles) if (!(await a.group(r))) missing.push(r);
+  if (missing.length) throw new HttpError(400, 'unknown_role', `These roles do not exist: ${missing.join(', ')}.`);
+
+  const { table, store } = a.deps;
+  const at = a.now();
+  const item: Item = { pk, sk: 'META', state, updatedAt: at, updatedBy: principal.sub };
+  // A string set cannot be empty, so `roles` is stored only for the roles state.
+  if (state === 'roles') item.roles = new Set(roles);
+  await store.writeWithAudit([{ Put: { TableName: table, Item: item } }], {
+    actorSub: principal.sub,
+    action: 'flag.set',
+    target: pk,
+    before: { state: current.state, roles: current.roles },
+    after: { state, roles },
+  });
+  return json(200, { name, state, roles, updatedAt: at, updatedBy: principal.sub });
+}
+
+async function deleteFeature(a: Admin, principal: Principal, event: APIGatewayProxyEventV2): Promise<Result> {
+  const name = flagParam(event);
+  if (isDeclaredFlag(name)) {
+    throw new HttpError(409, 'declared', `"${name}" is still declared; set it off instead. Only stale states can be deleted.`);
+  }
+  const pk = `FLAG#${name}`;
+  const currentItem = await a.get(pk, 'META');
+  if (!currentItem) throw new HttpError(404, 'not_found', `There is no stored state for "${name}".`);
+  const current = flagState(currentItem);
+  const { table, store } = a.deps;
+  await store.writeWithAudit(
+    [{ Delete: { TableName: table, Key: { pk, sk: 'META' }, ConditionExpression: 'attribute_exists(pk)' } }],
+    { actorSub: principal.sub, action: 'flag.delete', target: pk, before: { state: current.state, roles: current.roles } },
+  );
+  return json(200, { name, deleted: true });
+}
+
 // ------------------------------------------------------------ routes table
 
 /** The admin route table; `deps` is called per request so production clients are created lazily. */
@@ -894,6 +1048,10 @@ export function adminRoutes(deps: () => AdminDeps): Routes {
     'POST /api/admin/users/{sub}/signout': { auth: ADMIN, body: false, handle: ({ principal, event }) => signOutUser(admin(), principal, event) },
 
     'GET /api/admin/audit': { auth: ADMIN, handle: ({ event }) => listAudit(admin(), event) },
+
+    'GET /api/admin/features': { auth: ADMIN, handle: () => listFeatures(admin()) },
+    'PUT /api/admin/features/{name}': { auth: ADMIN, handle: ({ principal, event, body }) => setFeature(admin(), principal, event, body) },
+    'DELETE /api/admin/features/{name}': { auth: ADMIN, body: false, handle: ({ principal, event }) => deleteFeature(admin(), principal, event) },
   };
 }
 
@@ -917,6 +1075,7 @@ function productionDeps(): AdminDeps {
     apiId: config.apiId,
     deleteSessions: deleteAllSessions,
     clock: Date.now,
+    env: process.env,
   };
   return production;
 }
