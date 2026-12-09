@@ -17,6 +17,10 @@ interface AuthValue {
   permissions: string[];
   /** The caller's own user id (Cognito sub), from GET /api/me; null until loaded. */
   sub: string | null;
+  /** Flags enabled for this visitor: from GET /api/me when signed in, GET /api/features when signed out. */
+  features: string[];
+  /** True once permissions and features are known for the current status (nothing should be judged before). */
+  ready: boolean;
   has(permission: string): boolean;
   /**
    * Calls an authenticated API route with the current JWE. If the authorizer rejects the token
@@ -41,6 +45,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [profileError, setProfileError] = useState<string | null>(null);
   const [permissions, setPermissions] = useState<string[]>([]);
   const [sub, setSub] = useState<string | null>(null);
+  const [meFeatures, setMeFeatures] = useState<string[]>([]);
+  // Signed-out visitors: fetched once per page load (undefined until it has settled).
+  const [publicFeatures, setPublicFeatures] = useState<string[] | undefined>(undefined);
+  const publicRequested = useRef(false);
   // The JWE is kept in memory only: never in storage, never in a readable cookie.
   const token = useRef<TokenResponse | null>(null);
   const timer = useRef<number | undefined>(undefined);
@@ -54,6 +62,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setProfileError(null);
     setPermissions([]);
     setSub(null);
+    setMeFeatures([]);
     setStatus('signedOut');
   }, []);
 
@@ -74,8 +83,18 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     if (meResult.status === 'fulfilled') {
       setPermissions(meResult.value.permissions);
       setSub(meResult.value.sub);
+      setMeFeatures(meResult.value.features ?? []);
     }
   }, []);
+
+  useEffect(() => {
+    if (status !== 'signedOut' || publicRequested.current) return;
+    publicRequested.current = true;
+    apiFetch<{ features: string[] }>('/features').then(
+      (r) => setPublicFeatures(r.features),
+      () => setPublicFeatures([]), // Unknown means off: nothing gated appears.
+    );
+  }, [status]);
 
   const accept = useCallback((next: TokenResponse) => {
     token.current = next;
@@ -158,12 +177,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
   }, [signedOut]);
 
+  const features = status === 'signedIn' ? meFeatures : (publicFeatures ?? []);
+  const ready = status === 'signedIn' ? permissions.length > 0 : status === 'signedOut' && publicFeatures !== undefined;
   const value = useMemo(
     () => ({
-      status, profile, profileError, permissions, sub, has: (p: string) => permissions.includes(p),
+      status, profile, profileError, permissions, sub, features, ready, has: (p: string) => permissions.includes(p),
       call, signIn, completeMfa, signOut, setProfile,
     }),
-    [status, profile, profileError, permissions, sub, call, signIn, completeMfa, signOut],
+    [status, profile, profileError, permissions, sub, features, ready, call, signIn, completeMfa, signOut],
   );
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }

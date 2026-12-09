@@ -2,6 +2,7 @@
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router';
 import { useAuth } from '../auth/AuthContext';
+import { useNavItems } from '../features/NavRenderers';
 import { isDraftVersion, RESEARCHER_NOTICE } from '../legal/researcherNotice';
 import type { ApplicationResponse } from './types';
 
@@ -23,11 +24,12 @@ export function statusText(r: ApplicationResponse | null): string {
  * for review, but nothing links to it until the feature can be used (CLAUDE.md rule 8).
  */
 export default function ResearcherStatusLine() {
-  if (isDraftVersion(RESEARCHER_NOTICE.version)) return null;
-  return <StatusPanel />;
+  const item = useNavItems('profile').find((n) => n.id === 'profile.researcher');
+  if (!item || isDraftVersion(RESEARCHER_NOTICE.version)) return null;
+  return <StatusPanel to={item.to} />;
 }
 
-function StatusPanel() {
+function StatusPanel({ to }: { to: string }) {
   const { call } = useAuth();
   const [data, setData] = useState<ApplicationResponse | null>(null);
   useEffect(() => {
@@ -40,7 +42,7 @@ function StatusPanel() {
       <h2>Researcher status</h2>
       <p>
         {data ? statusText(data) : 'Researcher status'}.{' '}
-        <Link to="/researcher">{data?.next.isResearcher || data?.current ? 'View details' : 'Apply'}</Link>
+        <Link to={to}>{data?.next.isResearcher || data?.current ? 'View details' : 'Apply'}</Link>
       </p>
     </section>
   );

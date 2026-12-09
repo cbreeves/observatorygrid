@@ -13,6 +13,10 @@ const ME = 'sub-me';
 vi.mock('../auth/AuthContext', () => ({
   useAuth: () => ({
     sub: ME,
+    status: 'signedIn',
+    get permissions() { return held; },
+    features: [],
+    ready: true,
     has: (p: string) => held.includes(p),
     call: async (path: string, init: { method?: string; body?: unknown } = {}) => {
       const c = { path, method: init.method ?? 'GET', body: init.body };
