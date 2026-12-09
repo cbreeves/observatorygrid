@@ -2,7 +2,7 @@
 id: T-009
 title: Deploy authorization and bootstrap the first admin (human)
 milestone: M1 Authorization
-status: todo
+status: done
 depends: [T-003, T-004, T-008, T-010, T-028, T-029]
 size: S
 human_input: required
