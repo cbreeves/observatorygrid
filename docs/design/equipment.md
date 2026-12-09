@@ -43,7 +43,7 @@ Bootstrap seeds:
 
 ## 3. Inventory items
 
-All in metric units. Every item has `id`, `kind`, `name` (required, ≤ 80), optional `brand`, `model`, `notes` (≤ 500) and `weightKg`.
+All in metric units. Every item has `id`, `kind`, `name` (required, ≤ 80), the identity fields `brand` (≤ 60), `model` (≤ 80) and `hwRevision` (hardware revision or version, ≤ 40), all optional, plus optional `notes` (≤ 500) and `weightKg`. The identity fields are for the observer, to tell units apart and keep records. They're shown wherever an item is listed or picked (as "Brand Model (rev X)" after the name), aren't part of the capability summary, and so are never shared with researchers on a commitment (`science-requests.md` §6). They're also the natural key for a future equipment catalog (§9).
 
 | Kind | Fields (required in **bold**) |
 | --- | --- |
