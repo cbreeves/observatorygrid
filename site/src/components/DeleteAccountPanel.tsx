@@ -1,8 +1,8 @@
-import { useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { useNavigate } from 'react-router';
 import { ApiError, apiFetch, type Profile } from '../auth/api';
 import { useAuth } from '../auth/AuthContext';
-import { Field, Group } from '../ui';
+import { ErrorNote, Field, Group } from '../ui';
 
 /** Permanent account deletion. Uses the session cookie, like the MFA controls. */
 export default function DeleteAccountPanel({ profile }: { profile: Profile }) {
@@ -14,6 +14,15 @@ export default function DeleteAccountPanel({ profile }: { profile: Profile }) {
   const [code, setCode] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const openButton = useRef<HTMLButtonElement>(null);
+  const confirmInput = useRef<HTMLInputElement>(null);
+  // Opening moves focus into the form; cancelling puts it back on the button that opened it.
+  const wasOpen = useRef(false);
+  useEffect(() => {
+    if (open) confirmInput.current?.focus();
+    else if (wasOpen.current) openButton.current?.focus();
+    wasOpen.current = open;
+  }, [open]);
   const passwordAccount = profile.provider === 'Cognito';
 
   const submit = async (e: FormEvent) => {
@@ -58,7 +67,7 @@ export default function DeleteAccountPanel({ profile }: { profile: Profile }) {
         title="Delete account"
         tone="danger"
         actions={
-          <button className="button button-danger" type="button" onClick={() => setOpen(true)}>
+          <button ref={openButton} className="button button-danger" type="button" onClick={() => setOpen(true)}>
             Delete my account…
           </button>
         }
@@ -85,7 +94,7 @@ export default function DeleteAccountPanel({ profile }: { profile: Profile }) {
       >
         {intro}
         <Field id="delete-confirm-email" label={<>Type <strong>{profile.email}</strong> to confirm</>}>
-          <input required autoComplete="off" spellCheck={false} value={confirmEmail}
+          <input ref={confirmInput} required autoComplete="off" spellCheck={false} value={confirmEmail}
             onChange={(e) => setConfirmEmail(e.target.value)} />
         </Field>
         {passwordAccount && (
@@ -100,7 +109,7 @@ export default function DeleteAccountPanel({ profile }: { profile: Profile }) {
               value={code} onChange={(e) => setCode(e.target.value)} />
           </Field>
         )}
-        {error && <p className="error" role="alert">{error}</p>}
+        {error && <ErrorNote>{error}</ErrorNote>}
       </Group>
     </form>
   );

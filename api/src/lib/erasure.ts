@@ -26,6 +26,8 @@ export interface ErasureDeps {
     authz: string;
     /** ApplicationsTable (researcher applications). */
     applications: string;
+    /** EquipmentTable (observers' equipment, trains, sites and observer profile). */
+    equipment: string;
   };
   /** Defaults to `deleted-user-<random UUID>`. */
   newPseudonym?: () => string;
@@ -390,6 +392,27 @@ const researcherApplications: Eraser = {
 };
 
 /**
+ * Observers' equipment (docs/design/equipment.md §6): the whole USER#<sub>
+ * partition, i.e. inventory items, imaging trains, sites (with their encrypted
+ * locations) and the observer profile.
+ */
+const equipment: Eraser = {
+  name: 'equipment',
+  async erase({ sub }, { db, tables }) {
+    const items = await queryAll(db, {
+      TableName: tables.equipment,
+      KeyConditionExpression: 'pk = :pk',
+      ExpressionAttributeValues: { ':pk': `USER#${sub}` },
+      ProjectionExpression: 'pk, sk',
+      ConsistentRead: true,
+    });
+    for (const item of items) {
+      await db.send(new DeleteCommand({ TableName: tables.equipment, Key: { pk: item.pk, sk: item.sk } }));
+    }
+  },
+};
+
+/**
  * Cognito: revoke every refresh token, then delete the user (which also ends
  * their group memberships). After this the user cannot sign in to retry, so
  * every eraser that can fail for a reason of its own runs before it.
@@ -440,6 +463,7 @@ export const ERASERS: readonly Eraser[] = Object.freeze([
   emailContact,
   profile,
   researcherApplications,
+  equipment,
   cognitoUser,
   sessions,
 ]);

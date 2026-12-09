@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // /dev/ui: every primitive and state from docs/design/ui.md §5–6, for reviews and ticket sessions.
 // Registered only in development builds (App.tsx); gallery.test.tsx checks production leaves it out.
-import { useState } from 'react';
-import { CheckField, Cluster, Field, FieldGroup, Group, PageHeader, Stack, Tip, Toolbar } from '../ui';
+import { useRef, useState } from 'react';
+import { CheckField, Cluster, Dialog, Field, FieldGroup, Group, PageHeader, Stack, Tabs, Tip, Toolbar, tabDomId } from '../ui';
 
 /** Searched for in the production bundle by gallery.test.tsx; it must never be found there. */
 export const GALLERY_MARKER = 'og-ui-gallery';
@@ -23,6 +23,7 @@ const ROWS = [
 export default function UiGallery() {
   const [tab, setTab] = useState('one');
   const [dialog, setDialog] = useState(false);
+  const cancel = useRef<HTMLButtonElement>(null);
   const [goals, setGoals] = useState('Photometry of eclipsing binaries');
   return (
     <div className="admin" data-gallery={GALLERY_MARKER}>
@@ -142,10 +143,16 @@ export default function UiGallery() {
 
         <Stack gap={5} as="section" aria-label="Tabs">
           <h2>Tabs</h2>
-          <div className="tabs" role="tablist" aria-label="Example tabs">
-            {['one', 'two', 'three'].map((t) => (
-              <button key={t} type="button" role="tab" aria-selected={tab === t} onClick={() => setTab(t)}>Tab {t}</button>
-            ))}
+          <Tabs
+            tabs={['one', 'two', 'three'].map((t) => ({ id: t, label: `Tab ${t}` }))}
+            selected={tab}
+            onSelect={setTab}
+            label="Example tabs"
+            idPrefix="g-tab"
+            panelId="g-tab-panel"
+          />
+          <div id="g-tab-panel" role="tabpanel" aria-labelledby={tabDomId('g-tab', tab)}>
+            <p className="muted">Content of tab {tab}.</p>
           </div>
         </Stack>
 
@@ -155,19 +162,20 @@ export default function UiGallery() {
             <button type="button" className="button button-secondary" onClick={() => setDialog(true)}>Open dialog</button>
           </Cluster>
           {dialog && (
-            <div className="dialog-backdrop">
-              <div className="dialog" role="dialog" aria-modal="true" aria-labelledby="g-dialog-title">
-                <h2 id="g-dialog-title" className="dialog-title">Delete the role “beta”?</h2>
-                <div className="dialog-body">
-                  <p>Its 14 members lose the permissions it grants.</p>
-                  <p className="muted">This can't be undone.</p>
-                </div>
-                <div className="dialog-footer">
-                  <button type="button" className="button button-secondary" onClick={() => setDialog(false)}>Cancel</button>
+            <Dialog
+              title="Delete the role “beta”?"
+              onClose={() => setDialog(false)}
+              initialFocus={cancel}
+              footer={
+                <>
+                  <button ref={cancel} type="button" className="button button-secondary" onClick={() => setDialog(false)}>Cancel</button>
                   <button type="button" className="button button-danger" onClick={() => setDialog(false)}>Delete role</button>
-                </div>
-              </div>
-            </div>
+                </>
+              }
+            >
+              <p>Its 14 members lose the permissions it grants.</p>
+              <p className="muted">This can't be undone.</p>
+            </Dialog>
           )}
         </Stack>
       </Stack>

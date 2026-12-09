@@ -1,7 +1,7 @@
 import { useState, type FormEvent } from 'react';
 import QRCode from 'qrcode';
 import { ApiError, apiFetch, type Profile } from '../auth/api';
-import { Field, Group } from '../ui';
+import { ErrorNote, Field, Group } from '../ui';
 
 type Step = 'idle' | 'enroll' | 'disable';
 
@@ -116,7 +116,7 @@ export default function MfaPanel({ profile, onChange }: { profile: Profile; onCh
               onChange={(e) => setCode(e.target.value)}
             />
           </Field>
-          {error && <p className="error" role="alert">{error}</p>}
+          {error && <ErrorNote>{error}</ErrorNote>}
         </Group>
       </form>
     );
@@ -149,7 +149,7 @@ export default function MfaPanel({ profile, onChange }: { profile: Profile; onCh
               onChange={(e) => setCode(e.target.value)}
             />
           </Field>
-          {error && <p className="error" role="alert">{error}</p>}
+          {error && <ErrorNote>{error}</ErrorNote>}
         </Group>
       </form>
     );
@@ -176,7 +176,7 @@ export default function MfaPanel({ profile, onChange }: { profile: Profile; onCh
           : 'Off. Add a code from an authenticator app (such as 1Password, Google Authenticator, or Authy) to every sign-in.'}
       </p>
       {notice && <p className="info" role="status">{notice}</p>}
-      {error && <p className="error" role="alert">{error}</p>}
+      {error && <ErrorNote>{error}</ErrorNote>}
     </Group>
   );
 }

@@ -8,6 +8,7 @@ import { LeftNav } from './features/NavRenderers';
 import { HelpArticlePage, HelpCenter } from './help/HelpCenter';
 import { HelpProvider } from './help/HelpContext';
 import { HelpPanel } from './help/HelpPanel';
+import { RouteFocus, SkipLink } from './components/RouteFocus';
 import Footer from './components/Footer';
 import Header from './components/Header';
 import NotFound from './components/NotFound';
@@ -21,6 +22,7 @@ import Register from './pages/Register';
 import SignIn from './pages/SignIn';
 import ResearcherPage from './researcher/ResearcherPage';
 import { posts } from './posts';
+import { Main } from './ui';
 import { useUsageBeacon } from './usage/beacon';
 
 // The admin code is a separate chunk that other visitors never download.
@@ -31,14 +33,14 @@ const UiGallery = import.meta.env.DEV ? lazy(() => import('./dev/UiGallery')) : 
 /** /admin: shown when any admin tab is; everyone else gets the not-found page. The server enforces access anyway. */
 function AdminRoute() {
   const { ready } = useAuth();
-  if (!ready) return <main className="content app-content"><p className="muted">Loading…</p></main>;
+  if (!ready) return <Main className="content app-content"><p className="muted">Loading…</p></Main>;
   return (
     <Gate item="admin" fallback={<AppPage><NotFound /></AppPage>}>
-      <main className="content app-content">
+      <Main className="content app-content">
         <Suspense fallback={<p className="muted">Loading…</p>}>
           <AdminPage />
         </Suspense>
-      </main>
+      </Main>
     </Gate>
   );
 }
@@ -69,7 +71,7 @@ function BlogLayout({ children }: { children: ReactNode }) {
   return (
     <div className="layout">
       <BlogNav />
-      <main className="content">{children}</main>
+      <Main className="content">{children}</Main>
     </div>
   );
 }
@@ -78,7 +80,7 @@ function AppPage({ children }: { children: ReactNode }) {
   return (
     <div className="app-layout">
       <LeftNav />
-      <main className="content app-content">{children}</main>
+      <Main className="content app-content">{children}</Main>
     </div>
   );
 }
@@ -87,6 +89,8 @@ export default function App() {
   useUsageBeacon();
   return (
     <HelpProvider>
+      <SkipLink />
+      <RouteFocus />
       <Header />
       <Routes>
         <Route path="/" element={<AppPage><Landing /></AppPage>} />
@@ -98,7 +102,7 @@ export default function App() {
         {import.meta.env.DEV && UiGallery && (
           <Route
             path="/dev/ui"
-            element={<main className="content app-content"><Suspense fallback={null}><UiGallery /></Suspense></main>}
+            element={<Main className="content app-content"><Suspense fallback={null}><UiGallery /></Suspense></Main>}
           />
         )}
         <Route path="/help" element={<HelpRoute><HelpCenter /></HelpRoute>} />

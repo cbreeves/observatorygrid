@@ -464,7 +464,7 @@ function DetailView({ id, onChanged }: { id: string; onChanged(): void }) {
       </Group>
 
       <Stack gap={3}>
-        <h4>Answers</h4>
+        <h3>Answers</h3>
         {sinceRejection && (
           <p className="info">
             {sinceRejection.fields.length === 0
