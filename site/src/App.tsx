@@ -7,6 +7,7 @@ import Header from './components/Header';
 import NotFound from './components/NotFound';
 import PostPage from './components/PostPage';
 import Privacy from './legal/Privacy';
+import ResearcherPrivacy from './legal/ResearcherPrivacy';
 import Terms from './legal/Terms';
 import Landing from './pages/Landing';
 import Profile from './pages/Profile';
@@ -60,6 +61,7 @@ export default function App() {
         <Route path="/admin" element={<AdminRoute />} />
         <Route path="/terms" element={<AppPage><Terms /></AppPage>} />
         <Route path="/privacy" element={<AppPage><Privacy /></AppPage>} />
+        <Route path="/privacy/researchers" element={<AppPage><ResearcherPrivacy /></AppPage>} />
         <Route path="/blog" element={<Navigate to={`/blog/${posts[0].slug}`} replace />} />
         <Route path="/blog/:slug" element={<BlogLayout><PostPage /></BlogLayout>} />
         {/* Preserve the article's original Starlight URL. */}
