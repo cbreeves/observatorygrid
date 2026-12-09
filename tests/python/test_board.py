@@ -1,8 +1,10 @@
 # SPDX-License-Identifier: Apache-2.0
 """Tests for tools/tickets/board.py (run: python3 -m unittest discover tests/python)."""
 import datetime
+import os
 import re
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -63,6 +65,36 @@ class BoardTest(unittest.TestCase):
         self.assertIn('class="tag opus"', self.page)
         self.assertIn('class="tag human"', self.page)
         self.assertIn('<option value="M2 Marketplace">', self.page)
+
+    def test_runtime_shown_for_finished_columns_only(self):
+        rt = {"T-001": (3 * 3600 + 5 * 60, 1), "T-005": (42 * 60, 2), "T-006": (90, 1),
+              "T-002": (600, 1)}
+        page = board.render(self.ts, {"T-002"}, self.states, NOW, runtimes=rt)
+        self.assertIn('<div class="ran">ran 3h 05m</div>', page)
+        self.assertIn('<div class="ran">ran 42m · 2 runs</div>', page)
+        self.assertIn('<div class="ran">ran 1m</div>', page)
+        self.assertEqual(page.count('class="ran"'), 3)  # not on the ready T-002
+        self.assertNotIn('class="ran"', self.page)  # no runtimes given: nothing shown
+
+    def test_runtime_sums_sessions_merges_and_ci_from_log_names(self):
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+
+            def log(name, minutes):
+                f = d / name
+                f.write_text("")
+                start = datetime.datetime.strptime(name[:15], "%Y%m%d-%H%M%S")
+                end = (start + datetime.timedelta(minutes=minutes)).timestamp()
+                os.utime(f, (end, end))
+
+            log("20261209-100000.jsonl", 30)        # agent session
+            log("20261209-103000-ci.log", 5)        # merge CI
+            log("20261209-110000-merge.jsonl", 10)  # conflict resolution
+            log("20261209-120000.jsonl", 15)        # second session (resumed after blocked)
+            (d / "runner.out").write_text("ignored")
+            (d / "state.json").write_text("{}")
+            self.assertEqual(board.runtime(d), (60 * 60, 2))
+        self.assertEqual(board.runtime(Path("/nonexistent/runs/T-000")), (0, 0))
 
     def test_refresh_only_when_asked(self):
         self.assertNotIn('http-equiv="refresh"', self.page)
