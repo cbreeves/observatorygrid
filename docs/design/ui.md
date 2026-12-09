@@ -41,11 +41,11 @@ All defined in `site/src/styles/tokens.css`. They are the only place raw lengths
 | `--control-h` | 28px | inputs, selects, buttons |
 | `--control-h-sm` | 24px | row actions in tables |
 | `--row-h` | 32px | table rows, nav items, tabs |
-| `--label-w` | 11rem | the label column of a form |
+| `--label-w` | 15.5rem (11rem until the T-040 review: about 40% wider) | the label column of a form |
 | `--control-w` | 28rem | default width of text inputs (textareas may span the row) |
 | `--radius` | 3px | controls, panels, dialogs |
 | `--page-w` | 64rem | the content width of every app page (`.page`, admin, `/researcher`, profile) |
-| `--form-w` | label + gap + control (about 40rem) | pages that are a single form column (sign-in, registration) |
+| `--form-w` | label + gap + control (about 44rem) | pages that are a single form column (sign-in, registration) |
 | `--read-w` | 72ch | blog posts, legal pages, landing |
 | `--dialog-w` | 32rem | dialogs |
 | `--topbar-h` / `--sidebar-w` | 48px / 14rem | app shell (were 56px / 18rem) |

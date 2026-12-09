@@ -37,7 +37,7 @@
   --control-h: 28px;
   --control-h-sm: 24px;
   --row-h: 32px;
-  --label-w: 11rem;
+  --label-w: 15.5rem;
   --control-w: 28rem;
   /* Page widths (docs/design/ui.md §4): app pages and admin share one width; forms that are only
      a label column and a control (sign-in, registration) are as wide as one field; reading is in ch. */
