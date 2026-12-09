@@ -80,16 +80,6 @@
   cursor: pointer;
 }
 
-.button:focus-visible,
-.link-button:focus-visible,
-.checkbox input:focus-visible,
-.field-control :is(input, select, textarea):focus-visible,
-.control:focus-visible,
-.form input:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
-}
-
 /* ------------------------------------------------------------ Controls */
 
 .field-control :is(input:not([type='checkbox'], [type='radio']), select, textarea),
@@ -468,11 +458,6 @@
   border-color: var(--border);
   background: var(--selected-bg);
   color: #fff;
-}
-
-.tabs [role='tab']:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
 }
 
 /* ------------------------------------------------------------ Dialogs */
