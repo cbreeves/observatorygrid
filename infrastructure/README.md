@@ -276,6 +276,12 @@ A second run changes nothing except a new audit entry, the version, and
 
 ## Design notes
 
+- Every IAM statement limited by `ForAllValues:StringEquals` on
+  `dynamodb:Attributes` (the authorizer's MFA-status read, the erasure and
+  authorization writes) also has `Null: {dynamodb:Attributes: 'false'}`.
+  `ForAllValues` is true when the key is absent, so without the `Null` condition
+  a request naming no attributes (a `GetItem` with no projection) could match.
+  The authorizer always sends a `ProjectionExpression`.
 - The bucket is never public. CloudFront reads it through Origin Access Control,
   granted by a bucket policy scoped to this distribution. The policy also denies
   any non-TLS request.

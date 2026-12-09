@@ -471,6 +471,9 @@ Resources:
                     dynamodb:LeadingKeys: ['AUDIT#*']
                   ForAllValues:StringEquals:
                     dynamodb:Attributes: [pk, sk, actorSub, targetSub, target, before, after]
+                  # ForAllValues is true when the key is absent; Null requires it present.
+                  'Null':
+                    dynamodb:Attributes: 'false'
               # Finds the user's audit entries without a scan (KEYS_ONLY indexes).
               - Sid: ErasureAuditIndexes
                 Effect: Allow
@@ -558,6 +561,9 @@ Resources:
                 Condition:
                   ForAllValues:StringEquals:
                     dynamodb:Attributes: [sub, mfaEnabled]
+                  # ForAllValues is true when the key is absent; Null requires it present.
+                  'Null':
+                    dynamodb:Attributes: 'false'
                   StringEqualsIfExists:
                     dynamodb:Select: SPECIFIC_ATTRIBUTES
               - Sid: TableEncryptionViaDynamoDB
@@ -688,6 +694,9 @@ Resources:
                     dynamodb:LeadingKeys: ['USER#*']
                   ForAllValues:StringEquals:
                     dynamodb:Attributes: [pk, sk, tokensValidAfter]
+                  # ForAllValues is true when the key is absent; Null requires it present.
+                  'Null':
+                    dynamodb:Attributes: 'false'
               - Sid: AuthzVersion
                 Effect: Allow
                 Action: dynamodb:UpdateItem
@@ -696,6 +705,9 @@ Resources:
                   ForAllValues:StringEquals:
                     dynamodb:LeadingKeys: [CONFIG]
                     dynamodb:Attributes: [pk, sk, version]
+                  # ForAllValues is true when the key is absent; Null requires it present.
+                  'Null':
+                    dynamodb:Attributes: 'false'
               # The audit entry writeWithAudit puts with each decision and terms change.
               - Sid: AuthzAuditEntries
                 Effect: Allow
@@ -706,6 +718,9 @@ Resources:
                     dynamodb:LeadingKeys: ['AUDIT#*']
                   ForAllValues:StringEquals:
                     dynamodb:Attributes: [pk, sk, at, actorSub, action, target, targetSub, before, after]
+                  # ForAllValues is true when the key is absent; Null requires it present.
+                  'Null':
+                    dynamodb:Attributes: 'false'
               # Decision emails (§7): only the domain identity and the shared
               # configuration set.
               - Sid: DecisionEmail
