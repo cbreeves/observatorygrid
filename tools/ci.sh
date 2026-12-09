@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: Apache-2.0
-# Single CI gate: prerequisites, dependencies, API typecheck/tests/bundle, site build,
+# Single CI gate: prerequisites, dependencies, API typecheck/tests/bundle, site build, site CSS lint,
 # CloudFormation lint, and the Python tests of the repo's tooling.
 # Usage: tools/ci.sh
 #
@@ -99,6 +99,7 @@ step "api bundle" npm --prefix api run --silent build
 step "site deps" deps site
 step "site build" npm --prefix site run --silent build
 step "site tests" npm --prefix site test --silent
+step "site lint" npm --prefix site run --silent lint:css
 step "cfn-lint" cfn_lint
 step "python tests" tools/.venv/bin/python -I -B -m unittest discover --buffer -s tests/python -t tests/python
 echo "CI OK"

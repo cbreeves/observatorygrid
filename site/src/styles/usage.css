@@ -1,0 +1,51 @@
+/* Admin: the Usage tab. */
+
+.usage-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-4);
+}
+
+.usage-section {
+  margin-bottom: var(--space-6);
+}
+
+.usage-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3) var(--space-4);
+  margin: var(--space-3) 0 var(--space-4);
+}
+
+.usage-notice {
+  padding: var(--space-2) var(--space-3);
+  border-left: 3px solid var(--accent);
+  background: var(--code-bg);
+}
+
+.usage-chart {
+  max-width: 100%;
+  margin-bottom: var(--space-4);
+}
+
+.usage-chart .u-title {
+  color: var(--heading);
+  font-size: var(--font-lg);
+}
+
+.usage-chart .u-legend {
+  color: var(--text);
+  text-align: left;
+}
+
+.usage-chart .u-legend .u-marker {
+  border-radius: 2px;
+}
+
+.usage-tables {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(22rem, 1fr));
+  gap: var(--space-5);
+}

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import { NavLink } from 'react-router';
+import { Cluster } from '../ui';
 import { useAccessState } from './access';
 import { visibleItems, type NavItem, type NavPlace } from './nav';
 
@@ -13,11 +14,11 @@ const active = ({ isActive }: { isActive: boolean }) => (isActive ? 'active' : u
 export function TopNav() {
   const items = useNavItems('top');
   return (
-    <nav className="topnav" aria-label="Site">
+    <Cluster as="nav" gap={4} className="topnav" aria-label="Site">
       {items.map((i) => (
         <NavLink key={i.id} to={i.to} className={active}>{i.label}</NavLink>
       ))}
-    </nav>
+    </Cluster>
   );
 }
 

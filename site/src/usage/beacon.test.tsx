@@ -133,7 +133,8 @@ test('a failed fetch does not throw', async () => {
 });
 
 // /admin is the private admin area: deliberately not a counted page (like the not-found route), and not in the API's allow-list (T-008 log).
-const NOT_COUNTED = ['/admin'];
+// /dev/ui is the UI gallery, registered in development builds only (T-036): never a counted page.
+const NOT_COUNTED = ['/admin', '/dev/ui'];
 
 test('/researcher views are counted by pattern', () => {
   mount('/researcher?x=secret');

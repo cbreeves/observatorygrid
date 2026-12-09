@@ -1,0 +1,22 @@
+/* /researcher status views and the observer preview. */
+
+.readonly-copy dt,
+.observer-preview dt {
+  color: var(--text-muted);
+  font-size: var(--font-sm);
+}
+
+.readonly-copy dd,
+.observer-preview dd {
+  margin: 0 0 var(--space-3);
+}
+
+.observer-preview {
+  padding: var(--space-3) var(--space-4);
+  border: 1px dashed var(--border);
+  border-radius: var(--radius);
+}
+
+.observer-preview h3 {
+  margin-top: 0;
+}
