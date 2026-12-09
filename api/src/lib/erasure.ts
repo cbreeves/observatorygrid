@@ -28,6 +28,8 @@ export interface ErasureDeps {
     applications: string;
     /** EquipmentTable (observers' equipment, trains, sites and observer profile). */
     equipment: string;
+    /** InboxTable (contact messages, docs/design/contact-inbox.md §5). */
+    inbox: string;
   };
   /** Defaults to `deleted-user-<random UUID>`. */
   newPseudonym?: () => string;
@@ -57,6 +59,7 @@ const SESSIONS_BY_SUB = 'by-sub';
 const AUDIT_BY_ACTOR = 'audit-by-actor';
 const AUDIT_BY_TARGET = 'audit-by-target';
 const APPLICATIONS_BY_ID = 'by-id';
+const INBOX_BY_SENDER = 'by-sender';
 
 const isNamed = (err: unknown, name: string) => err instanceof Error && err.name === name;
 
@@ -349,6 +352,59 @@ const reviewerDecisions: Eraser = {
   },
 };
 
+/**
+ * Contact messages (docs/design/contact-inbox.md §5): every message the user
+ * sent while signed in (found by senderSub through the by-sender index) is
+ * deleted with its replies, the META item last, so a retry after a failure
+ * part-way still finds the message. Messages sent signed out cannot be linked
+ * to the account and follow retention. Replies the user wrote as an admin to
+ * other people's messages stay; their authorSub becomes the pseudonym (found
+ * from the audit entries, target MSG#<ref>). Runs before the audit
+ * pseudonymization, which it relies on.
+ */
+const inbox: Eraser = {
+  name: 'inbox',
+  async erase({ sub }, deps) {
+    const { db, tables } = deps;
+    const sent = await queryAll(db, {
+      TableName: tables.inbox,
+      IndexName: INBOX_BY_SENDER,
+      KeyConditionExpression: '#s = :sub',
+      ExpressionAttributeNames: { '#s': 'senderSub' },
+      ExpressionAttributeValues: { ':sub': sub },
+    });
+    for (const pk of new Set(sent.map((k) => String(k.pk)))) {
+      if (!pk.startsWith('MSG#')) continue;
+      const items = await queryAll(db, {
+        TableName: tables.inbox,
+        KeyConditionExpression: 'pk = :pk',
+        ExpressionAttributeValues: { ':pk': pk },
+        ProjectionExpression: 'pk, sk',
+        ConsistentRead: true,
+      });
+      items.sort((a, b) => Number(a.sk === 'META') - Number(b.sk === 'META'));
+      for (const item of items) {
+        await db.send(new DeleteCommand({ TableName: tables.inbox, Key: { pk: item.pk, sk: item.sk } }));
+      }
+    }
+
+    const pseudonym = lazyPseudonym(sub, deps);
+    for (const target of await targetsActedOnBy(sub, deps)) {
+      if (!target.startsWith('MSG#')) continue;
+      // Gone (sender erased, or retention) means nothing to rewrite.
+      const replies = await queryAll(db, {
+        TableName: tables.inbox,
+        KeyConditionExpression: 'pk = :pk AND begins_with(sk, :r)',
+        ExpressionAttributeValues: { ':pk': target, ':r': 'REPLY#' },
+        ConsistentRead: true,
+      });
+      for (const r of replies) {
+        if (r.authorSub === sub) await rewriteAttribute(db, tables.inbox, r, 'authorSub', sub, await pseudonym());
+      }
+    }
+  },
+};
+
 /** Marketing contact. Runs while the email is still known (the profile goes next). */
 const emailContact: Eraser = {
   name: 'email-contact',
@@ -459,6 +515,7 @@ export const ERASERS: readonly Eraser[] = Object.freeze([
   authzUser,
   authzMetadata,
   reviewerDecisions,
+  inbox,
   auditPseudonyms,
   emailContact,
   profile,
