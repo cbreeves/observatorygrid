@@ -171,7 +171,10 @@ python3 infrastructure/deploy.py api
 
 This runs `npm ci`, the tests, and the esbuild bundle in `api/`, packages
 `api.yaml` into the artifacts bucket (`api/dist/api.packaged.yaml`), and
-deploys it with `CAPABILITY_IAM`. The packaged template is larger than
+deploys it with `CAPABILITY_IAM`. It always passes `ResearcherNoticeVersion`,
+read from `site/src/legal/researcherNotice.ts`, because the stack would
+otherwise keep its previous value and refuse applications made under the
+site's notice. The packaged template is larger than
 CloudFormation's 51,200-byte inline limit, so the deploy stages it in the same
 bucket under `templates/api/`. `--authorizer-cache-seconds` sets how long
 API Gateway caches authorizer results (template default 0).
