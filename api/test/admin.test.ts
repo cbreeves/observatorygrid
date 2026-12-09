@@ -279,6 +279,7 @@ let cognito: FakeCognito;
 let apigw: FakeApiGateway;
 let handler: ReturnType<typeof createHandler>;
 let sessionsDeleted: string[];
+let env: Record<string, string | undefined>;
 
 const realLog = console.log;
 const realError = console.error;
@@ -290,6 +291,7 @@ beforeEach(() => {
   cognito = new FakeCognito();
   apigw = new FakeApiGateway();
   sessionsDeleted = [];
+  env = { RESEARCHER_NOTICE_VERSION: '2026-12-draft' };
   let clock = NOW;
   const deps: AdminDeps = {
     db: table.client,
@@ -304,6 +306,7 @@ beforeEach(() => {
     },
     // Each call (here and in the store) moves a millisecond on, so audit entries are ordered.
     clock: () => clock++,
+    env,
   };
   handler = createHandler(() => deps);
 
@@ -387,7 +390,7 @@ function assertNoChange() {
 const allRoutes = Object.keys(adminRoutes(() => { throw new Error('not called'); }));
 
 test('every admin route requires admin in code, even if the authorizer let the request through', async () => {
-  assert.equal(allRoutes.length, 18);
+  assert.equal(allRoutes.length, 21);
   for (const key of allRoutes) {
     const r = await call(key, {
       permissions: 'authenticated observations:submit',
@@ -1120,4 +1123,217 @@ test('user changes appear in the audit log with their target sub', async () => {
   const r = await call('GET /api/admin/audit');
   assert.equal(r.body.entries[0].action, 'user.revoke');
   assert.equal(r.body.entries[0].targetSub, 'u2');
+});
+
+// ------------------------------------------------------------ feature flags
+
+const flagItem = (name: string) => table.find(`FLAG#${name}`, 'META');
+
+test('GET features lists every declared flag, off when nothing is stored, with its everyone precondition', async () => {
+  const r = await call('GET /api/admin/features');
+  assert.equal(r.status, 200);
+  assert.deepEqual(r.body.stale, []);
+  assert.deepEqual(r.body.flags.map((f: { name: string }) => f.name), ['researchers', 'usage-counting']);
+  assert.deepEqual(r.body.flags[0], {
+    name: 'researchers',
+    description: 'Researcher applications: /researcher, review routes and tab',
+    removeWith: 'T-024',
+    state: 'off',
+    roles: [],
+    updatedAt: null,
+    updatedBy: null,
+    everyoneRequires: 'researcherNoticeInEffect',
+    everyoneAllowed: false,
+    everyoneBlockedReason: r.body.flags[0].everyoneBlockedReason,
+  });
+  assert.match(r.body.flags[0].everyoneBlockedReason, /Researcher Privacy Notice/);
+  assert.equal(r.body.flags[1].everyoneRequires, null);
+  assert.equal(r.body.flags[1].everyoneAllowed, true);
+  assert.equal(r.body.flags[1].everyoneBlockedReason, null);
+  assertNoChange();
+});
+
+test('GET features shows stored states and last change, and whether everyone passes now', async () => {
+  env.RESEARCHER_NOTICE_VERSION = '2026-12';
+  table.put({ pk: 'FLAG#researchers', sk: 'META', state: 'roles', roles: new Set(['observers', 'beta']), updatedAt: '2026-12-08T00:00:00.000Z', updatedBy: ADMIN_SUB });
+  table.put({ pk: 'FLAG#usage-counting', sk: 'META', state: 'everyone', updatedAt: '2026-12-07T00:00:00.000Z', updatedBy: 'other-admin' });
+  const r = await call('GET /api/admin/features');
+  const [researchers, usage] = r.body.flags;
+  assert.deepEqual(
+    { state: researchers.state, roles: researchers.roles, updatedAt: researchers.updatedAt, updatedBy: researchers.updatedBy },
+    { state: 'roles', roles: ['beta', 'observers'], updatedAt: '2026-12-08T00:00:00.000Z', updatedBy: ADMIN_SUB },
+  );
+  assert.equal(researchers.everyoneAllowed, true);
+  assert.equal(researchers.everyoneBlockedReason, null);
+  assert.equal(usage.state, 'everyone');
+  assert.equal(usage.updatedBy, 'other-admin');
+});
+
+test('GET features lists stored states of undeclared flags as stale', async () => {
+  table.pageSize = 1;
+  table.put({ pk: 'FLAG#old-beta', sk: 'META', state: 'everyone', updatedAt: '2026-11-01T00:00:00.000Z', updatedBy: ADMIN_SUB });
+  table.put({ pk: 'FLAG#gone', sk: 'META', state: 'roles', roles: new Set(['observers']) });
+  table.put({ pk: 'FLAG#researchers', sk: 'META', state: 'off' });
+  const r = await call('GET /api/admin/features');
+  assert.equal(r.status, 200);
+  assert.deepEqual(r.body.stale, [
+    { name: 'gone', state: 'roles', roles: ['observers'], updatedAt: null, updatedBy: null, stale: true },
+    { name: 'old-beta', state: 'everyone', roles: [], updatedAt: '2026-11-01T00:00:00.000Z', updatedBy: ADMIN_SUB, stale: true },
+  ]);
+  assert.deepEqual(r.body.flags.map((f: { name: string }) => f.name), ['researchers', 'usage-counting']);
+});
+
+test('PUT features/{name} sets roles, audited with a version bump that refreshes cached states', async () => {
+  // A cache like the authorizer's: it sees the change once the version moves.
+  let now = 0;
+  const reader = new AuthzStore({ db: table.client, table: 'authz', clock: () => now, flagNames: ['researchers', 'usage-counting'] });
+  assert.equal((await reader.snapshot())!.flags.get('researchers'), undefined);
+
+  const r = await call('PUT /api/admin/features/{name}', { path: { name: 'researchers' }, body: { state: 'roles', roles: ['observers', 'admin', 'observers'] } });
+  assert.equal(r.status, 200);
+  assert.deepEqual(r.body, { name: 'researchers', state: 'roles', roles: ['admin', 'observers'], updatedAt: r.body.updatedAt, updatedBy: ADMIN_SUB });
+  const item = flagItem('researchers')!;
+  assert.equal(item.state, 'roles');
+  assert.deepEqual(item.roles, new Set(['admin', 'observers']));
+  assert.equal(item.updatedBy, ADMIN_SUB);
+  const entry = lastAudit();
+  assert.equal(entry.action, 'flag.set');
+  assert.equal(entry.target, 'FLAG#researchers');
+  assert.deepEqual(entry.before, { state: 'off', roles: [] });
+  assert.deepEqual(entry.after, { state: 'roles', roles: ['admin', 'observers'] });
+  assert.deepEqual(cognito.calls.filter((c) => c === 'GetGroupCommand').length, 2);
+
+  now += 10_000;
+  assert.deepEqual((await reader.snapshot())!.flags.get('researchers'), { state: 'roles', roles: ['admin', 'observers'] });
+});
+
+test('PUT features/{name} sets everyone and off; off keeps the last change and drops roles', async () => {
+  table.put({ pk: 'FLAG#usage-counting', sk: 'META', state: 'roles', roles: new Set(['observers']) });
+  let r = await call('PUT /api/admin/features/{name}', { path: { name: 'usage-counting' }, body: { state: 'everyone' } });
+  assert.equal(r.status, 200);
+  assert.equal(flagItem('usage-counting')!.state, 'everyone');
+  assert.equal(flagItem('usage-counting')!.roles, undefined);
+  assert.deepEqual(lastAudit().before, { state: 'roles', roles: ['observers'] });
+
+  r = await call('PUT /api/admin/features/{name}', { path: { name: 'usage-counting' }, body: { state: 'off', roles: [] } });
+  assert.equal(r.status, 200);
+  assert.deepEqual(r.body.roles, []);
+  const item = flagItem('usage-counting')!;
+  assert.equal(item.state, 'off');
+  assert.equal(item.updatedBy, ADMIN_SUB);
+  const entry = lastAudit(6);
+  assert.deepEqual(entry.before, { state: 'everyone', roles: [] });
+  assert.deepEqual(entry.after, { state: 'off', roles: [] });
+});
+
+test('PUT features/{name} to everyone is refused with the reason while everyoneRequires fails', async () => {
+  const r = await call('PUT /api/admin/features/{name}', { path: { name: 'researchers' }, body: { state: 'everyone' } });
+  assert.equal(r.status, 409);
+  assert.equal(r.body.error, 'precondition_failed');
+  assert.equal(r.body.precondition, 'researcherNoticeInEffect');
+  assert.match(r.body.message, /Researcher Privacy Notice is not in effect/);
+  assertNoChange();
+
+  // roles is still allowed, so a beta can test against the draft notice.
+  const beta = await call('PUT /api/admin/features/{name}', { path: { name: 'researchers' }, body: { state: 'roles', roles: ['observers'] } });
+  assert.equal(beta.status, 200);
+});
+
+test('PUT features/{name} to everyone passes once the precondition holds', async () => {
+  env.RESEARCHER_NOTICE_VERSION = '2026-12';
+  const r = await call('PUT /api/admin/features/{name}', { path: { name: 'researchers' }, body: { state: 'everyone' } });
+  assert.equal(r.status, 200);
+  assert.equal(flagItem('researchers')!.state, 'everyone');
+  assert.equal(lastAudit().action, 'flag.set');
+});
+
+test('PUT features/{name} refuses undeclared flags', async () => {
+  table.put({ pk: 'FLAG#old-beta', sk: 'META', state: 'off' });
+  for (const name of ['old-beta', 'nope']) {
+    const r = await call('PUT /api/admin/features/{name}', { path: { name }, body: { state: 'off' } });
+    assert.equal(r.status, 404, name);
+    assert.equal(r.body.error, 'not_found');
+  }
+  const r = await call('PUT /api/admin/features/{name}', { path: { name: 'Bad Name' }, body: { state: 'off' } });
+  assert.equal(r.status, 400);
+  assert.equal(r.body.error, 'invalid_name');
+  assertNoChange();
+});
+
+test('PUT features/{name} validates state and roles', async () => {
+  const cases: [unknown, string][] = [
+    [{}, 'invalid_state'],
+    [{ state: 'on' }, 'invalid_state'],
+    [{ state: 'roles' }, 'invalid_roles'],
+    [{ state: 'roles', roles: [] }, 'invalid_roles'],
+    [{ state: 'roles', roles: 'observers' }, 'invalid_roles'],
+    [{ state: 'roles', roles: ['bad role'] }, 'invalid_roles'],
+    [{ state: 'everyone', roles: ['observers'] }, 'invalid_roles'],
+    [{ state: 'off', roles: ['observers'] }, 'invalid_roles'],
+  ];
+  for (const [body, error] of cases) {
+    const r = await call('PUT /api/admin/features/{name}', { path: { name: 'usage-counting' }, body });
+    assert.equal(r.status, 400, JSON.stringify(body));
+    assert.equal(r.body.error, error, JSON.stringify(body));
+  }
+  assertNoChange();
+});
+
+test('PUT features/{name} refuses roles that do not exist (Cognito GetGroup)', async () => {
+  const r = await call('PUT /api/admin/features/{name}', { path: { name: 'usage-counting' }, body: { state: 'roles', roles: ['observers', 'beta', 'ghosts'] } });
+  assert.equal(r.status, 400);
+  assert.equal(r.body.error, 'unknown_role');
+  assert.match(r.body.message, /beta, ghosts/);
+  assert.ok(cognito.calls.includes('GetGroupCommand'));
+  assert.equal(flagItem('usage-counting'), undefined);
+  assertNoChange();
+});
+
+test('PUT features/{name}: a Cognito failure while checking roles is a 500 and writes nothing', async () => {
+  cognito.fail.GetGroupCommand = 'TooManyRequestsException';
+  const r = await call('PUT /api/admin/features/{name}', { path: { name: 'usage-counting' }, body: { state: 'roles', roles: ['observers'] } });
+  assert.equal(r.status, 500);
+  assertNoChange();
+});
+
+test('PUT features/{name} with the current state changes nothing', async () => {
+  table.put({ pk: 'FLAG#usage-counting', sk: 'META', state: 'roles', roles: new Set(['observers']), updatedAt: '2026-12-08T00:00:00.000Z', updatedBy: 'x' });
+  const r = await call('PUT /api/admin/features/{name}', { path: { name: 'usage-counting' }, body: { state: 'roles', roles: ['observers'] } });
+  assert.equal(r.status, 200);
+  assert.deepEqual(r.body, { name: 'usage-counting', state: 'roles', roles: ['observers'], updatedAt: '2026-12-08T00:00:00.000Z', updatedBy: 'x' });
+  assertNoChange();
+});
+
+test('DELETE features/{name} deletes a stale state, audited', async () => {
+  table.put({ pk: 'FLAG#old-beta', sk: 'META', state: 'roles', roles: new Set(['observers']) });
+  const r = await call('DELETE /api/admin/features/{name}', { path: { name: 'old-beta' } });
+  assert.equal(r.status, 200);
+  assert.deepEqual(r.body, { name: 'old-beta', deleted: true });
+  assert.equal(flagItem('old-beta'), undefined);
+  const entry = lastAudit();
+  assert.equal(entry.action, 'flag.delete');
+  assert.equal(entry.target, 'FLAG#old-beta');
+  assert.deepEqual(entry.before, { state: 'roles', roles: ['observers'] });
+  assert.deepEqual((await call('GET /api/admin/features')).body.stale, []);
+});
+
+test('DELETE features/{name} refuses declared flags, and 404s when nothing is stored', async () => {
+  table.put({ pk: 'FLAG#researchers', sk: 'META', state: 'everyone' });
+  let r = await call('DELETE /api/admin/features/{name}', { path: { name: 'researchers' } });
+  assert.equal(r.status, 409);
+  assert.equal(r.body.error, 'declared');
+  assert.ok(flagItem('researchers'));
+  r = await call('DELETE /api/admin/features/{name}', { path: { name: 'never-stored' } });
+  assert.equal(r.status, 404);
+  r = await call('DELETE /api/admin/features/{name}', { path: { name: '../x' } });
+  assert.equal(r.status, 400);
+  assertNoChange();
+});
+
+test('flag changes appear in the audit log', async () => {
+  await call('PUT /api/admin/features/{name}', { path: { name: 'usage-counting' }, body: { state: 'everyone' } });
+  const r = await call('GET /api/admin/audit');
+  assert.equal(r.body.entries[0].action, 'flag.set');
+  assert.equal(r.body.entries[0].target, 'FLAG#usage-counting');
+  assert.deepEqual(r.body.entries[0].after, { state: 'everyone', roles: [] });
 });

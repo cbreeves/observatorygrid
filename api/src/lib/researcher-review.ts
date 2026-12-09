@@ -35,6 +35,7 @@ import type { AuthzStore, DocClient, TransactItem } from './authz.ts';
 import { HttpError, json, type Result } from './http.ts';
 import type { Principal, Routes } from './middleware.ts';
 import { type ApplicationStatus, FORM_FIELDS, type Resubmission } from './researcher-application.ts';
+import { approvedEmail, type Mailer, rejectedEmail, sendEmail } from './researcher-email.ts';
 import { count } from './usage.ts';
 
 /** Anything with the SDK's `send`; stubbed in tests. */
@@ -52,6 +53,8 @@ export interface ReviewDeps {
   /** AuthzTable: the applicant's USER#<sub> META item (tokensValidAfter). */
   authzTable: string;
   store: Pick<AuthzStore, 'writeWithAudit'>;
+  /** Decision emails (SES). */
+  mailer: Mailer;
 }
 
 // ------------------------------------------------------------ limits
@@ -543,7 +546,31 @@ async function decide(deps: ReviewDeps, principal: Principal, event: APIGatewayP
     throw new HttpError(409, 'conflict', CONFLICT);
   }
   count('event', decision === 'approve' ? 'researcher.approved' : 'researcher.rejected');
-  return json(200, await detailView(deps, principal, await find(deps, id)));
+  const emailSent = await notifyApplicant(deps, updated, message);
+  return json(200, { ...(await detailView(deps, principal, await find(deps, id))), emailSent });
+}
+
+/**
+ * Emails the applicant after the decision is recorded. A failure is logged
+ * (error name only: no address, name or message) and never undoes the
+ * decision; the reviewer is told through `emailSent: false`.
+ */
+async function notifyApplicant(deps: ReviewDeps, app: ApplicationItem, message: string | undefined): Promise<boolean> {
+  try {
+    const profile = await profileOf(deps, app.sub);
+    if (!profile?.email) throw new Error('NoEmailAddress');
+    const name = profile.name || undefined;
+    const siteOrigin = deps.mailer.siteOrigin;
+    const email =
+      app.status === 'approved'
+        ? approvedEmail({ name, siteOrigin })
+        : rejectedEmail({ name, siteOrigin, resubmission: app.resubmission as Resubmission, message });
+    await sendEmail(deps.mailer, profile.email, email);
+    return true;
+  } catch (err) {
+    console.error('researcher: decision saved; email not sent', { id: app.id, error: errName(err) });
+    return false;
+  }
 }
 
 /**
