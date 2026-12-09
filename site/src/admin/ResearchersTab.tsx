@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import { ApiError } from '../auth/api';
 import { useAuth } from '../auth/AuthContext';
 import { INSTITUTION_KINDS, OBSERVATION_KINDS, POSITIONS, RESEARCH_AREAS, type ApplicationForm } from '../researcher/rules';
+import { CheckField, Field, FieldGroup, Group, Stack, Toolbar } from '../ui';
 import { announceDecision } from '../components/PendingCount';
 import {
   DEFAULT_DAYS,
@@ -85,10 +86,9 @@ const ROWS: Row[] = [
 function Answers({ form, changed = [] }: { form: ApplicationForm; changed?: string[] }) {
   const groups = [...new Set(ROWS.map((r) => r.group))];
   return (
-    <div className="review-answers">
+    <Stack gap={5} className="review-answers">
       {groups.map((g) => (
-        <section key={g}>
-          <h4>{g}</h4>
+        <Group key={g} title={g}>
           <dl className="admin-dl">
             {ROWS.filter((r) => r.group === g).map((r) => {
               const value = r.render(form);
@@ -105,9 +105,9 @@ function Answers({ form, changed = [] }: { form: ApplicationForm; changed?: stri
               );
             })}
           </dl>
-        </section>
+        </Group>
       ))}
-    </div>
+    </Stack>
   );
 }
 
@@ -193,59 +193,70 @@ function DecisionPanel({ detail, origin, onDone, onConflict, send }: {
   const email = emailPreview({ decision: choice, name: who === 'The applicant' ? '' : who, origin, choice: resub, days: daysOk ? days : DEFAULT_DAYS, message, now });
 
   return (
-    <section className="review-form" aria-label="Decision">
-      <h3>Decide</h3>
-      <fieldset>
-        <legend>Decision</legend>
-        <label className="checkbox"><input type="radio" name="decision" checked={choice === 'approve'} onChange={() => setChoice('approve')} /> <span>Approve</span></label>
-        <label className="checkbox"><input type="radio" name="decision" checked={choice === 'reject'} onChange={() => setChoice('reject')} /> <span>Reject</span></label>
-      </fieldset>
-      {choice === 'reject' && (
-        <>
-          <TermsFields resub={resub} setResub={setResub} days={days} setDays={setDays} />
-          <p>
-            <label>
-              Message to the applicant (optional, shown on their page and in the email)
+    <form
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (!invalid) review();
+      }}
+    >
+      <Group
+        title="Decide"
+        actions={
+          <button type="submit" className="button" disabled={invalid}>
+            {choice === 'approve' ? 'Approve…' : 'Reject…'}
+          </button>
+        }
+      >
+        <FieldGroup legend="Decision" id="decision">
+          <CheckField label="Approve">
+            <input type="radio" name="decision" checked={choice === 'approve'} onChange={() => setChoice('approve')} />
+          </CheckField>
+          <CheckField label="Reject">
+            <input type="radio" name="decision" checked={choice === 'reject'} onChange={() => setChoice('reject')} />
+          </CheckField>
+        </FieldGroup>
+        {choice === 'reject' && (
+          <>
+            <TermsFields resub={resub} setResub={setResub} days={days} setDays={setDays} />
+            <Field label="Message to the applicant (optional, shown on their page and in the email)" id="decision-message">
               <textarea value={message} maxLength={2000} onChange={(e) => setMessage(e.target.value)} />
-            </label>
-          </p>
-        </>
-      )}
-      <p>
-        <label>
-          Internal note (optional, never shown to the applicant)
+            </Field>
+          </>
+        )}
+        <Field label="Internal note (optional, never shown to the applicant)" id="decision-note">
           <textarea value={note} maxLength={2000} onChange={(e) => setNote(e.target.value)} />
-        </label>
-      </p>
-      <details>
-        <summary>Preview of the email to the applicant</summary>
-        <p className="hint">Subject: {email.subject}</p>
-        <pre className="review-email">{email.text}</pre>
-      </details>
-      <div className="actions">
-        <button type="button" className="button" disabled={invalid} onClick={review}>
-          {choice === 'approve' ? 'Approve…' : 'Reject…'}
-        </button>
-      </div>
+        </Field>
+        <details className="review-preview">
+          <summary>Preview of the email to the applicant</summary>
+          <p className="hint">Subject: {email.subject}</p>
+          <pre className="review-email">{email.text}</pre>
+        </details>
+      </Group>
       {dialog}
-    </section>
+    </form>
   );
 }
 
 function TermsFields({ resub, setResub, days, setDays }: { resub: ResubmissionChoice; setResub(c: ResubmissionChoice): void; days: number; setDays(n: number): void }) {
   return (
-    <fieldset>
-      <legend>What the applicant may do next</legend>
-      <label className="checkbox"><input type="radio" name="resub" checked={resub === 'edit'} onChange={() => setResub('edit')} /> <span>May edit and resubmit</span></label>
-      <label className="checkbox">
+    <FieldGroup legend="What the applicant may do next" id="terms">
+      <CheckField label="May edit and resubmit">
+        <input type="radio" name="resub" checked={resub === 'edit'} onChange={() => setResub('edit')} />
+      </CheckField>
+      <CheckField
+        label={
+          <>
+            May submit a new application after{' '}
+            <input type="number" aria-label="Days" min={1} max={365} value={Number.isNaN(days) ? '' : days} disabled={resub !== 'after_days'} onChange={(e) => setDays(e.target.valueAsNumber)} className="control review-days" /> days
+          </>
+        }
+      >
         <input type="radio" name="resub" checked={resub === 'after_days'} onChange={() => setResub('after_days')} />
-        <span>
-          May submit a new application after{' '}
-          <input type="number" aria-label="Days" min={1} max={365} value={Number.isNaN(days) ? '' : days} disabled={resub !== 'after_days'} onChange={(e) => setDays(e.target.valueAsNumber)} className="review-days" /> days
-        </span>
-      </label>
-      <label className="checkbox"><input type="radio" name="resub" checked={resub === 'banned'} onChange={() => setResub('banned')} /> <span>Banned from resubmission</span></label>
-    </fieldset>
+      </CheckField>
+      <CheckField label="Banned from resubmission">
+        <input type="radio" name="resub" checked={resub === 'banned'} onChange={() => setResub('banned')} />
+      </CheckField>
+    </FieldGroup>
   );
 }
 
@@ -261,10 +272,13 @@ function ChangeTerms({ detail, onDone, onConflict, send }: { detail: Detail; onD
 
   if (!open) {
     return (
-      <p>
-        Current terms: {storedTermsText(app.resubmission)}.{' '}
-        <button type="button" className="button button-quiet" onClick={() => setOpen(true)}>Change resubmission terms</button>
-      </p>
+      <Group
+        actions={
+          <button type="button" className="button button-secondary" onClick={() => setOpen(true)}>Change resubmission terms</button>
+        }
+      >
+        <p>Current terms: {storedTermsText(app.resubmission)}.</p>
+      </Group>
     );
   }
   const apply = () => {
@@ -290,21 +304,28 @@ function ChangeTerms({ detail, onDone, onConflict, send }: { detail: Detail; onD
     });
   };
   return (
-    <section className="review-form" aria-label="Resubmission terms">
-      <h3>Change resubmission terms</h3>
-      <TermsFields resub={resub} setResub={setResub} days={days} setDays={setDays} />
-      <p>
-        <label>
-          Internal note (optional)
+    <form
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (daysOk || resub !== 'after_days') apply();
+      }}
+    >
+      <Group
+        title="Change resubmission terms"
+        actions={
+          <>
+            <button type="submit" className="button" disabled={!daysOk && resub === 'after_days'}>Change terms…</button>
+            <button type="button" className="button button-secondary" onClick={() => setOpen(false)}>Cancel</button>
+          </>
+        }
+      >
+        <TermsFields resub={resub} setResub={setResub} days={days} setDays={setDays} />
+        <Field label="Internal note (optional)" id="terms-note">
           <textarea value={note} maxLength={2000} onChange={(e) => setNote(e.target.value)} />
-        </label>
-      </p>
-      <div className="actions">
-        <button type="button" className="button button-quiet" onClick={() => setOpen(false)}>Cancel</button>
-        <button type="button" className="button" disabled={!daysOk && resub === 'after_days'} onClick={apply}>Change terms…</button>
-      </div>
+        </Field>
+      </Group>
       {dialog}
-    </section>
+    </form>
   );
 }
 
@@ -351,45 +372,48 @@ function DetailView({ id, onChanged }: { id: string; onChanged(): void }) {
   const origin = window.location.origin;
 
   return (
-    <div className="review-detail">
+    <Stack gap={5} className="review-detail">
       <ErrorNote error={error} />
       {notice && <p className="info" role="status">{notice}</p>}
-      <h3>{detail.applicant.name || 'Applicant'}</h3>
-      <p>
-        Status: <strong>{app.status}</strong>, version {app.version}, submitted {app.submittedAt.slice(0, 10)}
-        {app.status === 'rejected' && <>; {storedTermsText(app.resubmission)}</>}
-      </p>
-
-      <h4>Account</h4>
-      {account ? (
-        <ul>
-          <li>Account age: {account.ageDays ?? '?'} days</li>
-          <li>Email {account.emailVerified ? 'verified' : 'not verified'}</li>
-          <li>MFA {account.mfaEnabled ? 'on' : 'off'}</li>
-          <li>Sign-in method: {account.signInMethod}</li>
-          {account.isResearcher && <li>Already has the researcher role</li>}
-        </ul>
-      ) : (
-        <p className="muted">The account no longer exists.</p>
-      )}
-
-      <p>
-        Researcher Privacy Notice accepted: version <code>{app.noticeVersion}</code> on {app.noticeAcceptedAt.slice(0, 10)}.
-      </p>
-
-      <h4>Answers</h4>
-      {sinceRejection && (
-        <p className="info">
-          {sinceRejection.fields.length === 0
-            ? `Nothing changed since version ${sinceRejection.rejectedVersion}, which was rejected.`
-            : `Changed since version ${sinceRejection.rejectedVersion}, which was rejected: highlighted below.`}
+      <header className="admin-user-head">
+        <h3>{detail.applicant.name || 'Applicant'}</h3>
+        <p>
+          Status: <strong>{app.status}</strong>, version {app.version}, submitted {app.submittedAt.slice(0, 10)}
+          {app.status === 'rejected' && <>; {storedTermsText(app.resubmission)}</>}
         </p>
-      )}
-      <Answers form={app.form} changed={sinceRejection?.fields ?? []} />
+      </header>
+
+      <Group title="Account">
+        {account ? (
+          <ul>
+            <li>Account age: {account.ageDays ?? '?'} days</li>
+            <li>Email {account.emailVerified ? 'verified' : 'not verified'}</li>
+            <li>MFA {account.mfaEnabled ? 'on' : 'off'}</li>
+            <li>Sign-in method: {account.signInMethod}</li>
+            {account.isResearcher && <li>Already has the researcher role</li>}
+          </ul>
+        ) : (
+          <p className="muted">The account no longer exists.</p>
+        )}
+        <p>
+          Researcher Privacy Notice accepted: version <code>{app.noticeVersion}</code> on {app.noticeAcceptedAt.slice(0, 10)}.
+        </p>
+      </Group>
+
+      <Stack gap={3}>
+        <h4>Answers</h4>
+        {sinceRejection && (
+          <p className="info">
+            {sinceRejection.fields.length === 0
+              ? `Nothing changed since version ${sinceRejection.rejectedVersion}, which was rejected.`
+              : `Changed since version ${sinceRejection.rejectedVersion}, which was rejected: highlighted below.`}
+          </p>
+        )}
+        <Answers form={app.form} changed={sinceRejection?.fields ?? []} />
+      </Stack>
 
       {detail.versions.length > 1 && (
-        <>
-          <h4>Version history</h4>
+        <Group title="Version history">
           <ul>
             {[...detail.versions].reverse().map((v) => (
               <li key={v.version}>
@@ -402,15 +426,15 @@ function DetailView({ id, onChanged }: { id: string; onChanged(): void }) {
               </li>
             ))}
           </ul>
-        </>
+        </Group>
       )}
 
-      <h4>Decisions on this application</h4>
-      {app.decisions.length === 0 ? <p className="muted">None yet.</p> : <Decisions app={app} />}
+      <Group title="Decisions on this application">
+        {app.decisions.length === 0 ? <p className="muted">None yet.</p> : <Decisions app={app} />}
+      </Group>
 
       {detail.otherApplications.length > 0 && (
-        <>
-          <h4>Earlier applications</h4>
+        <Group title="Earlier applications">
           <ul>
             {detail.otherApplications.map((o) => (
               <li key={o.id}>
@@ -422,7 +446,7 @@ function DetailView({ id, onChanged }: { id: string; onChanged(): void }) {
               </li>
             ))}
           </ul>
-        </>
+        </Group>
       )}
 
       {app.mine ? (
@@ -432,7 +456,7 @@ function DetailView({ id, onChanged }: { id: string; onChanged(): void }) {
       ) : app.status === 'rejected' ? (
         <ChangeTerms detail={detail} send={send} onDone={changed} onConflict={conflict} />
       ) : null}
-    </div>
+    </Stack>
   );
 }
 
@@ -484,58 +508,60 @@ export default function ResearchersTab() {
 
   if (selected) {
     return (
-      <div>
-        <p>
-          <button type="button" className="button button-quiet" onClick={() => setSelected(null)}>← Back to the queue</button>
-        </p>
+      <Stack gap={5}>
+        <Toolbar>
+          <button type="button" className="button button-secondary" onClick={() => setSelected(null)}>← Back to the queue</button>
+        </Toolbar>
         <DetailView id={selected} onChanged={() => void reload()} />
-      </div>
+      </Stack>
     );
   }
 
   return (
-    <div>
-      <p>
-        <label>
-          Status{' '}
-          <select value={status} onChange={(e) => setStatus(e.target.value as Status | '')}>
+    <Stack gap={5}>
+      <Toolbar>
+        <label className="toolbar-field">
+          Status
+          <select className="control" value={status} onChange={(e) => setStatus(e.target.value as Status | '')}>
             <option value="">All (pending first)</option>
             {STATUSES.map((s) => (
               <option key={s} value={s}>{s}</option>
             ))}
           </select>
         </label>
-      </p>
+      </Toolbar>
       <ErrorNote error={error} />
       {loading && items.length === 0 ? (
         <p className="muted">Loading…</p>
       ) : items.length === 0 ? (
         <p className="muted">No applications{status ? ` with status ${status}` : ''}.</p>
       ) : (
-        <table className="admin-table">
-          <caption>Researcher applications, oldest first</caption>
-          <thead>
-            <tr><th>Name</th><th>Institution</th><th>Position</th><th>Status</th><th>Waiting</th><th><span className="visually-hidden">Open</span></th></tr>
-          </thead>
-          <tbody>
-            {items.map((a) => (
-              <tr key={a.id}>
-                <td>{a.name ?? '—'}{a.mine ? ' (you)' : ''}</td>
-                <td>{a.institution ?? lookup(INSTITUTION_KINDS, a.institutionKind) ?? '—'}</td>
-                <td>{lookup(POSITIONS, a.position)}</td>
-                <td>{a.status}</td>
-                <td>{a.status === 'pending' ? waiting(a.submittedAt, now) : dateText(Date.parse(a.submittedAt))}</td>
-                <td><GuardedButton onClick={() => setSelected(a.id)}>Review<span className="visually-hidden"> {a.name ?? 'application'}</span></GuardedButton></td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
+        <div className="table-scroll">
+          <table className="table">
+            <caption>Researcher applications, oldest first</caption>
+            <thead>
+              <tr><th>Name</th><th>Institution</th><th>Position</th><th>Status</th><th>Waiting</th><th><span className="visually-hidden">Open</span></th></tr>
+            </thead>
+            <tbody>
+              {items.map((a) => (
+                <tr key={a.id}>
+                  <td>{a.name ?? '—'}{a.mine ? ' (you)' : ''}</td>
+                  <td>{a.institution ?? lookup(INSTITUTION_KINDS, a.institutionKind) ?? '—'}</td>
+                  <td>{lookup(POSITIONS, a.position)}</td>
+                  <td>{a.status}</td>
+                  <td>{a.status === 'pending' ? waiting(a.submittedAt, now) : dateText(Date.parse(a.submittedAt))}</td>
+                  <td><GuardedButton onClick={() => setSelected(a.id)}>Review<span className="visually-hidden"> {a.name ?? 'application'}</span></GuardedButton></td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
       )}
       {last?.cursor && (
-        <p>
-          <button type="button" className="button button-quiet" onClick={() => void more(last.cursor!)}>Load more</button>
-        </p>
+        <Toolbar>
+          <button type="button" className="button button-secondary" onClick={() => void more(last.cursor!)}>Load more</button>
+        </Toolbar>
       )}
-    </div>
+    </Stack>
   );
 }

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ApiError } from '../auth/api';
+import { Stack, Toolbar } from '../ui';
 import { Code, ErrorNote, errorText, useAdmin } from './shared';
 
 interface Entry {
@@ -81,37 +82,41 @@ export default function AuditTab() {
 
   return (
     <section aria-labelledby="audit-h">
-      <h2 id="audit-h">Audit</h2>
-      <div className="form admin-search">
-        <label>
-          Month
-          <input type="month" value={month} max={currentMonth()} onChange={(e) => e.target.value && setMonth(e.target.value)} />
-        </label>
-      </div>
-      <ErrorNote error={error} />
-      {loading && entries.length === 0 && <p className="muted">Loading…</p>}
-      {!loading && !error && entries.length === 0 && <p className="muted">No changes were recorded in {month}.</p>}
-      {entries.length > 0 && (
-        <ol className="admin-audit" reversed>
-          {entries.map((e) => (
-            <li key={e.id}>
-              <time dateTime={e.at}>{new Date(e.at).toLocaleString()}</time> <strong>{person(e.actorSub)}</strong> <Code>{e.action}</Code>{' '}
-              {e.targetSub ? <strong>{person(e.targetSub)}</strong> : <Code>{e.target}</Code>}
-              {(e.before !== undefined || e.after !== undefined) && (
-                <details>
-                  <summary>Details</summary>
-                  <pre>{JSON.stringify({ before: e.before, after: e.after }, null, 2)}</pre>
-                </details>
-              )}
-            </li>
-          ))}
-        </ol>
-      )}
-      {next && (
-        <button className="button button-quiet" type="button" disabled={loading} onClick={() => void load(next)}>
-          Load older entries
-        </button>
-      )}
+      <Stack gap={5}>
+        <h2 id="audit-h">Audit</h2>
+        <Toolbar>
+          <label className="toolbar-field">
+            Month
+            <input className="control" type="month" value={month} max={currentMonth()} onChange={(e) => e.target.value && setMonth(e.target.value)} />
+          </label>
+        </Toolbar>
+        <ErrorNote error={error} />
+        {loading && entries.length === 0 && <p className="muted">Loading…</p>}
+        {!loading && !error && entries.length === 0 && <p className="muted">No changes were recorded in {month}.</p>}
+        {entries.length > 0 && (
+          <ol className="admin-audit" reversed>
+            {entries.map((e) => (
+              <li key={e.id}>
+                <time dateTime={e.at}>{new Date(e.at).toLocaleString()}</time> <strong>{person(e.actorSub)}</strong> <Code>{e.action}</Code>{' '}
+                {e.targetSub ? <strong>{person(e.targetSub)}</strong> : <Code>{e.target}</Code>}
+                {(e.before !== undefined || e.after !== undefined) && (
+                  <details>
+                    <summary>Details</summary>
+                    <pre>{JSON.stringify({ before: e.before, after: e.after }, null, 2)}</pre>
+                  </details>
+                )}
+              </li>
+            ))}
+          </ol>
+        )}
+        {next && (
+          <Toolbar>
+            <button className="button button-secondary" type="button" disabled={loading} onClick={() => void load(next)}>
+              Load older entries
+            </button>
+          </Toolbar>
+        )}
+      </Stack>
     </section>
   );
 }

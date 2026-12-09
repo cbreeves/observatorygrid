@@ -238,7 +238,7 @@ test('routes: unmapped first, admin locked on admin routes, stale listed for rem
   routes['PUT /admin/routes/GET%20%2Fapi%2Fzzz'] = () => ({});
   render(<RoutesTab />);
   await screen.findByText('GET /api/zzz');
-  const headings = screen.getAllByRole('heading', { level: 3 }).map((h) => h.textContent);
+  const headings = screen.getAllByRole('heading', { level: 2 }).map((h) => h.textContent).filter((t) => t !== 'Routes');
   expect(headings[0]).toContain('GET /api/zzz');
   expect(headings[0]).toContain('Unmapped');
 
@@ -409,4 +409,48 @@ test('features: stale states are listed separately and can be deleted', async ()
   fireEvent.click(within(dialog()).getByRole('button', { name: 'Delete state' }));
   await waitFor(() => expect(calls.some((c) => c.method === 'DELETE' && c.path === '/admin/features/old-flag')).toBe(true));
   await waitFor(() => expect(calls.some((c) => c.method === 'REFRESH')).toBe(true));
+});
+
+// ---- layout (docs/design/ui.md §5): actions live in their own group's footer; create/search controls in a Toolbar
+
+test('users: the role and grant buttons are in their own groups, not attached to the group below', async () => {
+  await openUser();
+  const roleGroup = screen.getByRole('button', { name: 'Review role changes…' }).closest('.group') as HTMLElement;
+  const grantGroup = screen.getByRole('button', { name: 'Review grant changes…' }).closest('.group') as HTMLElement;
+  expect(roleGroup).not.toBe(grantGroup);
+  expect(roleGroup.querySelector('.group-footer')?.contains(screen.getByRole('button', { name: 'Review role changes…' }))).toBe(true);
+  expect(within(roleGroup).getByRole('group', { name: 'Roles' })).toBeTruthy();
+  expect(within(roleGroup).queryByRole('group', { name: 'Direct grants' })).toBeNull();
+  expect(grantGroup.querySelector('.group-footer')?.contains(screen.getByRole('button', { name: 'Review grant changes…' }))).toBe(true);
+  expect(within(grantGroup).getByRole('group', { name: 'Direct grants' })).toBeTruthy();
+  const sessions = screen.getByRole('button', { name: 'Revoke access now' }).closest('.group') as HTMLElement;
+  expect(sessions).not.toBe(roleGroup);
+  expect(sessions).not.toBe(grantGroup);
+  expect(sessions.querySelector('.group-footer')?.contains(screen.getByRole('button', { name: 'Sign out everywhere' }))).toBe(true);
+});
+
+test('each tab renders its create or search controls inside a Toolbar', async () => {
+  routes['GET /admin/audit?month=' + new Date().toISOString().slice(0, 7)] = () => ({ entries: [], next: null });
+  const inToolbar = (el: HTMLElement) => expect(el.closest('.toolbar')).not.toBeNull();
+
+  render(<PermissionsTab />);
+  await screen.findByText('observations:submit');
+  inToolbar(screen.getByLabelText(/^Name/));
+  inToolbar(screen.getByRole('button', { name: 'Create…' }));
+  cleanup();
+
+  render(<RolesTab />);
+  await screen.findByText('Observers');
+  inToolbar(screen.getByLabelText(/^Name/));
+  inToolbar(screen.getByRole('button', { name: 'Create…' }));
+  cleanup();
+
+  render(<UsersTab />);
+  inToolbar(screen.getByLabelText('Search by email'));
+  inToolbar(screen.getByRole('button', { name: 'Search' }));
+  cleanup();
+
+  render(<AuditTab />);
+  inToolbar(screen.getByLabelText('Month'));
+  cleanup();
 });

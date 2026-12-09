@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import { useState, type FormEvent } from 'react';
+import { Group, Stack, Toolbar } from '../ui';
 import { CheckList, Code, ErrorNote, GuardedButton, diff, errorText, names, useAdmin, useConfirm, useLoad, type PermissionInfo, type RoleInfo } from './shared';
 
 interface UserRef {
@@ -132,67 +133,83 @@ function UserDetailView({ sub, roles, permissions, me, onChanged }: { sub: strin
   const lockedGrants: Record<string, string> = self && user.directPermissions.includes('admin') ? { admin: 'you cannot remove your own admin grant' } : {};
 
   return (
-    <div className="panel admin-user" aria-label={`User ${who}`}>
-      <h3>{who}</h3>
-      <dl className="admin-dl">
-        <dt>Email</dt>
-        <dd>{user.email ?? '—'}</dd>
-        <dt>Status</dt>
-        <dd>{user.status ?? '—'}{user.enabled ? '' : ' (disabled)'}</dd>
-        <dt>Two-factor</dt>
-        <dd>{user.mfa.enabled ? `On (${user.mfa.methods.join(', ')})` : 'Off'}</dd>
-      </dl>
+    <Stack gap={5} className="admin-user" aria-label={`User ${who}`} role="region">
+      <header className="admin-user-head">
+        <h3>{who}</h3>
+        <dl className="admin-dl">
+          <dt>Email</dt>
+          <dd>{user.email ?? '—'}</dd>
+          <dt>Status</dt>
+          <dd>{user.status ?? '—'}{user.enabled ? '' : ' (disabled)'}</dd>
+          <dt>Two-factor</dt>
+          <dd>{user.mfa.enabled ? `On (${user.mfa.methods.join(', ')})` : 'Off'}</dd>
+        </dl>
+      </header>
       {notice && <p role="status">{notice}</p>}
 
-      <h4>Effective permissions</h4>
-      <ul className="admin-effective">
-        {sources(user, roles).map((s) => (
-          <li key={s.permission}>
-            <Code>{s.permission}</Code> <span className="hint">via {s.from.join(', ') || 'unknown'}</span>
-          </li>
-        ))}
-      </ul>
+      <Group title="Effective permissions">
+        <ul className="admin-effective">
+          {sources(user, roles).map((s) => (
+            <li key={s.permission}>
+              <Code>{s.permission}</Code> <span className="hint">via {s.from.join(', ') || 'unknown'}</span>
+            </li>
+          ))}
+        </ul>
+      </Group>
 
       <form
-        className="form"
         onSubmit={(e) => {
           e.preventDefault();
           saveRoles();
         }}
       >
-        <CheckList legend="Roles" options={roles} selected={draftRoles} onChange={setEditedRoles} locked={lockedRoles} />
-        <div className="actions">
-          <button className="button" type="submit">
-            Review role changes…
-          </button>
-        </div>
+        <Group
+          actions={
+            <button className="button" type="submit">
+              Review role changes…
+            </button>
+          }
+        >
+          <CheckList legend="Roles" options={roles} selected={draftRoles} onChange={setEditedRoles} locked={lockedRoles} />
+        </Group>
       </form>
 
       <form
-        className="form"
         onSubmit={(e) => {
           e.preventDefault();
           saveGrants();
         }}
       >
-        <CheckList legend="Direct grants" options={permissions} selected={draftGrants} onChange={setEditedGrants} locked={lockedGrants} />
-        <div className="actions">
-          <button className="button" type="submit">
-            Review grant changes…
-          </button>
-        </div>
+        <Group
+          actions={
+            <button className="button" type="submit">
+              Review grant changes…
+            </button>
+          }
+        >
+          <CheckList legend="Direct grants" options={permissions} selected={draftGrants} onChange={setEditedGrants} locked={lockedGrants} />
+        </Group>
       </form>
 
-      <div className="admin-row-actions">
-        <button type="button" className="button button-quiet" onClick={revoke}>
-          Revoke access now
-        </button>
-        <GuardedButton reason={self ? 'You cannot sign yourself out from here; use your own account settings.' : null} onClick={signOut}>
-          Sign out everywhere
-        </GuardedButton>
-      </div>
+      <Group
+        title="Access and sessions"
+        actions={
+          <>
+            <button type="button" className="button button-secondary" onClick={revoke}>
+              Revoke access now
+            </button>
+            <GuardedButton
+              className="button button-secondary"
+              reason={self ? 'You cannot sign yourself out from here; use your own account settings.' : null}
+              onClick={signOut}
+            >
+              Sign out everywhere
+            </GuardedButton>
+          </>
+        }
+      />
       {dialog}
-    </div>
+    </Stack>
   );
 }
 
@@ -219,35 +236,37 @@ export default function UsersTab() {
 
   return (
     <section aria-labelledby="users-h">
-      <h2 id="users-h">Users</h2>
-      <form className="form admin-search" onSubmit={(e) => void search(e)} role="search">
-        <label>
-          Search by email
-          <input type="search" value={q} onChange={(e) => setQ(e.target.value)} placeholder="start of an email address" autoComplete="off" />
-        </label>
-        <div className="actions">
-          <button className="button" type="submit" disabled={!q.trim()}>
-            Search
-          </button>
-        </div>
-      </form>
-      <ErrorNote error={error ?? lists.error} />
-      {results && results.length === 0 && <p className="muted">No users match.</p>}
-      {results && results.length > 0 && (
-        <ul className="admin-results">
-          {results.map((u) => (
-            <li key={u.sub}>
-              <button type="button" className="link-button" onClick={() => setSelected(u.sub)} aria-pressed={selected === u.sub}>
-                {u.email ?? u.sub}
-              </button>
-              {u.name && <span className="muted"> {u.name}</span>}
-            </li>
-          ))}
-        </ul>
-      )}
-      {selected && lists.data && (
-        <UserDetailView key={selected} sub={selected} roles={lists.data.roles} permissions={lists.data.permissions} me={me} onChanged={() => undefined} />
-      )}
+      <Stack gap={5}>
+        <h2 id="users-h">Users</h2>
+        <form onSubmit={(e) => void search(e)} role="search">
+          <Toolbar>
+            <label className="toolbar-field">
+              Search by email
+              <input className="control" type="search" value={q} onChange={(e) => setQ(e.target.value)} placeholder="start of an email address" autoComplete="off" />
+            </label>
+            <button className="button" type="submit" disabled={!q.trim()}>
+              Search
+            </button>
+          </Toolbar>
+        </form>
+        <ErrorNote error={error ?? lists.error} />
+        {results && results.length === 0 && <p className="muted">No users match.</p>}
+        {results && results.length > 0 && (
+          <Stack as="ul" gap={1} className="admin-results">
+            {results.map((u) => (
+              <li key={u.sub}>
+                <button type="button" className="link-button" onClick={() => setSelected(u.sub)} aria-pressed={selected === u.sub}>
+                  {u.email ?? u.sub}
+                </button>
+                {u.name && <span className="muted"> {u.name}</span>}
+              </li>
+            ))}
+          </Stack>
+        )}
+        {selected && lists.data && (
+          <UserDetailView key={selected} sub={selected} roles={lists.data.roles} permissions={lists.data.permissions} me={me} onChanged={() => undefined} />
+        )}
+      </Stack>
     </section>
   );
 }
