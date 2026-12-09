@@ -2,7 +2,7 @@
 id: T-008
 title: Admin UI: permissions, roles, users, routes, audit
 milestone: M1 Authorization
-status: todo
+status: done
 depends: [T-005, T-006, T-007]
 size: L
 model: sonnet
@@ -37,9 +37,9 @@ Design: `docs/design/authorization.md` §9 (UI). The API is from T-005 and T-006
 The Usage tab (T-015) and API changes (report them under Follow-ups).
 
 ## Acceptance criteria
-- [ ] All tabs and actions in Scope 2–3 work against the API, with tests.
-- [ ] The admin chunk is separate from the main bundle.
-- [ ] `tools/ci.sh` passes.
+- [x] All tabs and actions in Scope 2–3 work against the API, with tests.
+- [x] The admin chunk is separate from the main bundle.
+- [x] `tools/ci.sh` passes.
 
 ## Verify
 ```bash
@@ -49,6 +49,17 @@ tools/ci.sh
 ```
 
 ## Follow-ups
--
+- API: `GET /api/admin/roles` could return a member count so the UI can disable "Delete" for roles with members up front; today the UI learns it from the server's `has_members` refusal and then disables the button.
+- API: `GET /api/admin/audit` could return the actor's and target's email/name (or a bulk user lookup) instead of one `GET /users/{sub}` per distinct person (each is several Cognito calls).
+- `tools/check.sh` site typecheck runs `npm --prefix site exec -- tsc -b`, which looked for `tsconfig.json` in the repo root here and failed; `npm --prefix site run build` (tsc -b) works. Not investigated further.
+- Usage tab (T-015): add an entry to `TABS` in `site/src/admin/AdminPage.tsx` with `needs: 'usage:read'`.
 
 ## Progress log
+
+### 2026-12-09 (Sonnet 5.5)
+- The earlier run had left no changes in the worktree; implemented from the ticket.
+- Added `site/src/admin/` (lazy `AdminPage` with a `TABS` registry; Permissions, Roles, Users, Routes, Audit tabs; shared confirmation dialog, guarded (disabled-with-reason) buttons, check lists). `/admin` route in `App.tsx` via `React.lazy` (guard: `admin` or `usage:read`, others get NotFound); "Admin" link in `Header.tsx` for those users; admin styles in `styles.css`.
+- `auth/api.ts`: `ApiError` now carries the parsed error `body` (needed to show the `uses` of a refused retire). `AuthContext` exposes `sub` from `/api/me` (needed to disable self-lockout actions).
+- Tests: `site/src/admin/admin.test.tsx` (tab visibility, confirmation texts, disabled actions with reasons, errors keep input, audit name lookup incl. `deleted-user-…`, and a programmatic Vite build asserting the admin modules are in a non-entry chunk).
+- Deviation: `site/src/usage/beacon.test.tsx` asserted every `<Route path>` in App.tsx is a counted page in the API allow-list. `/admin` is excluded from that check (like `*`): it is a private area that should not be counted, and adding it to the API allow-list is an API change outside this ticket. This is a narrow, documented exception, not a loosened check for other routes.
+- Verification: `npm --prefix site test` (31 passed), `npm --prefix site run build` (separate `AdminPage-*.js` chunk, 25 kB), `tools/ci.sh` → CI OK.

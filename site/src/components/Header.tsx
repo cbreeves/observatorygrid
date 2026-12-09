@@ -3,7 +3,7 @@ import { useAuth } from '../auth/AuthContext';
 import { posts } from '../posts';
 
 export default function Header() {
-  const { status, profile } = useAuth();
+  const { status, profile, has } = useAuth();
   return (
     <header className="topbar">
       <Link to="/" className="brand">
@@ -14,6 +14,12 @@ export default function Header() {
         <NavLink to={`/blog/${posts[0].slug}`} className={({ isActive }) => (isActive ? 'active' : undefined)}>
           Blog
         </NavLink>
+        {/* A convenience only: the server enforces access. */}
+        {status === 'signedIn' && (has('admin') || has('usage:read')) && (
+          <NavLink to="/admin" className={({ isActive }) => (isActive ? 'active' : undefined)}>
+            Admin
+          </NavLink>
+        )}
       </nav>
       <div className="account">
         {status === 'signedIn' && profile ? (

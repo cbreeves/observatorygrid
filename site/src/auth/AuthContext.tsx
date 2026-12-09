@@ -15,6 +15,8 @@ interface AuthValue {
   profileError: string | null;
   /** The caller's effective permissions, from GET /api/me (empty until loaded). */
   permissions: string[];
+  /** The caller's own user id (Cognito sub), from GET /api/me; null until loaded. */
+  sub: string | null;
   has(permission: string): boolean;
   /**
    * Calls an authenticated API route with the current JWE. If the authorizer rejects the token
@@ -38,6 +40,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [profile, setProfile] = useState<Profile | null>(null);
   const [profileError, setProfileError] = useState<string | null>(null);
   const [permissions, setPermissions] = useState<string[]>([]);
+  const [sub, setSub] = useState<string | null>(null);
   // The JWE is kept in memory only: never in storage, never in a readable cookie.
   const token = useRef<TokenResponse | null>(null);
   const timer = useRef<number | undefined>(undefined);
@@ -50,6 +53,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setProfile(null);
     setProfileError(null);
     setPermissions([]);
+    setSub(null);
     setStatus('signedOut');
   }, []);
 
@@ -67,7 +71,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       const err = profileResult.reason;
       setProfileError(err instanceof ApiError ? err.message : 'Could not load your profile.');
     }
-    if (meResult.status === 'fulfilled') setPermissions(meResult.value.permissions);
+    if (meResult.status === 'fulfilled') {
+      setPermissions(meResult.value.permissions);
+      setSub(meResult.value.sub);
+    }
   }, []);
 
   const accept = useCallback((next: TokenResponse) => {
@@ -153,10 +160,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const value = useMemo(
     () => ({
-      status, profile, profileError, permissions, has: (p: string) => permissions.includes(p),
+      status, profile, profileError, permissions, sub, has: (p: string) => permissions.includes(p),
       call, signIn, completeMfa, signOut, setProfile,
     }),
-    [status, profile, profileError, permissions, call, signIn, completeMfa, signOut],
+    [status, profile, profileError, permissions, sub, call, signIn, completeMfa, signOut],
   );
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }
