@@ -66,5 +66,14 @@ M2 Usage          docs/design/usage-counting.md
                   T-014 Approve Privacy Policy addition (human)
                   T-008+T-013 ─► T-015 Admin UI Usage tab
                   T-009+T-012+T-014+T-015 ─► T-016 Deploy usage (human)
+M3 Researchers    docs/design/researcher-applications.md
+                  T-002+T-003+T-004+T-010 ─► T-017 Applications table + applicant API (opus)
+                  T-017+T-006 ─► T-018 Review API (opus) ─► T-019 Decision emails
+                  T-000 ─► T-020 Researcher Privacy Notice page (draft) ─► T-023 Approve notice (human)
+                  T-017+T-007+T-020 ─► T-021 /researcher page and form
+                  T-018+T-008 ─► T-022 Admin UI Researchers tab
+                  T-009+T-019+T-021+T-022+T-023 ─► T-024 Deploy researchers (human)
 ```
+The scheduler waits for every running ticket, including ones it did not launch, and only one scheduler runs at a time; a second `parallel` exits, since the running one picks up newly committed tickets by itself.
+
 Add each new ticket here with its dependencies, grouped by milestone. Deploy coupling: T-003 must go live together with T-004's bootstrap run (T-009 does both).
