@@ -2,7 +2,7 @@
 // configured value (docs/design/researcher-applications.md §9). A version ending in "-draft" is not in effect.
 
 export const RESEARCHER_NOTICE: { version: string; effective: string | null } = {
-  version: '2026-12-draft',
+  version: '2026-12-09',
   /** ISO date the notice takes effect; null until approved (T-023). */
   effective: null,
 };

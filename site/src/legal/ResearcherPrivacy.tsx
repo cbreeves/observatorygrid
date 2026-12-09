@@ -35,8 +35,10 @@ export default function ResearcherPrivacy({ version = RESEARCHER_NOTICE.version 
       </p>
       <p>
         <strong>Observers</strong> are signed-in ObservatoryGrid users who offer telescope time. Once you are
-        approved, an observer sees the fields below only when reviewing a request <strong>you</strong> sent{' '}
-        <strong>them</strong>, for example in a pop-up on that request:
+        approved, you publish observation requests, and each request is matched to observers by their equipment
+        profiles. You do not choose or contact observers directly. An observer sees the fields below only while
+        viewing a request of yours that <strong>they</strong> were matched to, for example in a pop-up on that
+        request:
       </p>
       <ul aria-label="Fields shown to observers">
         {OBSERVER_VISIBLE_FIELDS.map((f) => (
@@ -56,7 +58,8 @@ export default function ResearcherPrivacy({ version = RESEARCHER_NOTICE.version 
 
       <h2 id="why">Why we use it</h2>
       <p>
-        To decide whether to approve you, to let observers decide whether to share their telescope time with you,
+        To decide whether to approve you, to let observers matched to your requests decide whether to share their
+        telescope time with you,
         and to keep a record of our decisions.
       </p>
 
