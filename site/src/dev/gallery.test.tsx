@@ -2,6 +2,7 @@
 import { afterEach, expect, test } from 'vitest';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { build } from 'vite';
+import { expectNoAxeViolations, expectTabOrder } from '../test/helpers';
 import UiGallery, { GALLERY_MARKER } from './UiGallery';
 
 afterEach(cleanup);
@@ -14,6 +15,50 @@ test('the gallery shows the primitives and opens its dialog', () => {
   expect(screen.getAllByRole('tab')).toHaveLength(3);
   fireEvent.click(screen.getByRole('button', { name: 'Open dialog' }));
   expect(screen.getByRole('dialog', { name: /Delete the role/ })).toBeTruthy();
+});
+
+test('the gallery has no axe violations and a sensible tab order', async () => {
+  const { container } = render(<UiGallery />);
+  await expectNoAxeViolations(container);
+  // No positive tabIndex anywhere, and the order is the reading order of the page.
+  expect([...container.querySelectorAll<HTMLElement>('[tabindex]')].filter((e) => e.tabIndex > 0)).toEqual([]);
+  await expectTabOrder(container, [
+    "Page action",
+    "Primary",
+    "Secondary",
+    "Quiet",
+    "Danger",
+    "Small",
+    "Small secondary",
+    "Link button",
+    "ⓘAbout Feature flag",
+    "ⓘAbout Audit log",
+    "Institution",
+    "ⓘAbout Two-factor authentication (MFA)",
+    "Authenticator code",
+    "Department👁 (shown to observers)",
+    "Website",
+    "Kind of institution👁 (shown to observers)",
+    "Near-term goals",
+    "Variable stars",
+    "Exoplanet transits",
+    "Monthly",
+    "I confirm the information is accurate.",
+    "Save",
+    "Cancel",
+    "Delete account",
+    "Search",
+    "Filter",
+    "New role",
+    "Edit",
+    "Delete",
+    "Edit",
+    "Delete",
+    "Edit",
+    "Delete",
+    "Tab one",
+    "Open dialog"
+  ]);
 });
 
 test('the production build contains no gallery code', { timeout: 120_000 }, async () => {

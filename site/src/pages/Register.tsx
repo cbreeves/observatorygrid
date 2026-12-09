@@ -6,7 +6,7 @@ import { ApiError, apiFetch } from '../auth/api';
 import CommsNotice from '../components/CommsNotice';
 import LegalNotice from '../components/LegalNotice';
 import SocialButtons from '../components/SocialButtons';
-import { Field, Group, Stack } from '../ui';
+import { ErrorNote, Field, Group, Stack } from '../ui';
 
 type Step = 'details' | 'confirm';
 
@@ -102,7 +102,7 @@ export default function Register() {
                   onChange={update('password')}
                 />
               </Field>
-              {error && <p className="error" role="alert">{error}</p>}
+              {error && <ErrorNote>{error}</ErrorNote>}
             </Group>
           </form>
         </Stack>
@@ -122,7 +122,7 @@ export default function Register() {
             <Field id="register-code" label="Verification code">
               <input required inputMode="numeric" autoComplete="one-time-code" maxLength={16} value={code} onChange={(e) => setCode(e.target.value)} />
             </Field>
-            {error && <p className="error" role="alert">{error}</p>}
+            {error && <ErrorNote>{error}</ErrorNote>}
             {info && <p className="info" role="status">{info}</p>}
           </Group>
         </form>

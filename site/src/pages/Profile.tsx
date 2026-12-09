@@ -5,7 +5,7 @@ import { usePageTitle } from '../usePageTitle';
 import { ApiError, type Profile as ProfileData } from '../auth/api';
 import DeleteAccountPanel from '../components/DeleteAccountPanel';
 import MfaPanel from '../components/MfaPanel';
-import { CheckField, Field, Group, Stack } from '../ui';
+import { CheckField, ErrorNote, Field, Group, Stack } from '../ui';
 import ResearcherStatusLine from '../researcher/ResearcherStatusLine';
 
 const PROVIDER_NAMES: Record<string, string> = {
@@ -35,7 +35,7 @@ export default function Profile() {
       <div className="page">
         {profileError ? (
           <>
-            <p className="error" role="alert">{profileError}</p>
+            <ErrorNote>{profileError}</ErrorNote>
             <button className="button button-quiet" type="button" onClick={() => void signOut()}>Sign out</button>
           </>
         ) : (
@@ -87,7 +87,9 @@ export default function Profile() {
         </div>
       </div>
 
-      {message && <p className={message.kind} role={message.kind === 'error' ? 'alert' : 'status'}>{message.text}</p>}
+      {message && (message.kind === 'error'
+        ? <ErrorNote>{message.text}</ErrorNote>
+        : <p className="info" role="status">{message.text}</p>)}
 
       <Stack gap={5}>
         <form onSubmit={submitNames}>
