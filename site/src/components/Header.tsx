@@ -1,6 +1,7 @@
 import { Link } from 'react-router';
 import { useAuth } from '../auth/AuthContext';
 import { TopNav } from '../features/NavRenderers';
+import PendingCount from './PendingCount';
 
 export default function Header() {
   const { status, profile } = useAuth();
@@ -11,6 +12,7 @@ export default function Header() {
         ObservatoryGrid
       </Link>
       <TopNav />
+      <PendingCount />
       <div className="account">
         {status === 'signedIn' && profile ? (
           <Link to="/profile" className="avatar" title={`${profile.givenName} ${profile.familyName}`.trim() || profile.email}>

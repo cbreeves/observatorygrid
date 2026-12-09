@@ -4,7 +4,7 @@
 import { posts } from '../posts';
 import { canSee, type Access, type AccessState } from './access';
 
-export type NavPlace = 'top' | 'left' | 'admin' | 'profile';
+export type NavPlace = 'top' | 'left' | 'admin' | 'profile' | 'header';
 
 export interface NavItem {
   id: string;
@@ -28,6 +28,9 @@ export const NAV: NavItem[] = [
   { id: 'admin.routes', place: 'admin', to: 'routes', label: 'Routes', access: { permission: 'admin' } },
   { id: 'admin.audit', place: 'admin', to: 'audit', label: 'Audit', access: { permission: 'admin' } },
   { id: 'admin.usage', place: 'admin', to: 'usage', label: 'Usage', access: { permission: 'usage:read' } },
+  { id: 'admin.researchers', place: 'admin', to: 'researchers', label: 'Researchers', access: { feature: 'researchers', permission: 'researchers:review' } },
+  // The reviewers' pending count next to the admin link (T-022); same access as the tab.
+  { id: 'header.pending', place: 'header', to: '/admin?tab=researchers', label: 'Pending researcher applications', access: { feature: 'researchers', permission: 'researchers:review' } },
   { id: 'profile.researcher', place: 'profile', to: '/researcher', label: 'Researcher status', access: { feature: 'researchers' } },
 ];
 

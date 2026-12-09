@@ -4,6 +4,7 @@ import { useNavItems } from '../features/NavRenderers';
 import { usePageTitle } from '../usePageTitle';
 import AuditTab from './AuditTab';
 import PermissionsTab from './PermissionsTab';
+import ResearchersTab from './ResearchersTab';
 import RolesTab from './RolesTab';
 import RoutesTab from './RoutesTab';
 import UsageTab from './UsageTab';
@@ -17,6 +18,7 @@ const COMPONENTS: Record<string, ComponentType> = {
   routes: RoutesTab,
   audit: AuditTab,
   usage: UsageTab,
+  researchers: ResearchersTab,
 };
 
 export default function AdminPage() {
