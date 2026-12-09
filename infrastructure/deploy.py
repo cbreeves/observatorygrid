@@ -83,6 +83,15 @@ BOOTSTRAP_REVIEW_ROUTES = ["GET /api/researcher-applications", "GET /api/researc
                            "POST /api/researcher-applications/{id}/decision",
                            "POST /api/researcher-applications/{id}/email-preview",
                            "PUT /api/researcher-applications/{id}/resubmission"]
+# Observers' equipment (docs/design/equipment.md §7): the observer permission, a default grant.
+BOOTSTRAP_EQUIPMENT_ROUTES = ["GET /api/equipment",
+                              "POST /api/equipment/items/{id}", "PUT /api/equipment/items/{id}",
+                              "DELETE /api/equipment/items/{id}",
+                              "POST /api/equipment/trains/{id}", "PUT /api/equipment/trains/{id}",
+                              "DELETE /api/equipment/trains/{id}",
+                              "POST /api/equipment/sites/{id}", "PUT /api/equipment/sites/{id}",
+                              "DELETE /api/equipment/sites/{id}",
+                              "PUT /api/equipment/profile"]
 # Cognito groups (roles) the bootstrap creates, with their descriptions.
 BOOTSTRAP_GROUPS = {
     "admin": "Administrators (full access to the admin API)",
@@ -128,6 +137,7 @@ def bootstrap_route_requirements(admin_routes: list[str]) -> dict[str, str]:
     requirements.update({r: "admin" for r in admin_routes})
     requirements.update({r: "usage:read" for r in BOOTSTRAP_USAGE_READ_ROUTES})
     requirements.update({r: "researchers:review" for r in BOOTSTRAP_REVIEW_ROUTES})
+    requirements.update({r: "observer" for r in BOOTSTRAP_EQUIPMENT_ROUTES})
     return requirements
 
 

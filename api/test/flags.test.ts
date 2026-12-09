@@ -24,8 +24,10 @@ const noGroups = { groups: [] };
 // ------------------------------------------------------------ registry
 
 test('the registry declares usage-counting and researchers with their removal tickets', () => {
-  assert.deepEqual([...FLAG_NAMES], ['help', 'researchers', 'usage-counting']);
+  assert.deepEqual([...FLAG_NAMES], ['help', 'observers', 'researchers', 'usage-counting']);
   assert.equal(FLAGS['usage-counting'].removeWith, 'T-016');
+  assert.equal(FLAGS.observers.removeWith, 'T-061');
+  assert.equal('everyoneRequires' in FLAGS.observers, false);
   assert.equal(FLAGS.researchers.removeWith, 'T-024');
   assert.equal(FLAGS.researchers.everyoneRequires, 'researcherNoticeInEffect');
   assert.equal('everyoneRequires' in FLAGS['usage-counting'], false);
@@ -175,7 +177,7 @@ test('cache: FLAG# states of the declared flags are read by key with the snapsho
   const snap = await store.snapshot();
   assert.deepEqual([...(snap?.flags ?? [])], [['researchers', { state: 'roles', roles: ['beta'] }]]);
   assert.ok(snap?.routes.has('GET /api/profile'));
-  assert.deepEqual(t.keysRead().sort(), ['CONFIG', 'FLAG#help', 'FLAG#researchers', 'FLAG#usage-counting']);
+  assert.deepEqual(t.keysRead().sort(), ['CONFIG', 'FLAG#help', 'FLAG#observers', 'FLAG#researchers', 'FLAG#usage-counting']);
   assert.ok(t.calls.filter((c) => c.name === 'GetCommand').every((c) => c.input.ConsistentRead === true));
 });
 

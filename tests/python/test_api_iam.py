@@ -19,6 +19,8 @@ ERASURE_TS = ROOT / "api" / "src" / "lib" / "erasure.ts"
 
 AUTHZ = {"Fn::GetAtt": ["AuthzTable", "Arn"]}
 APPLICATIONS = {"Fn::GetAtt": ["ApplicationsTable", "Arn"]}
+EQUIPMENT = {"Fn::GetAtt": ["EquipmentTable", "Arn"]}
+DATA_KEY = {"Fn::GetAtt": ["DataKey", "Arn"]}
 
 
 def as_list(value):
@@ -66,13 +68,13 @@ class AuthRoleErasureRights(unittest.TestCase):
     def test_no_scan_put_or_batch_writes_on_any_table(self):
         forbidden = {"dynamodb:Scan", "dynamodb:PutItem", "dynamodb:BatchWriteItem", "dynamodb:PartiQLInsert", "dynamodb:PartiQLDelete"}
         for s in self.statements:
-            for resource in (AUTHZ, APPLICATIONS):
+            for resource in (AUTHZ, APPLICATIONS, EQUIPMENT):
                 if resource in as_list(s["Resource"]):
                     self.assertFalse(forbidden & set(as_list(s["Action"])), s["Sid"])
 
     def test_every_access_to_the_authz_and_applications_tables_is_limited_by_leading_keys(self):
         for s in self.statements:
-            for resource in (AUTHZ, APPLICATIONS):
+            for resource in (AUTHZ, APPLICATIONS, EQUIPMENT):
                 if resource in as_list(s["Resource"]):
                     keys = condition(s, "ForAllValues:StringLike", "dynamodb:LeadingKeys")
                     self.assertTrue(keys, f"{s['Sid']} has no LeadingKeys condition")
@@ -89,7 +91,7 @@ class AuthRoleErasureRights(unittest.TestCase):
         self.assertEqual(on(self.statements, APPLICATIONS, "dynamodb:UpdateItem"), [])
 
     def test_delete_only_user_records(self):
-        for resource in (AUTHZ, APPLICATIONS):
+        for resource in (AUTHZ, APPLICATIONS, EQUIPMENT):
             for s in on(self.statements, resource, "dynamodb:DeleteItem"):
                 self.assertEqual(condition(s, "ForAllValues:StringLike", "dynamodb:LeadingKeys"), ["USER#*"], s["Sid"])
 
@@ -186,3 +188,73 @@ class ResearcherRoleAuthzRights(unittest.TestCase):
                         or condition(s, "ForAllValues:StringEquals", "dynamodb:LeadingKeys"))
                 self.assertTrue(keys, s["Sid"])
                 self.assertFalse(any(k.startswith("ROLE#") or k == "*" for k in keys), s["Sid"])
+
+
+class AuthRoleEquipmentErasure(unittest.TestCase):
+    """Account erasure deletes the user's EquipmentTable partition (docs/design/equipment.md §6)
+    and nothing more: Query and DeleteItem on USER#*, no KMS rights for site locations."""
+
+    def test_query_and_delete_on_user_partitions_only(self):
+        statements = [s for s in auth_statements() if EQUIPMENT in as_list(s["Resource"])]
+        self.assertEqual([s["Sid"] for s in statements], ["ErasureEquipment"])
+        self.assertEqual(sorted(as_list(statements[0]["Action"])), ["dynamodb:DeleteItem", "dynamodb:Query"])
+        self.assertEqual(condition(statements[0], "ForAllValues:StringLike", "dynamodb:LeadingKeys"), ["USER#*"])
+
+    def test_auth_cannot_open_site_locations(self):
+        for s in auth_statements():
+            if DATA_KEY in as_list(s["Resource"]) and "kms:Decrypt" in as_list(s["Action"]):
+                self.assertNotEqual(condition(s, "StringEquals", "kms:EncryptionContext:purpose"), "site-location", s["Sid"])
+
+
+class EquipmentRoleRights(unittest.TestCase):
+    """The equipment function (docs/design/equipment.md §6, §7): its own table's USER# partitions,
+    and the data key only for site locations (or through DynamoDB)."""
+
+    @classmethod
+    def setUpClass(cls):
+        template = plain(cfn_yaml.load(str(TEMPLATE)))
+        role = template["Resources"]["EquipmentRole"]["Properties"]
+        cls.statements = [s for policy in role["Policies"] for s in policy["PolicyDocument"]["Statement"]]
+        cls.by_sid = {s["Sid"]: s for s in cls.statements}
+
+    def test_every_statement_allows_and_has_no_wildcards(self):
+        for s in self.statements:
+            self.assertEqual(s["Effect"], "Allow", s["Sid"])
+            for action in as_list(s["Action"]):
+                self.assertNotIn("*", action, s["Sid"])
+            for resource in as_list(s["Resource"]):
+                self.assertNotEqual(resource, "*", s["Sid"])
+
+    def test_table_access_is_limited_to_user_partitions_without_scan(self):
+        statements = [s for s in self.statements if EQUIPMENT in as_list(s["Resource"])]
+        self.assertEqual([s["Sid"] for s in statements], ["Equipment"])
+        s = statements[0]
+        self.assertEqual(condition(s, "ForAllValues:StringLike", "dynamodb:LeadingKeys"), ["USER#*"])
+        self.assertEqual(sorted(as_list(s["Action"])),
+                         ["dynamodb:DeleteItem", "dynamodb:PutItem", "dynamodb:Query", "dynamodb:UpdateItem"])
+
+    def test_no_other_table_but_the_usage_counter(self):
+        for s in self.statements:
+            for resource in as_list(s["Resource"]):
+                if isinstance(resource, dict) and "Fn::GetAtt" in resource and resource["Fn::GetAtt"][0].endswith("Table"):
+                    self.assertIn(resource["Fn::GetAtt"][0], ("EquipmentTable", "UsageTable"), s["Sid"])
+                if isinstance(resource, dict) and "Fn::Sub" in resource:
+                    self.assertNotIn("/index/", resource["Fn::Sub"], s["Sid"])
+
+    def test_data_key_only_for_site_locations_or_through_dynamodb(self):
+        on_key = [s for s in self.statements if DATA_KEY in as_list(s["Resource"])]
+        self.assertEqual(sorted(s["Sid"] for s in on_key), ["SiteLocations", "TableEncryptionViaDynamoDB"])
+        via = self.by_sid["TableEncryptionViaDynamoDB"]
+        self.assertEqual(condition(via, "StringEquals", "kms:ViaService"),
+                         {"Fn::Sub": "dynamodb.${AWS::Region}.amazonaws.com"})
+        sites = self.by_sid["SiteLocations"]
+        self.assertEqual(sorted(as_list(sites["Action"])), ["kms:Decrypt", "kms:Encrypt"])
+        self.assertEqual(condition(sites, "StringEquals", "kms:EncryptionContext:purpose"), "site-location")
+        self.assertEqual(condition(sites, "ForAllValues:StringEquals", "kms:EncryptionContextKeys"), ["purpose", "sub"])
+        self.assertEqual(condition(sites, "Null", "kms:EncryptionContextKeys"), "false")
+
+    def test_the_code_uses_the_context_the_policy_allows(self):
+        source = (ROOT / "api" / "src" / "lib" / "kms.ts").read_text()
+        context = re.search(r"siteLocationContext = \(sub: string\) => \(\{ purpose: '([\w-]+)', sub \}\)", source)
+        self.assertIsNotNone(context)
+        self.assertEqual(context.group(1), condition(self.by_sid["SiteLocations"], "StringEquals", "kms:EncryptionContext:purpose"))
