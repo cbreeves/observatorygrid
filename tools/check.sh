@@ -88,7 +88,7 @@ if [ -n "${want[api]:-}" ]; then
 fi
 if [ -n "${want[site]:-}" ]; then
   run "site deps" deps site
-  run "site typecheck" npm --prefix site exec --silent -- tsc -b
+  run "site typecheck" npm --prefix site exec --silent -- tsc -b site
   run "site tests" npm --prefix site test --silent
 fi
 if [ -n "${want[infrastructure]:-}" ] || [ -n "${want[tools]:-}" ]; then
