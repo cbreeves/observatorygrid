@@ -143,19 +143,19 @@ function deps(): ResearcherDeps {
   };
 }
 
-async function call(routeKey: string, body?: unknown, opts: { sub?: string; permissions?: string[] } = {}) {
+async function call(routeKey: string, body?: unknown, opts: { sub?: string; permissions?: string[]; features?: string } = {}) {
   const event = {
     routeKey,
     headers: {},
     body: body === undefined ? undefined : JSON.stringify(body),
     isBase64Encoded: false,
-    requestContext: { authorizer: { lambda: { sub: opts.sub ?? SUB, username: 'ada-username', permissions: (opts.permissions ?? ['authenticated']).join(' ') } } },
+    requestContext: { authorizer: { lambda: { sub: opts.sub ?? SUB, username: 'ada-username', permissions: (opts.permissions ?? ['authenticated']).join(' '), features: opts.features ?? 'researchers' } } },
   } as unknown as APIGatewayProxyEventV2;
   const result = await createHandler(deps)(event);
   return { status: result.statusCode, body: JSON.parse(String(result.body)) as Item, raw: String(result.body) };
 }
 
-const get = (opts?: { sub?: string; permissions?: string[] }) => call('GET /api/researcher/application', undefined, opts);
+const get = (opts?: { sub?: string; permissions?: string[]; features?: string }) => call('GET /api/researcher/application', undefined, opts);
 const post = (body: unknown, opts?: { permissions?: string[] }) => call('POST /api/researcher/application', body, opts);
 const put = (body: unknown) => call('PUT /api/researcher/application', body);
 const withdraw = () => call('POST /api/researcher/application/withdraw');
@@ -543,4 +543,24 @@ test('GET reads every page of a long history', async () => {
   const res = await get();
   assert.equal((res.body.current as Item).id, 'w5');
   assert.deepEqual((res.body.history as Item[]).map((h) => h.id), ['w4', 'w3', 'w2', 'w1']);
+});
+
+// ------------------------------------------------------------ feature flag (docs/design/feature-flags.md §7)
+
+test('with the researchers flag off, every applicant and review route is 404 not_found, even for a reviewer admin', async () => {
+  const { researcherRoutes } = await import('../src/handlers/researcher.ts');
+  const routeKeys = Object.keys(researcherRoutes(deps));
+  assert.ok(routeKeys.length >= 8, `found only ${routeKeys.length}`);
+  for (const routeKey of routeKeys) {
+    const res = await call(routeKey, undefined, { features: '', permissions: ['authenticated', 'admin', 'researchers:review'] });
+    assert.equal(res.status, 404, routeKey);
+    assert.deepEqual(res.body, { error: 'not_found' }, routeKey);
+  }
+  // Another flag being on does not open them.
+  assert.equal((await get({ features: 'usage-counting' })).status, 404);
+});
+
+test('with the researchers flag on, the applicant route works', async () => {
+  assert.equal((await get({ features: 'researchers' })).status, 200);
+  assert.equal((await get({ features: 'usage-counting researchers' })).status, 200);
 });

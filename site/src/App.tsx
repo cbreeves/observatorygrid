@@ -37,6 +37,17 @@ function AdminRoute() {
   );
 }
 
+/** /researcher: the same access as its left-nav entry (feature on, signed in); otherwise the not-found page. */
+function ResearcherRoute() {
+  const { ready } = useAuth();
+  if (!ready) return <AppPage><p className="muted">Loading…</p></AppPage>;
+  return (
+    <Gate item="researcher" fallback={<AppPage><NotFound /></AppPage>}>
+      <AppPage><ResearcherPage /></AppPage>
+    </Gate>
+  );
+}
+
 function BlogLayout({ children }: { children: ReactNode }) {
   return (
     <div className="layout">
@@ -65,7 +76,7 @@ export default function App() {
         <Route path="/register" element={<AppPage><Register /></AppPage>} />
         <Route path="/signin" element={<AppPage><SignIn /></AppPage>} />
         <Route path="/profile" element={<AppPage><Profile /></AppPage>} />
-        <Route path="/researcher" element={<AppPage><ResearcherPage /></AppPage>} />
+        <Route path="/researcher" element={<ResearcherRoute />} />
         <Route path="/admin" element={<AdminRoute />} />
         <Route path="/terms" element={<AppPage><Terms /></AppPage>} />
         <Route path="/privacy" element={<AppPage><Privacy /></AppPage>} />

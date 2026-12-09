@@ -303,16 +303,18 @@ async function getApplicationAfterWrite(deps: ResearcherDeps, principal: Princip
 export function researcherRoutes(deps: () => ResearcherDeps): Routes {
   return {
     ...reviewRoutes(deps),
-    'GET /api/researcher/application': { auth: 'authenticated', handle: ({ principal }) => getApplication(deps(), principal) },
+    'GET /api/researcher/application': { auth: 'authenticated', flag: 'researchers', handle: ({ principal }) => getApplication(deps(), principal) },
     'POST /api/researcher/application': {
       auth: 'authenticated',
+      flag: 'researchers',
       handle: ({ principal, body }) => withFieldErrors(() => submit(deps(), principal, body)),
     },
     'PUT /api/researcher/application': {
       auth: 'authenticated',
+      flag: 'researchers',
       handle: ({ principal, body }) => withFieldErrors(() => resubmit(deps(), principal, body)),
     },
-    'POST /api/researcher/application/withdraw': { auth: 'authenticated', body: false, handle: ({ principal }) => withdraw(deps(), principal) },
+    'POST /api/researcher/application/withdraw': { auth: 'authenticated', flag: 'researchers', body: false, handle: ({ principal }) => withdraw(deps(), principal) },
   };
 }
 

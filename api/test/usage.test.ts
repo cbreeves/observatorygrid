@@ -4,7 +4,8 @@ import type { APIGatewayProxyEventV2 } from 'aws-lambda';
 import { json } from '../src/lib/http.ts';
 import { api } from '../src/lib/middleware.ts';
 import { count, flush, setUsageWriter, statusClass } from '../src/lib/usage.ts';
-import { handler } from '../src/handlers/usage-collect.ts';
+import { createHandler } from '../src/handlers/usage-collect.ts';
+import type { FlagStates } from '../src/lib/flags.ts';
 import { pageParts } from '../src/lib/usage-pages.ts';
 
 process.env.SITE_ORIGIN = 'https://example.test';
@@ -28,6 +29,9 @@ afterEach(() => {
   setUsageWriter(undefined);
   process.env.USAGE_TABLE = 'usage';
 });
+
+const everyone: FlagStates = new Map([['usage-counting', { state: 'everyone' as const, roles: [] }]]);
+const handler = createHandler(async () => everyone);
 
 const UA = 'Mozilla/5.0 (X11; Linux x86_64) Firefox/200.0';
 function view(body: unknown, headers: Record<string, string> = {}, raw?: string): APIGatewayProxyEventV2 {
@@ -173,4 +177,30 @@ test('nothing but the counted fields reaches a log or a write', async () => {
   assert.equal(requestLine.sub, undefined);
   assert.deepEqual(Object.keys(requestLine).sort(), ['durationMs', 'route', 'status']);
   assert.ok(writes.every((w) => w.table === 'usage' && /^DAY#\d{4}-\d{2}-\d{2}$/.test(w.pk)));
+});
+
+// ------------------------------------------------------------ feature flag (docs/design/feature-flags.md §7)
+
+const stateOf = (state: 'off' | 'roles' | 'everyone'): FlagStates => new Map([['usage-counting', { state, roles: ['beta'] }]]);
+
+test('usage-counting off (or never set): POST /api/usage/view is 404 not_found and counts nothing', async () => {
+  for (const states of [undefined, new Map() as FlagStates, stateOf('off')]) {
+    writes = [];
+    const r = await createHandler(async () => states)(view({ page: '/', entry: true, signedIn: false }));
+    assert.equal(r.statusCode, 404);
+    assert.deepEqual(JSON.parse(String(r.body)), { error: 'not_found' });
+    assert.deepEqual(keys(), []);
+  }
+});
+
+test('usage-counting for a role only: an anonymous visitor is still 404', async () => {
+  const r = await createHandler(async () => stateOf('roles'))(view({ page: '/', signedIn: false }));
+  assert.equal(r.statusCode, 404);
+  assert.deepEqual(keys(), []);
+});
+
+test('usage-counting for everyone: the view is counted', async () => {
+  const r = await createHandler(async () => stateOf('everyone'))(view({ page: '/privacy', signedIn: false }));
+  assert.equal(r.statusCode, 204);
+  assert.deepEqual(keys(), ['view#/privacy']);
 });
