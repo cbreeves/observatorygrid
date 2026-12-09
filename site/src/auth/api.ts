@@ -2,8 +2,21 @@
 // check and makes any cross-site caller trigger a CORS preflight that fails.
 
 export class ApiError extends Error {
-  constructor(readonly status: number, readonly code: string, message: string) {
+  constructor(
+    readonly status: number,
+    readonly code: string,
+    message: string,
+    /** A 401/403 without our `error` field: API Gateway's own answer, i.e. the authorizer rejected the token and no handler ran. */
+    readonly authorizerRejection = false,
+  ) {
     super(message);
+  }
+}
+
+/** The caller lacks the permission: the authorizer rejected a freshly issued token too. Not a sign-out. */
+export class NoAccessError extends ApiError {
+  constructor() {
+    super(403, 'no_access', "You don't have access to this", true);
   }
 }
 
@@ -32,7 +45,8 @@ export async function apiFetch<T>(path: string, init: { method?: string; body?: 
   }
   const data = await response.json().catch(() => ({}));
   if (!response.ok) {
-    throw new ApiError(response.status, data.error ?? 'error', data.message ?? 'Something went wrong. Please try again.');
+    const rejected = (response.status === 401 || response.status === 403) && !data.error;
+    throw new ApiError(response.status, data.error ?? 'error', data.message ?? 'Something went wrong. Please try again.', rejected);
   }
   return data as T;
 }
@@ -58,4 +72,10 @@ export interface Profile {
   commsOptIn: boolean;
   commsUpdatedAt: string | null;
   createdAt: string;
+}
+
+/** What `GET /api/me` answers. */
+export interface Me {
+  sub: string;
+  permissions: string[];
 }
