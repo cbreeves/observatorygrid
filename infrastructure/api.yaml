@@ -587,6 +587,27 @@ Resources:
                   - cognito-idp:DeleteGroup
                   - cognito-idp:ListUsersInGroup
                 Resource: !ImportValue observatorygrid-user-pool-arn
+              - Sid: Users
+                Effect: Allow
+                # Find a user, read their groups and MFA, change their role
+                # membership, and sign them out everywhere (§9).
+                Action:
+                  - cognito-idp:ListUsers
+                  - cognito-idp:AdminGetUser
+                  - cognito-idp:AdminListGroupsForUser
+                  - cognito-idp:AdminAddUserToGroup
+                  - cognito-idp:AdminRemoveUserFromGroup
+                  - cognito-idp:AdminUserGlobalSignOut
+                Resource: !ImportValue observatorygrid-user-pool-arn
+              - Sid: SignOutEverywhere
+                Effect: Allow
+                # Deletes a user's session records, found through the by-sub index.
+                Action: dynamodb:DeleteItem
+                Resource: !GetAtt AuthTable.Arn
+              - Sid: SessionsByUser
+                Effect: Allow
+                Action: dynamodb:Query
+                Resource: !Sub ${AuthTable.Arn}/index/by-sub
               - Sid: AuthorizationData
                 Effect: Allow
                 # The only writer of AuthzTable. ConditionCheckItem: audited
@@ -757,7 +778,7 @@ Resources:
   AdminFunction:
     Type: AWS::Lambda::Function
     Properties:
-      Description: Admin API for permissions, roles, route requirements and the audit log
+      Description: Admin API for permissions, roles, users, route requirements and the audit log
       Runtime: nodejs24.x
       Architectures: [arm64]
       Handler: index.handler
@@ -771,6 +792,7 @@ Resources:
       Environment:
         Variables:
           AUTHZ_TABLE: !Ref AuthzTable
+          AUTH_TABLE: !Ref AuthTable
           USER_POOL_ID: !ImportValue observatorygrid-user-pool-id
           API_ID: !Ref HttpApi
           USAGE_TABLE: !Ref UsageTable
@@ -1103,6 +1125,54 @@ Resources:
     Properties:
       ApiId: !Ref HttpApi
       RouteKey: PUT /api/admin/routes/{routeKey}
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${AdminIntegration}
+  AdminSearchUsersRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: GET /api/admin/users
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${AdminIntegration}
+  AdminUserDetailRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: GET /api/admin/users/{sub}
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${AdminIntegration}
+  AdminSetUserRolesRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: PUT /api/admin/users/{sub}/roles
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${AdminIntegration}
+  AdminSetUserPermissionsRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: PUT /api/admin/users/{sub}/permissions
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${AdminIntegration}
+  AdminRevokeUserRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: POST /api/admin/users/{sub}/revoke
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${AdminIntegration}
+  AdminSignOutUserRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: POST /api/admin/users/{sub}/signout
       AuthorizationType: CUSTOM
       AuthorizerId: !Ref JweAuthorizer
       Target: !Sub integrations/${AdminIntegration}

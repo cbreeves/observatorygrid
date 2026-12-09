@@ -130,19 +130,91 @@ class FakeTable {
   }
 }
 
+interface FakeUser {
+  sub: string;
+  email: string;
+  name?: string;
+  status?: string;
+  mfa?: string[];
+  signedOut?: boolean;
+}
+
 class FakeCognito implements Sender {
+  /** Members are Cognito usernames. */
   groups = new Map<string, { description: string; members: string[] }>();
+  /** Username -> user. */
+  users = new Map<string, FakeUser>();
   calls: string[] = [];
+  inputs: Item[] = [];
   fail: Record<string, string> = {};
+  /** Fails a command only for this group (partial failures). */
+  failGroup: { command: string; group: string; error: string } | undefined;
+
+  attributes(username: string) {
+    const u = this.users.get(username);
+    const attrs = [{ Name: 'sub', Value: u?.sub ?? username }];
+    if (u) attrs.push({ Name: 'email', Value: u.email });
+    if (u?.name) attrs.push({ Name: 'name', Value: u.name });
+    return attrs;
+  }
+
+  cognitoUser(username: string) {
+    const u = this.users.get(username)!;
+    return { Username: username, UserStatus: u.status ?? 'CONFIRMED', Enabled: true, Attributes: this.attributes(username) };
+  }
+
+  groupsOf(username: string) {
+    return [...this.groups].filter(([, g]) => g.members.includes(username)).map(([n]) => n).sort();
+  }
 
   async send(cmd: unknown): Promise<unknown> {
     const name = (cmd as object).constructor.name;
     const input = (cmd as { input: Item }).input;
     this.calls.push(name);
+    this.inputs.push(input);
     if (this.fail[name]) throw awsError(this.fail[name]);
     const groupName = input.GroupName as string;
     const group = this.groups.get(groupName);
+    if (this.failGroup && this.failGroup.command === name && this.failGroup.group === groupName) throw awsError(this.failGroup.error);
+    const username = input.Username as string;
+    const user = this.users.get(username);
     switch (name) {
+      case 'ListUsersCommand': {
+        const m = /^(email|sub) (\^=|=) "([^"]*)"$/.exec(String(input.Filter));
+        assert.ok(m, `unexpected filter ${input.Filter}`);
+        const [, attr, op, value] = m;
+        const found = [...this.users]
+          .filter(([, u]) => {
+            const v = attr === 'email' ? u.email : u.sub;
+            return op === '=' ? v === value : v.startsWith(value);
+          })
+          .map(([n]) => this.cognitoUser(n));
+        return { Users: found.slice(0, (input.Limit as number) ?? 60) };
+      }
+      case 'AdminGetUserCommand':
+        if (!user) throw awsError('UserNotFoundException');
+        return { Username: username, UserMFASettingList: user.mfa, PreferredMfaSetting: user.mfa?.[0] };
+      case 'AdminListGroupsForUserCommand': {
+        if (!user) throw awsError('UserNotFoundException');
+        // One group per page, so the NextToken loop is exercised.
+        const all = this.groupsOf(username);
+        const i = input.NextToken ? Number(input.NextToken) : 0;
+        return { Groups: all.slice(i, i + 1).map((g) => ({ GroupName: g })), NextToken: i + 1 < all.length ? String(i + 1) : undefined };
+      }
+      case 'AdminAddUserToGroupCommand':
+        if (!user) throw awsError('UserNotFoundException');
+        if (!group) throw awsError('ResourceNotFoundException');
+        if (!group.members.includes(username)) group.members.push(username);
+        return {};
+      case 'AdminRemoveUserFromGroupCommand':
+        if (!user) throw awsError('UserNotFoundException');
+        if (!group) throw awsError('ResourceNotFoundException');
+        group.members = group.members.filter((m) => m !== username);
+        return {};
+      case 'AdminUserGlobalSignOutCommand':
+        if (!user) throw awsError('UserNotFoundException');
+        user.signedOut = true;
+        return {};
       case 'ListGroupsCommand': {
         // One group per page, so the NextToken loop is exercised.
         const all = [...this.groups.keys()].sort();
@@ -170,7 +242,9 @@ class FakeCognito implements Sender {
         return {};
       case 'ListUsersInGroupCommand':
         if (!group) throw awsError('ResourceNotFoundException');
-        return { Users: group.members.slice(0, (input.Limit as number) ?? 60).map((u) => ({ Username: u })) };
+        return {
+          Users: group.members.slice(0, (input.Limit as number) ?? 60).map((u) => ({ Username: u, Attributes: this.attributes(u) })),
+        };
       default:
         throw new Error(`unexpected Cognito command ${name}`);
     }
@@ -204,6 +278,7 @@ let table: FakeTable;
 let cognito: FakeCognito;
 let apigw: FakeApiGateway;
 let handler: ReturnType<typeof createHandler>;
+let sessionsDeleted: string[];
 
 const realLog = console.log;
 const realError = console.error;
@@ -214,6 +289,7 @@ beforeEach(() => {
   table = new FakeTable();
   cognito = new FakeCognito();
   apigw = new FakeApiGateway();
+  sessionsDeleted = [];
   let clock = NOW;
   const deps: AdminDeps = {
     db: table.client,
@@ -223,6 +299,9 @@ beforeEach(() => {
     userPoolId: 'pool',
     apigw,
     apiId: 'api1',
+    deleteSessions: async (sub) => {
+      sessionsDeleted.push(sub);
+    },
     // Each call (here and in the store) moves a millisecond on, so audit entries are ordered.
     clock: () => clock++,
   };
@@ -240,8 +319,13 @@ beforeEach(() => {
   table.put({ pk: 'ROUTE#GET /api/admin/roles', sk: 'META', permissions: new Set(['admin']) });
   table.put({ pk: 'ROUTE#POST /api/observations', sk: 'META', permissions: new Set(['observations:submit']) });
   table.put({ pk: 'ROUTE#GET /api/admin/old', sk: 'META', permissions: new Set(['admin']) });
-  cognito.groups.set('admin', { description: 'Administrators', members: [ADMIN_SUB] });
-  cognito.groups.set('observers', { description: 'Observers', members: ['u3'] });
+  cognito.groups.set('admin', { description: 'Administrators', members: ['root'] });
+  cognito.groups.set('observers', { description: 'Observers', members: ['u3-name'] });
+  // Usernames differ from subs, as for social sign-in: the API maps one to the other.
+  cognito.users.set('root', { sub: ADMIN_SUB, email: 'root@example.test', name: 'Root', mfa: ['SOFTWARE_TOKEN_MFA'] });
+  cognito.users.set('u2-name', { sub: 'u2', email: 'ada@example.test', name: 'Ada' });
+  cognito.users.set('u3-name', { sub: 'u3', email: 'adam@example.test' });
+  cognito.users.set('google_u4', { sub: 'u4', email: 'bea@example.test', status: 'EXTERNAL_PROVIDER' });
   cognito.groups.set('empty', { description: 'Nobody yet', members: [] });
   apigw.routes = [
     jwe('GET /api/profile'),
@@ -303,9 +387,14 @@ function assertNoChange() {
 const allRoutes = Object.keys(adminRoutes(() => { throw new Error('not called'); }));
 
 test('every admin route requires admin in code, even if the authorizer let the request through', async () => {
-  assert.equal(allRoutes.length, 12);
+  assert.equal(allRoutes.length, 18);
   for (const key of allRoutes) {
-    const r = await call(key, { permissions: 'authenticated observations:submit', path: { name: 'x', role: 'x', routeKey: 'x' }, body: {} });
+    const r = await call(key, {
+      permissions: 'authenticated observations:submit',
+      path: { name: 'x', role: 'x', routeKey: 'x', sub: 'u2' },
+      query: { q: 'a' },
+      body: {},
+    });
     assert.equal(r.status, 403, key);
     assert.equal(r.body.error, 'forbidden');
   }
@@ -733,4 +822,302 @@ test('GET audit refuses a bad month, limit or cursor', async () => {
   const r = await call('GET /api/admin/audit', { query: { month: '2026-12', cursor: other } });
   assert.equal(r.status, 400);
   assert.equal(r.body.error, 'invalid_cursor');
+});
+
+// ------------------------------------------------------------ users
+
+const NOW_SECONDS = Math.floor(NOW / 1000);
+
+/** The user's tokensValidAfter, as the authorizer reads it (epoch seconds). */
+function tokensValidAfter(sub: string) {
+  return table.find(`USER#${sub}`, 'META')?.tokensValidAfter as number | undefined;
+}
+
+test('GET users searches by email prefix (at most 20) and returns sub, email, name and status', async () => {
+  const r = await call('GET /api/admin/users', { query: { q: 'Ada' } });
+  assert.equal(r.status, 200);
+  assert.deepEqual(r.body.users, [
+    { sub: 'u2', email: 'ada@example.test', name: 'Ada', status: 'CONFIRMED', enabled: true },
+    { sub: 'u3', email: 'adam@example.test', name: null, status: 'CONFIRMED', enabled: true },
+  ]);
+  const listUsers = cognito.inputs[cognito.calls.indexOf('ListUsersCommand')];
+  assert.equal(listUsers.Filter, 'email ^= "ada"');
+  assert.equal(listUsers.Limit, 20);
+  assert.equal(listUsers.UserPoolId, 'pool');
+  // The Cognito username is never returned.
+  assert.ok(!JSON.stringify(r.body).includes('u2-name'));
+  assertNoChange();
+});
+
+test('GET users refuses a missing, overlong or filter-breaking q', async () => {
+  for (const q of [undefined, '', '   ', 'a'.repeat(101), 'a"', 'a\\', 'a"; sub ^= "', 'a\nb']) {
+    const r = await call('GET /api/admin/users', { query: q === undefined ? undefined : { q } });
+    assert.equal(r.status, 400, JSON.stringify(q));
+    assert.equal(r.body.error, 'invalid_q');
+  }
+  assert.ok(!cognito.calls.includes('ListUsersCommand'));
+});
+
+test('GET users/{sub} returns groups, direct and effective permissions, and MFA status', async () => {
+  cognito.groups.get('observers')!.members.push('u2-name');
+  table.put({ pk: 'ROLE#observers', sk: 'PERM#telescopes:manage' });
+  const r = await call('GET /api/admin/users/{sub}', { path: { sub: 'u2' } });
+  assert.equal(r.status, 200);
+  assert.deepEqual(r.body, {
+    sub: 'u2',
+    email: 'ada@example.test',
+    name: 'Ada',
+    status: 'CONFIRMED',
+    enabled: true,
+    roles: ['observers'],
+    directPermissions: ['observations:submit'],
+    effectivePermissions: ['authenticated', 'observations:submit', 'telescopes:manage'],
+    mfa: { enabled: false, methods: [], preferred: null },
+  });
+  // AdminGetUser and AdminListGroupsForUser are called with the username, not the sub.
+  for (const name of ['AdminGetUserCommand', 'AdminListGroupsForUserCommand']) {
+    assert.equal(cognito.inputs[cognito.calls.indexOf(name)].Username, 'u2-name');
+  }
+
+  const admin = await call('GET /api/admin/users/{sub}', { path: { sub: ADMIN_SUB } });
+  assert.deepEqual(admin.body.roles, ['admin']);
+  assert.deepEqual(admin.body.effectivePermissions, ['admin', 'authenticated']);
+  assert.deepEqual(admin.body.mfa, { enabled: true, methods: ['SOFTWARE_TOKEN_MFA'], preferred: 'SOFTWARE_TOKEN_MFA' });
+});
+
+test('GET users/{sub} pages through many groups', async () => {
+  for (const g of ['a1', 'a2', 'a3']) cognito.groups.set(g, { description: g, members: ['u3-name'] });
+  const r = await call('GET /api/admin/users/{sub}', { path: { sub: 'u3' } });
+  assert.deepEqual(r.body.roles, ['a1', 'a2', 'a3', 'observers']);
+});
+
+test('user routes answer 404 for an unknown sub and 400 for a malformed one', async () => {
+  const routes: [string, unknown][] = [
+    ['GET /api/admin/users/{sub}', undefined],
+    ['PUT /api/admin/users/{sub}/roles', { roles: [] }],
+    ['PUT /api/admin/users/{sub}/permissions', { permissions: [] }],
+    ['POST /api/admin/users/{sub}/revoke', undefined],
+    ['POST /api/admin/users/{sub}/signout', undefined],
+  ];
+  for (const [key, body] of routes) {
+    const missing = await call(key, { path: { sub: 'nobody' }, body });
+    assert.equal(missing.status, 404, key);
+    assert.equal(missing.body.error, 'not_found');
+    const malformed = await call(key, { path: { sub: 'x" or sub ^= "' }, body });
+    assert.equal(malformed.status, 400, key);
+    assert.equal(malformed.body.error, 'invalid_sub');
+  }
+  assertNoChange();
+  assert.deepEqual(sessionsDeleted, []);
+});
+
+test('PUT users/{sub}/roles adds and removes groups in Cognito, sets tokensValidAfter, and audits it', async () => {
+  cognito.groups.set('researchers', { description: 'Research', members: ['u3-name'] });
+  const r = await call('PUT /api/admin/users/{sub}/roles', { path: { sub: 'u3' }, body: { roles: ['empty', 'researchers', 'empty'] } });
+  assert.equal(r.status, 200);
+  assert.deepEqual(r.body, { sub: 'u3', roles: ['empty', 'researchers'] });
+  assert.deepEqual(cognito.groupsOf('u3-name'), ['empty', 'researchers']);
+  assert.equal(tokensValidAfter('u3'), NOW_SECONDS);
+  // The new tokensValidAfter is in the audited transaction.
+  assert.ok(table.transactions.at(-1)!.some((op) => ((op.Update as Item | undefined)?.Key as Item | undefined)?.pk === 'USER#u3'));
+  const entry = lastAudit();
+  assert.equal(entry.action, 'user.roles.set');
+  assert.equal(entry.target, 'USER#u3');
+  assert.equal(entry.targetSub, 'u3');
+  assert.deepEqual(entry.before, { roles: ['observers', 'researchers'] });
+  assert.deepEqual(entry.after, { roles: ['empty', 'researchers'] });
+  // Removals go first, then additions; each with the user's username.
+  const changes = cognito.calls
+    .map((c, i) => [c, cognito.inputs[i]] as const)
+    .filter(([c]) => c === 'AdminRemoveUserFromGroupCommand' || c === 'AdminAddUserToGroupCommand');
+  assert.deepEqual(changes.map(([c, i]) => [c, i.GroupName, i.Username]), [
+    ['AdminRemoveUserFromGroupCommand', 'observers', 'u3-name'],
+    ['AdminAddUserToGroupCommand', 'empty', 'u3-name'],
+  ]);
+});
+
+test('PUT users/{sub}/roles with no change writes nothing and leaves tokensValidAfter alone', async () => {
+  const r = await call('PUT /api/admin/users/{sub}/roles', { path: { sub: 'u3' }, body: { roles: ['observers'] } });
+  assert.equal(r.status, 200);
+  assert.deepEqual(r.body.roles, ['observers']);
+  assertNoChange();
+  assert.equal(tokensValidAfter('u3'), undefined);
+});
+
+test('PUT users/{sub}/roles refuses unknown and invalid roles before changing anything', async () => {
+  const unknown = await call('PUT /api/admin/users/{sub}/roles', { path: { sub: 'u3' }, body: { roles: ['observers', 'ghosts'] } });
+  assert.equal(unknown.status, 404);
+  for (const body of [{}, { roles: 'observers' }, { roles: ['bad name'] }, { roles: [7] }, { roles: Array.from({ length: 51 }, (_, i) => `r${i}`) }]) {
+    const r = await call('PUT /api/admin/users/{sub}/roles', { path: { sub: 'u3' }, body });
+    assert.equal(r.status, 400, JSON.stringify(body).slice(0, 60));
+    assert.equal(r.body.error, 'invalid_roles');
+  }
+  assert.ok(!cognito.calls.includes('AdminAddUserToGroupCommand'));
+  assert.ok(!cognito.calls.includes('AdminRemoveUserFromGroupCommand'));
+  assertNoChange();
+});
+
+test('PUT users/{sub}/roles refuses removing the last member of admin', async () => {
+  cognito.groups.get('admin')!.members = ['u2-name'];
+  const r = await call('PUT /api/admin/users/{sub}/roles', { path: { sub: 'u2' }, body: { roles: [] } });
+  assert.equal(r.status, 409);
+  assert.equal(r.body.error, 'last_admin');
+  assert.deepEqual(cognito.groupsOf('u2-name'), ['admin']);
+  assertNoChange();
+});
+
+test('PUT users/{sub}/roles lets an admin remove another admin while one remains', async () => {
+  cognito.groups.get('admin')!.members.push('u2-name');
+  const r = await call('PUT /api/admin/users/{sub}/roles', { path: { sub: 'u2' }, body: { roles: ['observers'] } });
+  assert.equal(r.status, 200);
+  assert.deepEqual(cognito.groupsOf('u2-name'), ['observers']);
+  assert.deepEqual(cognito.groups.get('admin')!.members, ['root']);
+  assert.equal(lastAudit().action, 'user.roles.set');
+});
+
+test('PUT users/{sub}/roles refuses an admin removing their own admin role, even with other admins', async () => {
+  cognito.groups.get('admin')!.members.push('u2-name');
+  const r = await call('PUT /api/admin/users/{sub}/roles', { path: { sub: ADMIN_SUB }, body: { roles: ['observers'] } });
+  assert.equal(r.status, 409);
+  assert.equal(r.body.error, 'self_lockout');
+  assert.deepEqual(cognito.groupsOf('root'), ['admin']);
+  assertNoChange();
+  // Adding a role to yourself is fine.
+  const add = await call('PUT /api/admin/users/{sub}/roles', { path: { sub: ADMIN_SUB }, body: { roles: ['admin', 'observers'] } });
+  assert.equal(add.status, 200);
+  assert.deepEqual(cognito.groupsOf('root'), ['admin', 'observers']);
+});
+
+test('PUT users/{sub}/roles: a partial Cognito failure reports what was applied and audits only that', async () => {
+  cognito.groups.set('researchers', { description: 'Research', members: [] });
+  cognito.failGroup = { command: 'AdminAddUserToGroupCommand', group: 'researchers', error: 'TooManyRequestsException' };
+  // Remove observers (succeeds), add empty (succeeds), add researchers (fails).
+  const r = await call('PUT /api/admin/users/{sub}/roles', { path: { sub: 'u3' }, body: { roles: ['empty', 'researchers'] } });
+  assert.equal(r.status, 502);
+  assert.equal(r.body.error, 'partial_failure');
+  assert.deepEqual(r.body.applied, { added: ['empty'], removed: ['observers'] });
+  assert.deepEqual(r.body.failed, { role: 'researchers', change: 'add', error: 'TooManyRequestsException' });
+  assert.deepEqual(r.body.roles, ['empty']);
+  assert.deepEqual(cognito.groupsOf('u3-name'), ['empty']);
+  // What did change is recorded, and takes effect on the user's next call.
+  const entry = lastAudit();
+  assert.deepEqual(entry.before, { roles: ['observers'] });
+  assert.deepEqual(entry.after, { roles: ['empty'], incomplete: true });
+  assert.equal(tokensValidAfter('u3'), NOW_SECONDS);
+});
+
+test('PUT users/{sub}/roles: a failure of the first Cognito change applies nothing and records nothing', async () => {
+  cognito.fail.AdminRemoveUserFromGroupCommand = 'TooManyRequestsException';
+  const r = await call('PUT /api/admin/users/{sub}/roles', { path: { sub: 'u3' }, body: { roles: ['empty'] } });
+  assert.equal(r.status, 500);
+  assert.deepEqual(cognito.groupsOf('u3-name'), ['observers']);
+  assertNoChange();
+  assert.equal(tokensValidAfter('u3'), undefined);
+});
+
+test('PUT users/{sub}/permissions sets direct grants with an audit entry, without touching tokensValidAfter', async () => {
+  const r = await call('PUT /api/admin/users/{sub}/permissions', { path: { sub: 'u2' }, body: { permissions: ['telescopes:manage'] } });
+  assert.equal(r.status, 200);
+  assert.deepEqual(r.body, { sub: 'u2', permissions: ['telescopes:manage'] });
+  assert.ok(table.find('USER#u2', 'PERM#telescopes:manage'));
+  assert.equal(table.find('USER#u2', 'PERM#observations:submit'), undefined);
+  assert.equal(table.find('USER#u2', 'PERM#telescopes:manage')!.grantedBy, ADMIN_SUB);
+  assert.equal(tokensValidAfter('u2'), undefined);
+  const entry = lastAudit();
+  assert.equal(entry.action, 'user.permissions.set');
+  assert.equal(entry.targetSub, 'u2');
+  assert.deepEqual(entry.before, { permissions: ['observations:submit'] });
+  assert.deepEqual(entry.after, { permissions: ['telescopes:manage'] });
+  assert.ok(!cognito.calls.some((c) => c.startsWith('AdminAdd') || c.startsWith('AdminRemove')));
+});
+
+test('PUT users/{sub}/permissions refuses unknown, invalid and ungrantable permissions', async () => {
+  for (const [permissions, error] of [
+    [['ghost:read'], 'unknown_permission'],
+    [['Bad Name'], 'invalid_permission'],
+    [['authenticated'], 'reserved_permission'],
+    ['admin', 'invalid_permissions'],
+  ] as const) {
+    const r = await call('PUT /api/admin/users/{sub}/permissions', { path: { sub: 'u2' }, body: { permissions } });
+    assert.equal(r.status, 400, JSON.stringify(permissions));
+    assert.equal(r.body.error, error);
+  }
+  assertNoChange();
+});
+
+test('PUT users/{sub}/permissions refuses an admin removing their own admin grant', async () => {
+  table.put({ pk: `USER#${ADMIN_SUB}`, sk: 'PERM#admin' });
+  const r = await call('PUT /api/admin/users/{sub}/permissions', { path: { sub: ADMIN_SUB }, body: { permissions: [] } });
+  assert.equal(r.status, 409);
+  assert.equal(r.body.error, 'self_lockout');
+  assert.ok(table.find(`USER#${ADMIN_SUB}`, 'PERM#admin'));
+  assertNoChange();
+  // Another admin's direct admin grant can be removed (they keep the role or not; the role floor is separate).
+  table.put({ pk: 'USER#u2', sk: 'PERM#admin' });
+  const other = await call('PUT /api/admin/users/{sub}/permissions', { path: { sub: 'u2' }, body: { permissions: ['observations:submit'] } });
+  assert.equal(other.status, 200);
+  assert.equal(table.find('USER#u2', 'PERM#admin'), undefined);
+});
+
+test('PUT users/{sub}/permissions: a permission retired meanwhile cancels the transaction (409)', async () => {
+  const real = table.send.bind(table);
+  table.send = async (cmd: unknown) => {
+    if (cmd instanceof TransactWriteCommand) table.items = table.items.filter((i) => i.pk !== 'PERM#telescopes:manage');
+    return real(cmd);
+  };
+  const r = await call('PUT /api/admin/users/{sub}/permissions', { path: { sub: 'u2' }, body: { permissions: ['telescopes:manage'] } });
+  assert.equal(r.status, 409);
+  assert.equal(table.find('USER#u2', 'PERM#telescopes:manage'), undefined);
+  assert.ok(table.find('USER#u2', 'PERM#observations:submit'));
+});
+
+test('POST users/{sub}/revoke sets tokensValidAfter to now, with an audit entry', async () => {
+  table.put({ pk: 'USER#u3', sk: 'META', tokensValidAfter: 1 });
+  const r = await call('POST /api/admin/users/{sub}/revoke', { path: { sub: 'u3' } });
+  assert.equal(r.status, 200);
+  assert.deepEqual(r.body, { sub: 'u3', revoked: true });
+  assert.equal(tokensValidAfter('u3'), NOW_SECONDS);
+  const entry = lastAudit();
+  assert.equal(entry.action, 'user.revoke');
+  assert.equal(entry.targetSub, 'u3');
+  // Revoking leaves the session alone: the user re-tokens invisibly.
+  assert.ok(!cognito.calls.includes('AdminUserGlobalSignOutCommand'));
+  assert.deepEqual(sessionsDeleted, []);
+});
+
+test('POST users/{sub}/signout signs out of Cognito, deletes every session and ends current tokens', async () => {
+  const r = await call('POST /api/admin/users/{sub}/signout', { path: { sub: 'u4' } });
+  assert.equal(r.status, 200);
+  assert.deepEqual(r.body, { sub: 'u4', signedOut: true });
+  assert.equal(cognito.users.get('google_u4')!.signedOut, true);
+  assert.equal(cognito.inputs[cognito.calls.indexOf('AdminUserGlobalSignOutCommand')].Username, 'google_u4');
+  assert.deepEqual(sessionsDeleted, ['u4']);
+  assert.equal(tokensValidAfter('u4'), NOW_SECONDS);
+  const entry = lastAudit();
+  assert.equal(entry.action, 'user.signout');
+  assert.equal(entry.targetSub, 'u4');
+});
+
+test('POST users/{sub}/signout refuses signing yourself out through the admin API', async () => {
+  const r = await call('POST /api/admin/users/{sub}/signout', { path: { sub: ADMIN_SUB } });
+  assert.equal(r.status, 409);
+  assert.equal(r.body.error, 'self_signout');
+  assert.ok(!cognito.calls.includes('AdminUserGlobalSignOutCommand'));
+  assert.deepEqual(sessionsDeleted, []);
+  assertNoChange();
+});
+
+test('POST users/{sub}/signout: a Cognito failure stops before the sessions are deleted', async () => {
+  cognito.fail.AdminUserGlobalSignOutCommand = 'TooManyRequestsException';
+  const r = await call('POST /api/admin/users/{sub}/signout', { path: { sub: 'u4' } });
+  assert.equal(r.status, 500);
+  assert.deepEqual(sessionsDeleted, []);
+  assertNoChange();
+});
+
+test('user changes appear in the audit log with their target sub', async () => {
+  await call('POST /api/admin/users/{sub}/revoke', { path: { sub: 'u2' } });
+  const r = await call('GET /api/admin/audit');
+  assert.equal(r.body.entries[0].action, 'user.revoke');
+  assert.equal(r.body.entries[0].targetSub, 'u2');
 });
