@@ -36,7 +36,7 @@ function ItemControl({ def, id, draft, set, error }: { def: FieldDef; id: string
     );
   } else control = <input type="text" inputMode={def.type === 'num' ? 'decimal' : undefined} value={value} onChange={(e) => set(def.key, e.target.value)} />;
   return (
-    <Field id={id} label={def.label} hint={def.unit ? <>{def.hint ? `${def.hint} ` : ''}<span className="unit">{def.unit}</span></> : def.hint} error={error}>
+    <Field id={id} label={def.label} tip={def.tip} hint={def.unit ? <>{def.hint ? `${def.hint} ` : ''}<span className="unit">{def.unit}</span></> : def.hint} error={error}>
       {control}
     </Field>
   );
