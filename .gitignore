@@ -164,6 +164,8 @@ crash.*.log
 tickets/runs/
 .worktrees/
 tools/.venv/
+local-infra/.venv/
+local-infra/.generated/
 __pycache__/
 
 # macOS Finder metadata
