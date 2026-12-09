@@ -79,6 +79,10 @@ M4 Feature flags  docs/design/feature-flags.md
                   T-025+T-005 ─► T-027 Admin API: flags (opus) ─► T-028 Features tab (+T-026)
                   T-025+T-026+T-018+T-021 ─► T-029 Flag usage counting and researchers
                   Deploys wait for flags: T-009 (+T-028, T-029), T-016 (+T-029), T-024 (+T-029)
+M5 Local infra    docs/design/local-infra.md
+                  T-030 Docker access (human) ─► T-031 Emulator spike (opus) ─► T-032 Foundation: SAM, emulators, generator
+                  T-032+T-029 ─► T-033 Seeding + token-verification settings (opus) ─► T-034 Site, mailbox, metrics, smoke
+                  T-034 ─► T-035 Run it locally (human)
 ```
 The scheduler waits for every running ticket, including ones it did not launch, and only one scheduler runs at a time; a second `parallel` exits, since the running one picks up newly committed tickets by itself.
 

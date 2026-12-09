@@ -1,0 +1,53 @@
+---
+id: T-034
+title: Local site, mailbox, metrics and smoke test
+milestone: M5 Local infrastructure
+status: todo
+depends: [T-033]
+size: M
+model: sonnet
+human_input: none
+---
+# T-034: Local site, mailbox, metrics and smoke test
+
+## Goal
+`local-infra/up.sh` also serves the site with the same security headers as production, captured mail can be read, the Usage tab has data, and one command checks the whole local stack end to end.
+
+## Background
+Design: `docs/design/local-infra.md` §2 (hosting, SES, CloudWatch rows), §6 (scripts, cookies), §7 (smoke test).
+
+## Scope
+1. **Site dev server:** a Vite config used for local runs (for example `site/vite.local.config.ts`, or a mode of the existing config). It sets:
+   - `/api` proxied to `http://127.0.0.1:3000`;
+   - response headers from `.generated/csp.json` (the CSP and security headers in `hosting.yaml`), so CSP violations show up locally;
+   - the SPA fallback.
+   `up.sh` starts it on :5173. `up.sh --https` serves HTTPS with a locally trusted certificate if `mkcert` is available, and otherwise explains how.
+2. **`local-infra/mail.sh`:** lists captured emails (newest first), and shows one with `mail.sh <n>`.
+3. **Synthetic Lambda metrics:** `seed.py` (T-033) gains `--metrics`, run by `up.sh`. It puts 7 days of plausible per-minute invocations, durations and errors for each function, so the Usage tab's Lambda charts have data, labelled synthetic in the README.
+4. **`local-infra/smoke.sh`:** the checks in §7, each printing ok/FAILED, with a non-zero exit on any failure.
+5. **`local-infra/README.md`:**
+   - prerequisites;
+   - the commands;
+   - the users;
+   - what isn't simulated (§2: IAM, social sign-in, edge);
+   - the MFA fallback if any;
+   - browser notes (cookies);
+   - how to add things: nothing, for routes and tables (generated); seeds in `deploy.py` for authorization data.
+6. Root `README.md`: a line pointing to `local-infra/`.
+
+## Acceptance criteria
+- [ ] Site on :5173 talks to the local API; CSP headers present (`curl -I`).
+- [ ] `mail.sh` shows a decision email after the smoke test's approval.
+- [ ] `smoke.sh` passes on a fresh `reset.sh`.
+- [ ] `tools/ci.sh` passes.
+
+## Verify
+```bash
+local-infra/reset.sh && local-infra/up.sh & sleep 180; local-infra/smoke.sh; local-infra/down.sh
+tools/ci.sh
+```
+
+## Follow-ups
+-
+
+## Progress log
