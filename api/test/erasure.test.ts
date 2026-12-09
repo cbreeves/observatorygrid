@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { DeleteContactCommand } from '@aws-sdk/client-sesv2';
 import { AdminDeleteUserCommand, AdminUserGlobalSignOutCommand } from '@aws-sdk/client-cognito-identity-provider';
-import { DeleteCommand, QueryCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb';
+import { DeleteCommand, ExecuteStatementCommand, QueryCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb';
 import type { DocClient } from '../src/lib/authz.ts';
 import { ERASERS, eraseUser, replaceSub, type ErasureDeps, type ErasureSubject } from '../src/lib/erasure.ts';
 
@@ -10,6 +10,8 @@ type Item = Record<string, unknown>;
 
 const SUB = '0f1e2d3c-aaaa-4bbb-8ccc-111111111111';
 const OTHER = '9a8b7c6d-dddd-4eee-8fff-222222222222';
+/** An applicant whose application the erased user reviewed. */
+const THIRD = '5e5e5e5e-eeee-4fff-8aaa-333333333333';
 const EMAIL = 'erased@example.test';
 const OTHER_EMAIL = 'kept@example.test';
 const USER: ErasureSubject = { sub: SUB, username: 'google_1234', email: EMAIL };
@@ -46,6 +48,8 @@ class World {
   failAfter = 0;
   /** Runs before an UpdateCommand is applied (to simulate a concurrent writer). */
   beforeUpdate: ((input: Item) => void) | undefined;
+  /** Runs before a PartiQL statement is applied (to simulate a concurrent writer). */
+  beforeStatement: ((input: Item) => void) | undefined;
 
   constructor() {
     this.seed();
@@ -67,6 +71,8 @@ class World {
       { pk: `USER#${SUB}`, sk: 'PERM#observations:write', grantedAt: '2026-11-01T00:00:00Z', grantedBy: OTHER },
       { pk: `USER#${OTHER}`, sk: 'PERM#admin', grantedAt: '2026-10-01T00:00:00Z', grantedBy: 'bootstrap' },
       { pk: 'PERM#admin', sk: 'META', description: 'Admin' },
+      // Metadata the erased user wrote as an admin, next to metadata others wrote.
+      ...METADATA.map((i) => structuredClone(i)),
       // The erased user as actor, as target, as both, and inside before/after.
       audit('2026-11', '2026-11-01T10:00:00.000Z#1', { actorSub: SUB, action: 'permission.create', target: 'PERM#x', after: { description: 'x' } }),
       audit('2026-11', '2026-11-02T10:00:00.000Z#2', {
@@ -79,6 +85,18 @@ class World {
       }),
       audit('2026-12', '2026-12-01T10:00:00.000Z#3', { actorSub: SUB, action: 'role.create', target: 'ROLE#r', targetSub: SUB }),
       audit('2026-12', '2026-12-02T10:00:00.000Z#4', { actorSub: SUB, action: 'role.describe', target: 'ROLE#r', before: { description: 'a' }, after: { description: 'b' } }),
+      audit('2026-12', '2026-12-04T10:00:00.000Z#6', { actorSub: SUB, action: 'permission.describe', target: 'PERM#y' }),
+      audit('2026-12', '2026-12-04T11:00:00.000Z#7', { actorSub: SUB, action: 'role.permissions.set', target: 'ROLE#r' }),
+      audit('2026-12', '2026-12-04T12:00:00.000Z#8', { actorSub: SUB, action: 'user.permissions.set', target: `USER#${OTHER}`, targetSub: OTHER }),
+      audit('2026-12', '2026-12-04T13:00:00.000Z#9', { actorSub: SUB, action: 'route.permissions.set', target: 'ROUTE#GET /api/y' }),
+      audit('2026-12', '2026-12-04T14:00:00.000Z#10', { actorSub: SUB, action: 'flag.set', target: 'FLAG#beta' }),
+      // Later overwritten by OTHER (entry #5), and a permission since retired: nothing to rewrite.
+      audit('2026-12', '2026-12-02T09:00:00.000Z#11', { actorSub: SUB, action: 'route.permissions.set', target: 'ROUTE#GET /api/x' }),
+      audit('2026-12', '2026-12-04T15:00:00.000Z#12', { actorSub: SUB, action: 'permission.retire', target: 'PERM#gone' }),
+      // Decisions as a reviewer: on THIRD's application, and on one whose applicant has since been erased.
+      audit('2026-12', '2026-12-05T10:00:00.000Z#13', { actorSub: SUB, action: 'researcher.reject', target: 'APPLICATION#app-3', targetSub: THIRD }),
+      audit('2026-12', '2026-12-06T10:00:00.000Z#14', { actorSub: SUB, action: 'researcher.resubmission', target: 'APPLICATION#app-3', targetSub: THIRD }),
+      audit('2026-12', '2026-12-06T11:00:00.000Z#15', { actorSub: SUB, action: 'researcher.approve', target: 'APPLICATION#app-gone' }),
       // Someone else's entry, which erasure must leave exactly as it is.
       audit('2026-12', '2026-12-03T10:00:00.000Z#5', { actorSub: OTHER, action: 'route.permissions.set', target: 'ROUTE#GET /api/x', before: { permissions: [] } }),
     );
@@ -90,6 +108,7 @@ class World {
       { pk: `USER#${SUB}`, sk: `${app}#D#2026-12-02T00:00:00.000Z`, decision: 'reject', reviewerSub: OTHER, message: 'm', note: 'n' },
       { pk: `USER#${SUB}`, sk: 'OPEN', applicationSk: app },
       { pk: `USER#${OTHER}`, sk: 'APP#2026-12-03T00:00:00.000Z#app-2', id: 'app-2', sub: OTHER, status: 'pending' },
+      ...DECISIONS.map((i) => structuredClone(i)),
     );
     this.cognitoUsers.add(USER.username).add('other');
     this.contacts.add(EMAIL).add(OTHER_EMAIL);
@@ -149,6 +168,10 @@ class World {
   async db(cmd: unknown): Promise<unknown> {
     this.#record({ store: 'db', cmd });
     const input = (cmd as { input: Item }).input;
+    if (cmd instanceof ExecuteStatementCommand) {
+      this.beforeStatement?.(input);
+      return this.statement(input);
+    }
     const table = String(input.TableName);
     assert.ok(this.tables[table], `unknown table ${table}`);
     if (cmd instanceof QueryCommand) return this.query(table, input);
@@ -173,8 +196,13 @@ class World {
     let order: (i: Item) => string;
     const index = input.IndexName as string | undefined;
     if (index) {
-      const expected: Record<string, string> = { 'auth/by-sub': 'sub', 'authz/audit-by-actor': 'actorSub', 'authz/audit-by-target': 'targetSub' };
-      const attr = expected[`${table}/${index}`];
+      const indexed: Record<string, string> = {
+        'auth/by-sub': 'sub',
+        'authz/audit-by-actor': 'actorSub',
+        'authz/audit-by-target': 'targetSub',
+        'applications/by-id': 'id',
+      };
+      const attr = indexed[`${table}/${index}`];
       assert.ok(attr, `unexpected index ${table}/${index}`);
       const m = /^(#?\w+) = (:\w+)$/.exec(expr);
       assert.ok(m && (names[m[1]] ?? m[1]) === attr, `unexpected ${index} condition ${expr}`);
@@ -185,9 +213,11 @@ class World {
       matches = matches.map((i) => Object.fromEntries(keep.filter((k) => k in i).map((k) => [k, i[k]])));
     } else {
       assert.ok(table === 'authz' || table === 'applications', `unexpected query on ${table}`);
-      const m = /^pk = (:\w+)(?: AND sk = (:\w+))?$/.exec(expr);
+      const m = /^pk = (:\w+)(?: AND (?:sk = (:\w+)|begins_with\(sk, (:\w+)\)))?$/.exec(expr);
       assert.ok(m, `unexpected condition ${expr}`);
-      matches = this.tables[table].filter((i) => i.pk === values[m[1]] && (!m[2] || i.sk === values[m[2]]));
+      matches = this.tables[table].filter(
+        (i) => i.pk === values[m[1]] && (!m[2] || i.sk === values[m[2]]) && (!m[3] || String(i.sk).startsWith(String(values[m[3]]))),
+      );
       order = (i) => String(i.sk);
       if (input.ProjectionExpression) {
         const keep = String(input.ProjectionExpression).split(/,\s*/);
@@ -246,6 +276,31 @@ class World {
     return input.ReturnValues === 'ALL_NEW' ? { Attributes: { ...item } } : {};
   }
 
+  /**
+   * PartiQL UPDATE, only in the one shape erasure uses, and only within what
+   * the auth function's IAM policy allows (api.yaml ErasureMetadataRewrite,
+   * ErasureReviewerRewrite). Like DynamoDB, it never creates an item: a WHERE
+   * that matches nothing is a ConditionalCheckFailedException.
+   */
+  statement(input: Item) {
+    const m = /^UPDATE "(\w+)" SET "(\w+)" = \? WHERE "pk" = \? AND "sk" = \? AND "(\w+)" = \?$/.exec(String(input.Statement));
+    assert.ok(m, `unexpected statement ${input.Statement}`);
+    const [, table, attr, whereAttr] = m;
+    assert.equal(attr, whereAttr);
+    const [value, pk, sk, old] = input.Parameters as unknown[];
+    const allowed: Record<string, { prefixes: string[]; attributes: string[] }> = {
+      authz: { prefixes: ['PERM#', 'ROLE#', 'USER#', 'ROUTE#', 'FLAG#'], attributes: ['createdBy', 'grantedBy', 'updatedBy'] },
+      applications: { prefixes: ['USER#'], attributes: ['reviewerSub'] },
+    };
+    assert.ok(allowed[table], `no rewrite allowed on ${table}`);
+    assert.ok(allowed[table].prefixes.some((p) => String(pk).startsWith(p)), `no rewrite allowed in ${String(pk)}`);
+    assert.ok(allowed[table].attributes.includes(attr), `no rewrite allowed of ${attr}`);
+    const item = this.find(table, { pk, sk });
+    if (!item || item[attr] !== old) throw awsError('ConditionalCheckFailedException');
+    item[attr] = value;
+    return { Items: [] };
+  }
+
   auditEntries(): Item[] {
     return this.tables.authz.filter((i) => String(i.pk).startsWith('AUDIT#')).sort((a, b) => String(a.sk).localeCompare(String(b.sk)));
   }
@@ -258,6 +313,35 @@ class World {
 
 function audit(month: string, sk: string, fields: Item): Item {
   return { pk: `AUDIT#${month}`, sk, at: sk.slice(0, 24), ...fields };
+}
+
+const AT = '2026-12-04T10:00:00Z';
+/** AuthzTable items with createdBy/grantedBy/updatedBy, some written by the erased user. */
+const METADATA: Item[] = [
+  { pk: 'PERM#x', sk: 'META', description: 'x', createdAt: AT, createdBy: SUB, updatedAt: AT, updatedBy: OTHER },
+  { pk: 'PERM#y', sk: 'META', description: 'y', createdAt: AT, createdBy: OTHER, updatedAt: AT, updatedBy: SUB },
+  { pk: 'ROLE#r', sk: 'PERM#x', grantedAt: AT, grantedBy: SUB },
+  { pk: 'ROLE#r', sk: 'PERM#admin', grantedAt: AT, grantedBy: OTHER },
+  { pk: `USER#${OTHER}`, sk: 'PERM#x', grantedAt: AT, grantedBy: SUB },
+  { pk: 'ROUTE#GET /api/y', sk: 'META', permissions: new Set(['x']), updatedAt: AT, updatedBy: SUB },
+  { pk: 'ROUTE#GET /api/x', sk: 'META', permissions: new Set(['admin']), updatedAt: AT, updatedBy: OTHER },
+  { pk: 'FLAG#beta', sk: 'META', state: 'roles', roles: new Set(['r']), updatedAt: AT, updatedBy: SUB },
+];
+
+const APP3 = 'APP#2026-12-04T00:00:00.000Z#app-3';
+/** THIRD's application with decisions by the erased user and by OTHER. */
+const DECISIONS: Item[] = [
+  { pk: `USER#${THIRD}`, sk: APP3, id: 'app-3', sub: THIRD, status: 'rejected' },
+  { pk: `USER#${THIRD}`, sk: `${APP3}#D#2026-12-05T10:00:00.000Z`, at: '2026-12-05T10:00:00.000Z', decision: 'reject', reviewerSub: SUB, message: 'm', note: 'n' },
+  { pk: `USER#${THIRD}`, sk: `${APP3}#D#2026-12-06T10:00:00.000Z`, at: '2026-12-06T10:00:00.000Z', decision: 'resubmission', reviewerSub: SUB, resubmission: 'edit' },
+  { pk: `USER#${THIRD}`, sk: `${APP3}#D#2026-12-07T10:00:00.000Z`, at: '2026-12-07T10:00:00.000Z', decision: 'resubmission', reviewerSub: OTHER, resubmission: 'banned' },
+];
+
+/** `item` as erasure should leave it: the erased user's sub replaced by `pseudonym` in `attributes` only. */
+function expected(item: Item, pseudonym: string): Item {
+  const out = structuredClone(item);
+  for (const attr of ['createdBy', 'grantedBy', 'updatedBy', 'reviewerSub']) if (out[attr] === SUB) out[attr] = pseudonym;
+  return out;
 }
 
 /** Reads each store the way the application does, for one user. */
@@ -320,7 +404,7 @@ async function assertOtherUserUntouched(w: World) {
   const other = await lookups(w, OTHER, 'other', OTHER_EMAIL);
   assert.equal(other.profile?.email, OTHER_EMAIL);
   assert.deepEqual(other.sessions.map((s) => s.pk), ['SESSION#o']);
-  assert.deepEqual(other.authzUser.map((i) => i.sk), ['PERM#admin']);
+  assert.deepEqual(other.authzUser.map((i) => i.sk), ['PERM#admin', 'PERM#x']);
   assert.deepEqual(other.applications.map((i) => i.id), ['app-2']);
   assert.equal(other.cognitoUser, true);
   assert.equal(other.contact, true);
@@ -345,25 +429,40 @@ function pseudonymsIn(w: World): Set<string> {
 test('the erasers run in a fixed order', async () => {
   assert.deepEqual(
     ERASERS.map((e) => e.name),
-    ['authz-user', 'audit-pseudonymize', 'email-contact', 'profile', 'researcher-applications', 'cognito-user', 'sessions'],
+    ['authz-user', 'authz-metadata', 'reviewer-decisions', 'audit-pseudonymize', 'email-contact', 'profile', 'researcher-applications', 'cognito-user', 'sessions'],
   );
   assert.ok(Object.isFrozen(ERASERS));
 
-  // And eraseUser calls them in that order: the first call to each store.
+  // And eraseUser calls them in that order: the calls only one eraser makes.
+  // Audit reads and the pending pseudonym are shared by several, so skipped.
   const w = new World();
   await eraseUser(USER, w.deps());
-  const stage = (c: Call): string => {
+  const stage = (c: Call): string | undefined => {
     const input = (c.cmd as { input: Item }).input;
     if (c.store === 'ses') return 'email-contact';
     if (c.store === 'cognito') return 'cognito-user';
+    if (c.cmd instanceof ExecuteStatementCommand) return String(input.Statement).includes('"applications"') ? 'reviewer-decisions' : 'authz-metadata';
     if (input.TableName === 'profile') return 'profile';
-    if (input.TableName === 'applications') return 'researcher-applications';
-    if (input.TableName === 'auth') return input.IndexName === 'by-sub' || String((input.Key as Item | undefined)?.pk).startsWith('SESSION#') ? 'sessions' : 'audit-pseudonymize';
-    const pk = String((input.Key as Item | undefined)?.pk ?? (input.ExpressionAttributeValues as Item)[':pk'] ?? '');
-    return pk.startsWith('USER#') ? 'authz-user' : 'audit-pseudonymize';
+    if (input.TableName === 'applications') {
+      return input.IndexName === 'by-id' || String(input.KeyConditionExpression).includes('begins_with') ? 'reviewer-decisions' : 'researcher-applications';
+    }
+    const key = input.Key as Item | undefined;
+    if (input.TableName === 'auth') {
+      if (input.IndexName === 'by-sub' || String(key?.pk).startsWith('SESSION#')) return 'sessions';
+      return c.cmd instanceof DeleteCommand ? 'audit-pseudonymize' : undefined;
+    }
+    if (c.cmd instanceof UpdateCommand) return 'audit-pseudonymize';
+    if (c.cmd instanceof DeleteCommand) return 'authz-user';
+    if (input.IndexName) return undefined;
+    const pk = String((input.ExpressionAttributeValues as Item)[':pk']);
+    if (pk.startsWith('AUDIT#')) return undefined;
+    return pk === `USER#${SUB}` ? 'authz-user' : 'authz-metadata';
   };
   const seen: string[] = [];
-  for (const c of w.calls) if (seen.at(-1) !== stage(c)) seen.push(stage(c));
+  for (const c of w.calls) {
+    const s = stage(c);
+    if (s && seen.at(-1) !== s) seen.push(s);
+  }
   assert.deepEqual(seen, ERASERS.map((e) => e.name));
 });
 
@@ -415,6 +514,8 @@ test('the default pseudonym is deleted-user-<random id>, new for each erasure', 
 // than one step. The retry runs eraseUser from the start.
 const FAULTS: Record<string, { when: (c: Call) => boolean; after?: number }> = {
   'authz-user': { when: (c) => c.cmd instanceof DeleteCommand && String((c.cmd.input.Key as Item).pk).startsWith('USER#'), after: 1 },
+  'authz-metadata': { when: (c) => c.cmd instanceof ExecuteStatementCommand && String(c.cmd.input.Statement).includes('"authz"'), after: 2 },
+  'reviewer-decisions': { when: (c) => c.cmd instanceof ExecuteStatementCommand && String(c.cmd.input.Statement).includes('"applications"'), after: 1 },
   'audit-pseudonymize': { when: (c) => c.cmd instanceof UpdateCommand && c.cmd.input.TableName === 'authz', after: 1 },
   'email-contact': { when: (c) => c.store === 'ses' },
   profile: { when: (c) => c.cmd instanceof DeleteCommand && c.cmd.input.TableName === 'profile' },
@@ -486,4 +587,78 @@ test('eraseUser refuses a subject without a sub or username', async () => {
   await assert.rejects(eraseUser({ ...USER, sub: '' }, w.deps()));
   await assert.rejects(eraseUser({ ...USER, username: '' }, w.deps()));
   assert.equal(w.calls.length, 0);
+});
+
+// ------------------------------------------------ metadata and reviewer decisions (T-045)
+
+test('createdBy, grantedBy, updatedBy and reviewerSub are rewritten to the pseudonym, and nothing else changes', async () => {
+  const w = new World();
+  await eraseUser(USER, w.deps());
+  const p = 'deleted-user-test-1';
+  for (const item of METADATA) assert.deepEqual(w.find('authz', item), expected(item, p), `${item.pk} ${item.sk}`);
+  for (const item of DECISIONS) assert.deepEqual(w.find('applications', item), expected(item, p), `${item.pk} ${item.sk}`);
+  // Spot checks of each attribute.
+  assert.equal(w.find('authz', { pk: 'PERM#x', sk: 'META' })?.createdBy, p);
+  assert.equal(w.find('authz', { pk: 'PERM#x', sk: 'META' })?.updatedBy, OTHER);
+  assert.equal(w.find('authz', { pk: 'PERM#y', sk: 'META' })?.updatedBy, p);
+  assert.equal(w.find('authz', { pk: 'ROLE#r', sk: 'PERM#x' })?.grantedBy, p);
+  assert.equal(w.find('authz', { pk: `USER#${OTHER}`, sk: 'PERM#x' })?.grantedBy, p);
+  assert.equal(w.find('authz', { pk: 'FLAG#beta', sk: 'META' })?.updatedBy, p);
+  assert.equal(w.find('applications', DECISIONS[1])?.reviewerSub, p);
+  // No item was created (retired permission, erased applicant).
+  assert.equal(w.find('authz', { pk: 'PERM#gone', sk: 'META' }), undefined);
+  assert.equal(w.tables.applications.filter((i) => i.id === 'app-gone').length, 0);
+  // The same pseudonym as the audit entries.
+  assert.equal(w.auditEntries().find((e) => String(e.sk).endsWith('#13'))?.actorSub, p);
+});
+
+test('a user who never acted as an admin or reviewer has nothing rewritten by these erasers', async () => {
+  const w = new World();
+  w.tables.authz = w.tables.authz.filter((i) => i.actorSub !== SUB);
+  await eraseUser(USER, w.deps());
+  assert.ok(!w.calls.some((c) => c.cmd instanceof ExecuteStatementCommand));
+  for (const item of METADATA.filter((i) => !String(i.pk).startsWith(`USER#${SUB}`))) assert.deepEqual(w.find('authz', item), item);
+});
+
+test('a rewrite whose condition fails (changed or deleted meanwhile) is skipped, and creates nothing', async () => {
+  const w = new World();
+  let n = 0;
+  w.beforeStatement = (input) => {
+    const [, pk, sk] = input.Parameters as string[];
+    n++;
+    // Another admin regrants ROLE#r PERM#x; FLAG#beta is deleted; a reviewer decision is deleted with its applicant.
+    if (pk === 'ROLE#r' && sk === 'PERM#x') w.find('authz', { pk, sk })!.grantedBy = OTHER;
+    if (pk === 'FLAG#beta') w.tables.authz = w.tables.authz.filter((i) => i.pk !== pk);
+    if (pk === `USER#${THIRD}` && sk === DECISIONS[1].sk) w.tables.applications = w.tables.applications.filter((i) => i.sk !== sk);
+  };
+  await eraseUser(USER, w.deps());
+  assert.ok(n > 0);
+  assert.equal(w.find('authz', { pk: 'ROLE#r', sk: 'PERM#x' })?.grantedBy, OTHER);
+  assert.equal(w.find('authz', { pk: 'FLAG#beta', sk: 'META' }), undefined, 'not re-created');
+  assert.equal(w.find('applications', DECISIONS[1]), undefined, 'not re-created');
+  assert.ok(!w.dump().includes(SUB));
+});
+
+test('an audit key from the index whose entry is gone, or whose actor changed, is skipped', async () => {
+  const w = new World();
+  const db = w.deps().db;
+  // The index still lists an entry that the table no longer holds as SUB's.
+  const realQuery = w.query.bind(w);
+  w.query = (table: string, input: Item) => {
+    const out = realQuery(table, input);
+    if (input.IndexName === 'audit-by-actor' && (input.ExpressionAttributeValues as Item)[':sub'] === SUB && !input.ExclusiveStartKey) {
+      out.Items = [{ pk: 'AUDIT#2026-01', sk: 'missing#0', actorSub: SUB }, ...out.Items];
+    }
+    return out;
+  };
+  await eraseUser(USER, { ...w.deps(), db });
+  assert.ok(!w.dump().includes(SUB));
+});
+
+test('other users\' metadata and decisions are untouched when someone else is erased', async () => {
+  const w = new World();
+  await eraseUser({ sub: THIRD, username: 'third', email: undefined }, w.deps());
+  // THIRD's application and decisions are deleted; the rest is as seeded.
+  for (const item of METADATA) assert.deepEqual(w.find('authz', item), item);
+  assert.equal(w.tables.applications.filter((i) => i.pk === `USER#${THIRD}`).length, 0);
 });

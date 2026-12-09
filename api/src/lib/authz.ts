@@ -11,6 +11,7 @@
 //   FLAG#<name>      META          state (off|roles|everyone), roles (string set), updatedAt, updatedBy
 //   CONFIG           VERSION       version
 //   AUDIT#<yyyy-mm>  <iso>#<id>    actorSub, action, target, targetSub?, before?, after?
+// createdBy/grantedBy/updatedBy are pseudonymized on account erasure (erasure.ts).
 // GSI by-perm (sk -> pk, projects `permissions`); sparse GSIs audit-by-actor
 // and audit-by-target (actorSub/targetSub -> sk).
 import { randomUUID } from 'node:crypto';
