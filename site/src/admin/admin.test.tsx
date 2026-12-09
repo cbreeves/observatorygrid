@@ -210,6 +210,17 @@ test('users: effective permissions are marked by source; removing a role is conf
   await waitFor(() => expect(calls.find((c) => c.method === 'PUT')?.body).toEqual({ roles: [] }));
 });
 
+test('users: provider groups are read-only text, not role checkboxes, and are not sent on save', async () => {
+  routes['PUT /admin/users/sub-alice/roles'] = () => ({});
+  await openUser(detail({ roles: ['admin'], providerGroups: ['us-east-1_AbC123_Facebook'] }));
+  expect(screen.getByText('Signs in with Facebook')).toBeTruthy();
+  expect(screen.queryByRole('checkbox', { name: /Facebook/ })).toBeNull();
+  fireEvent.click(within(screen.getByRole('group', { name: 'Roles' })).getByRole('checkbox', { name: /^admin/ }));
+  fireEvent.click(screen.getByRole('button', { name: 'Review role changes…' }));
+  fireEvent.click(within(dialog()).getByRole('button', { name: 'Change roles' }));
+  await waitFor(() => expect(calls.find((c) => c.method === 'PUT')?.body).toEqual({ roles: [] }));
+});
+
 test('users: granting a permission directly is confirmed; revoke and sign-out name their effect', async () => {
   routes['PUT /admin/users/sub-alice/permissions'] = () => ({});
   routes['POST /admin/users/sub-alice/revoke'] = () => ({});

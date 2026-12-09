@@ -921,6 +921,7 @@ test('GET users/{sub} returns groups, direct and effective permissions, and MFA 
     status: 'CONFIRMED',
     enabled: true,
     roles: ['observers'],
+    providerGroups: [],
     directPermissions: ['observations:submit'],
     effectivePermissions: ['authenticated', 'observations:submit', 'telescopes:manage'],
     mfa: { enabled: false, methods: [], preferred: null },
@@ -1577,4 +1578,69 @@ test('POST users/{sub}/signout: if completing the entry fails, the sign-out stay
   assert.equal(entry.status, 'pending');
   assert.equal(entry.action, 'user.signout');
   assertLoggedWithout('still pending', 'bea@example.test', 'google_u4');
+});
+
+
+// ------------------------------------------------------------ provider groups (T-042)
+
+const FB = 'pool_Facebook';
+
+test('GET roles leaves out Cognito provider groups', async () => {
+  cognito.groups.set(FB, { description: 'Facebook', members: ['u3-name'] });
+  cognito.groups.set('pool_Google', { description: 'Google', members: [] });
+  const r = await call('GET /api/admin/roles');
+  assert.equal(r.status, 200);
+  assert.deepEqual((r.body.roles as { name: string }[]).map((x) => x.name), ['admin', 'empty', 'observers']);
+});
+
+test('GET users/{sub} returns provider groups separately from roles', async () => {
+  cognito.groups.set(FB, { description: 'Facebook', members: ['u3-name'] });
+  const r = await call('GET /api/admin/users/{sub}', { path: { sub: 'u3' } });
+  assert.equal(r.status, 200);
+  assert.deepEqual(r.body.roles, ['observers']);
+  assert.deepEqual(r.body.providerGroups, [FB]);
+});
+
+test('PUT users/{sub}/roles never removes a provider group, and leaves it out of the audit', async () => {
+  cognito.groups.set(FB, { description: 'Facebook', members: ['u3-name'] });
+  cognito.groups.set('researchers', { description: 'Research', members: [] });
+  // Omitting the provider group (as a UI that does not show it would) must not drop it.
+  const r = await call('PUT /api/admin/users/{sub}/roles', { path: { sub: 'u3' }, body: { roles: ['researchers'] } });
+  assert.equal(r.status, 200);
+  assert.deepEqual(r.body, { sub: 'u3', roles: ['researchers'] });
+  assert.deepEqual(cognito.groupsOf('u3-name'), [FB, 'researchers']);
+  assert.ok(!cognito.calls.some((c, i) => c === 'AdminRemoveUserFromGroupCommand' && cognito.inputs[i].GroupName === FB));
+  const entry = lastAudit();
+  assert.deepEqual(entry.before, { roles: ['observers'] });
+  assert.deepEqual(entry.after, { roles: ['researchers'] });
+});
+
+test('PUT users/{sub}/roles ignores a provider group the user already has, and refuses adding one', async () => {
+  cognito.groups.set(FB, { description: 'Facebook', members: ['u3-name'] });
+  cognito.groups.set('pool_Google', { description: 'Google', members: [] });
+  const same = await call('PUT /api/admin/users/{sub}/roles', { path: { sub: 'u3' }, body: { roles: ['observers', FB] } });
+  assert.equal(same.status, 200);
+  assert.deepEqual(same.body, { sub: 'u3', roles: ['observers'] });
+  const add = await call('PUT /api/admin/users/{sub}/roles', { path: { sub: 'u3' }, body: { roles: ['observers', 'pool_Google'] } });
+  assert.equal(add.status, 400);
+  assert.equal(add.body.error, 'provider_group');
+  assert.deepEqual(cognito.groupsOf('u3-name'), ['observers', FB]);
+});
+
+test('role create, describe, delete and permissions refuse provider-group names', async () => {
+  cognito.groups.set(FB, { description: 'Facebook', members: [] });
+  const before = cognito.calls.length;
+  const results = [
+    await call('POST /api/admin/roles', { body: { name: 'pool_Apple', description: 'x' } }),
+    await call('PATCH /api/admin/roles/{role}', { path: { role: FB }, body: { description: 'x' } }),
+    await call('DELETE /api/admin/roles/{role}', { path: { role: FB } }),
+    await call('PUT /api/admin/roles/{role}/permissions', { path: { role: FB }, body: { grant: [] } }),
+  ];
+  for (const r of results) {
+    assert.equal(r.status, 400);
+    assert.equal(r.body.error, 'provider_group');
+  }
+  assert.equal(cognito.calls.length, before);
+  assert.ok(cognito.groups.has(FB));
+  assert.equal(cognito.groups.has('pool_Apple'), false);
 });
