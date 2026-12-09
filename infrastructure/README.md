@@ -9,7 +9,7 @@ CloudFormation templates for ObservatoryGrid:
 | `email.yaml` | `us-east-2` | SES domain identity (Easy DKIM, `mail.` MAIL FROM), TLS-only configuration set with bounce/complaint suppression, and an opt-in-only contact list for updates. |
 | `identity.yaml` | `us-east-2` | Cognito user pool (email sign-in, mail through SES), optional Google/Facebook/Apple federation, and a confidential app client whose secret is kept in Secrets Manager. |
 | `artifacts.yaml` | `us-east-2` | Private bucket for packaged Lambda code. |
-| `api.yaml` | `us-east-2` | HTTP API, auth/profile/authorizer Lambdas, KMS keys (RSA for JWE, symmetric for data), and DynamoDB tables for profiles and sessions. |
+| `api.yaml` | `us-east-2` | HTTP API, auth/profile/authorizer/usage-collect/admin Lambdas, KMS keys (RSA for JWE, symmetric for data), and DynamoDB tables for profiles, sessions, authorization data and usage counts. The admin Lambda serves `/api/admin/*` (permissions, roles, route requirements, audit; `docs/design/authorization.md` §9). |
 | `deploy.py` | | Runs the deployment steps below. |
 
 `deploy.py` runs every deployment step below. It uses only the Python standard

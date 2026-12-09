@@ -1,0 +1,621 @@
+// Admin API (docs/design/authorization.md §3, §5, §9): permissions, roles
+// (Cognito groups) and their permissions, route requirements, and the audit
+// log. Users are T-006. Every route requires `admin` in code, on top of the
+// authorizer, and every change goes through writeWithAudit (the change, its
+// audit entry and the CONFIG/VERSION bump in one transaction).
+import type { APIGatewayProxyEventV2 } from 'aws-lambda';
+import { ApiGatewayV2Client, GetRoutesCommand } from '@aws-sdk/client-apigatewayv2';
+import {
+  CognitoIdentityProviderClient,
+  CreateGroupCommand,
+  DeleteGroupCommand,
+  GetGroupCommand,
+  ListGroupsCommand,
+  ListUsersInGroupCommand,
+  UpdateGroupCommand,
+} from '@aws-sdk/client-cognito-identity-provider';
+import { GetCommand, QueryCommand, type QueryCommandInput } from '@aws-sdk/lib-dynamodb';
+import {
+  ADMIN,
+  AUTHENTICATED,
+  AuthzError,
+  AuthzStore,
+  checkPermissionName,
+  type DocClient,
+  isAdminRoute,
+  isReservedPermission,
+  type TransactItem,
+} from '../lib/authz.ts';
+import { config } from '../lib/config.ts';
+import { HttpError, json, type Result } from '../lib/http.ts';
+import { api, type Principal, type Routes } from '../lib/middleware.ts';
+import { ddb } from '../lib/sessions.ts';
+
+/** Anything with the SDK's `send`; stubbed in tests. */
+export interface Sender {
+  send(command: unknown): Promise<unknown>;
+}
+
+export interface AdminDeps {
+  db: DocClient;
+  table: string;
+  store: Pick<AuthzStore, 'writeWithAudit'>;
+  cognito: Sender;
+  userPoolId: string;
+  apigw: Sender;
+  apiId: string;
+  /** Milliseconds; Date.now in production. */
+  clock: () => number;
+}
+
+type Item = Record<string, unknown>;
+
+const MAX_DESCRIPTION = 500;
+const MAX_PERMISSIONS = 50;
+const ROLE_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+// "$default", or METHOD and a path ("ANY /api/{proxy+}").
+const ROUTE_KEY = /^(\$default|(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS|ANY) \/[\x21-\x7e]{0,255})$/;
+const MONTH = /^\d{4}-(0[1-9]|1[0-2])$/;
+const AUDIT_PAGE_DEFAULT = 50;
+const AUDIT_PAGE_MAX = 100;
+
+// ------------------------------------------------------------ helpers
+
+function bad(code: string, message: string): never {
+  throw new HttpError(400, code, message);
+}
+
+function description(body: Record<string, unknown>): string {
+  const value = body.description;
+  if (typeof value !== 'string' || !value.trim() || value.length > MAX_DESCRIPTION) {
+    bad('invalid_description', `A description of 1 to ${MAX_DESCRIPTION} characters is required.`);
+  }
+  return value.trim();
+}
+
+function pathParam(event: APIGatewayProxyEventV2, name: string): string {
+  const raw = event.pathParameters?.[name];
+  if (!raw) bad('invalid_' + name, `A ${name} is required.`);
+  // API Gateway may hand over the segment still percent-encoded (route keys
+  // contain a space and slashes). Names never contain "%", so decoding twice
+  // is harmless.
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    bad('invalid_' + name, `The ${name} is not correctly encoded.`);
+  }
+}
+
+function roleName(event: APIGatewayProxyEventV2): string {
+  const name = pathParam(event, 'role');
+  if (!ROLE_NAME.test(name)) bad('invalid_role', 'Role names are 1 to 128 letters, digits, ".", "_" or "-".');
+  return name;
+}
+
+/** A list of distinct permission names, each valid for `use`. */
+function permissionList(body: Record<string, unknown>, use: 'grant' | 'require'): string[] {
+  const value = body.permissions;
+  if (!Array.isArray(value)) bad('invalid_permissions', 'permissions must be a list of permission names.');
+  if (value.length > MAX_PERMISSIONS) bad('invalid_permissions', `At most ${MAX_PERMISSIONS} permissions.`);
+  const names = new Set<string>();
+  for (const p of value) names.add(checkPermissionName(p, use));
+  return [...names].sort();
+}
+
+const asList = (value: unknown): string[] =>
+  (value instanceof Set ? [...value] : Array.isArray(value) ? value : []).filter((p): p is string => typeof p === 'string').sort();
+
+const errName = (err: unknown) => (err instanceof Error ? err.name : '');
+
+/** Turns library and AWS errors into HTTP errors; everything else stays a 500. */
+export function mapError(err: unknown): unknown {
+  if (err instanceof AuthzError) return new HttpError(400, err.code, err.message);
+  switch (errName(err)) {
+    case 'TransactionCanceledException':
+    case 'ConditionalCheckFailedException':
+      return new HttpError(409, 'conflict', 'The data changed while saving. Reload and try again.');
+    case 'ResourceNotFoundException':
+      return new HttpError(404, 'not_found', 'Not found.');
+    case 'GroupExistsException':
+      return new HttpError(409, 'exists', 'A role with that name already exists.');
+    default:
+      return err;
+  }
+}
+
+// ------------------------------------------------------------ data access
+
+class Admin {
+  readonly #d: AdminDeps;
+  constructor(deps: AdminDeps) {
+    this.#d = deps;
+  }
+
+  get deps() {
+    return this.#d;
+  }
+
+  async queryAll(input: Omit<QueryCommandInput, 'TableName' | 'ExclusiveStartKey'>): Promise<Item[]> {
+    const items: Item[] = [];
+    let start: Item | undefined;
+    do {
+      const page = (await this.#d.db.send(
+        new QueryCommand({ ...input, TableName: this.#d.table, ExclusiveStartKey: start }),
+      )) as { Items?: Item[]; LastEvaluatedKey?: Item };
+      items.push(...(page.Items ?? []));
+      start = page.LastEvaluatedKey;
+    } while (start);
+    return items;
+  }
+
+  async get(pk: string, sk: string): Promise<Item | undefined> {
+    const out = (await this.#d.db.send(
+      new GetCommand({ TableName: this.#d.table, Key: { pk, sk }, ConsistentRead: true }),
+    )) as { Item?: Item };
+    return out.Item;
+  }
+
+  /** Every permission's name (PERM# META items, through by-perm). */
+  async permissionNames(): Promise<string[]> {
+    const items = await this.queryAll({
+      IndexName: 'by-perm',
+      KeyConditionExpression: 'sk = :meta AND begins_with(pk, :prefix)',
+      ExpressionAttributeValues: { ':meta': 'META', ':prefix': 'PERM#' },
+    });
+    return items.map((i) => String(i.pk).slice('PERM#'.length)).sort();
+  }
+
+  /** Route key -> required permissions, for every stored requirement. */
+  async requirements(): Promise<Map<string, string[]>> {
+    const items = await this.queryAll({
+      IndexName: 'by-perm',
+      KeyConditionExpression: 'sk = :meta AND begins_with(pk, :prefix)',
+      ExpressionAttributeValues: { ':meta': 'META', ':prefix': 'ROUTE#' },
+    });
+    return new Map(items.map((i) => [String(i.pk).slice('ROUTE#'.length), asList(i.permissions)]));
+  }
+
+  /** Where a permission is granted: roles and users (by-perm), and routes that require it. */
+  async uses(name: string, requirements?: Map<string, string[]>): Promise<{ roles: string[]; users: string[]; routes: string[] }> {
+    const [grants, reqs] = await Promise.all([
+      this.queryAll({ IndexName: 'by-perm', KeyConditionExpression: 'sk = :perm', ExpressionAttributeValues: { ':perm': `PERM#${name}` } }),
+      requirements ?? this.requirements(),
+    ]);
+    const uses = { roles: [] as string[], users: [] as string[], routes: [] as string[] };
+    for (const g of grants) {
+      const pk = String(g.pk);
+      if (pk.startsWith('ROLE#')) uses.roles.push(pk.slice('ROLE#'.length));
+      else if (pk.startsWith('USER#')) uses.users.push(pk.slice('USER#'.length));
+    }
+    for (const [route, perms] of reqs) if (perms.includes(name)) uses.routes.push(route);
+    uses.roles.sort();
+    uses.users.sort();
+    uses.routes.sort();
+    return uses;
+  }
+
+  /** A role's granted permissions (its ROLE# partition). */
+  async roleGrants(role: string): Promise<string[]> {
+    const items = await this.queryAll({
+      KeyConditionExpression: 'pk = :pk AND begins_with(sk, :perm)',
+      ExpressionAttributeValues: { ':pk': `ROLE#${role}`, ':perm': 'PERM#' },
+      ConsistentRead: true,
+    });
+    return items.map((i) => String(i.sk).slice('PERM#'.length)).sort();
+  }
+
+  /** Throws 400 unless every named permission exists (`authenticated` always does). */
+  async assertPermissionsExist(names: readonly string[]): Promise<void> {
+    const missing: string[] = [];
+    await Promise.all(
+      names.map(async (n) => {
+        if (n !== AUTHENTICATED && !(await this.get(`PERM#${n}`, 'META'))) missing.push(n);
+      }),
+    );
+    if (missing.length) {
+      throw new HttpError(400, 'unknown_permission', `These permissions do not exist: ${missing.sort().join(', ')}.`);
+    }
+  }
+
+  /** Transaction items that fail if a permission was retired meanwhile. */
+  existenceChecks(names: readonly string[]): TransactItem[] {
+    return names
+      .filter((n) => n !== AUTHENTICATED)
+      .map((n) => ({
+        ConditionCheck: { TableName: this.#d.table, Key: { pk: `PERM#${n}`, sk: 'META' }, ConditionExpression: 'attribute_exists(pk)' },
+      }));
+  }
+
+  async group(role: string): Promise<{ name: string; description: string } | undefined> {
+    try {
+      const out = (await this.#d.cognito.send(new GetGroupCommand({ UserPoolId: this.#d.userPoolId, GroupName: role }))) as {
+        Group?: { GroupName?: string; Description?: string };
+      };
+      return { name: out.Group?.GroupName ?? role, description: out.Group?.Description ?? '' };
+    } catch (err) {
+      if (errName(err) === 'ResourceNotFoundException') return undefined;
+      throw err;
+    }
+  }
+
+  async requireGroup(role: string) {
+    const g = await this.group(role);
+    if (!g) throw new HttpError(404, 'not_found', `There is no role "${role}".`);
+    return g;
+  }
+
+  async groups(): Promise<{ name: string; description: string }[]> {
+    const groups: { name: string; description: string }[] = [];
+    let token: string | undefined;
+    do {
+      const out = (await this.#d.cognito.send(
+        new ListGroupsCommand({ UserPoolId: this.#d.userPoolId, Limit: 60, NextToken: token }),
+      )) as { Groups?: { GroupName?: string; Description?: string }[]; NextToken?: string };
+      for (const g of out.Groups ?? []) if (g.GroupName) groups.push({ name: g.GroupName, description: g.Description ?? '' });
+      token = out.NextToken;
+    } while (token);
+    return groups.sort((a, b) => a.name.localeCompare(b.name));
+  }
+
+  async hasMembers(role: string): Promise<boolean> {
+    const out = (await this.#d.cognito.send(
+      new ListUsersInGroupCommand({ UserPoolId: this.#d.userPoolId, GroupName: role, Limit: 1 }),
+    )) as { Users?: unknown[] };
+    return (out.Users?.length ?? 0) > 0;
+  }
+
+  /** The API's deployed routes, from API Gateway. */
+  async apiRoutes(): Promise<{ routeKey: string; authorizer: boolean }[]> {
+    const routes: { routeKey: string; authorizer: boolean }[] = [];
+    let token: string | undefined;
+    do {
+      const out = (await this.#d.apigw.send(new GetRoutesCommand({ ApiId: this.#d.apiId, MaxResults: '100', NextToken: token }))) as {
+        Items?: { RouteKey?: string; AuthorizationType?: string; AuthorizerId?: string }[];
+        NextToken?: string;
+      };
+      for (const r of out.Items ?? []) {
+        if (r.RouteKey) routes.push({ routeKey: r.RouteKey, authorizer: r.AuthorizationType === 'CUSTOM' && !!r.AuthorizerId });
+      }
+      token = out.NextToken;
+    } while (token);
+    return routes.sort((a, b) => a.routeKey.localeCompare(b.routeKey));
+  }
+
+  now(): string {
+    return new Date(this.#d.clock()).toISOString();
+  }
+}
+
+// ------------------------------------------------------------ permissions
+
+async function listPermissions(a: Admin): Promise<Result> {
+  const [names, reqs] = await Promise.all([a.permissionNames(), a.requirements()]);
+  const permissions = await Promise.all(
+    names.map(async (name) => {
+      const [item, uses] = await Promise.all([a.get(`PERM#${name}`, 'META'), a.uses(name, reqs)]);
+      return {
+        name,
+        description: typeof item?.description === 'string' ? item.description : '',
+        createdAt: item?.createdAt ?? null,
+        reserved: isReservedPermission(name),
+        usage: { roles: uses.roles.length, users: uses.users.length, routes: uses.routes.length },
+      };
+    }),
+  );
+  // `authenticated` is implicit (no item); listed so routes can be mapped to it.
+  const authRoutes = [...reqs.values()].filter((p) => p.includes(AUTHENTICATED)).length;
+  permissions.push({
+    name: AUTHENTICATED,
+    description: 'Held by every signed-in user.',
+    createdAt: null,
+    reserved: true,
+    usage: { roles: 0, users: 0, routes: authRoutes },
+  });
+  permissions.sort((x, y) => x.name.localeCompare(y.name));
+  return json(200, { permissions });
+}
+
+async function createPermission(a: Admin, principal: Principal, body: Record<string, unknown>): Promise<Result> {
+  const name = checkPermissionName(body.name, 'create');
+  const desc = description(body);
+  const { table, store } = a.deps;
+  const item = { pk: `PERM#${name}`, sk: 'META', description: desc, createdAt: a.now(), createdBy: principal.sub };
+  if (await a.get(item.pk, 'META')) throw new HttpError(409, 'exists', `The permission "${name}" already exists.`);
+  await store.writeWithAudit(
+    [{ Put: { TableName: table, Item: item, ConditionExpression: 'attribute_not_exists(pk)' } }],
+    { actorSub: principal.sub, action: 'permission.create', target: item.pk, after: { description: desc } },
+  );
+  return json(201, { name, description: desc });
+}
+
+async function describePermission(a: Admin, principal: Principal, event: APIGatewayProxyEventV2, body: Record<string, unknown>): Promise<Result> {
+  const name = pathParam(event, 'name');
+  if (name === AUTHENTICATED) throw new HttpError(400, 'reserved_permission', `"${AUTHENTICATED}" is implicit and has no description to edit.`);
+  checkPermissionName(name, 'grant');
+  const desc = description(body);
+  const current = await a.get(`PERM#${name}`, 'META');
+  if (!current) throw new HttpError(404, 'not_found', `There is no permission "${name}".`);
+  const { table, store } = a.deps;
+  await store.writeWithAudit(
+    [
+      {
+        Update: {
+          TableName: table,
+          Key: { pk: `PERM#${name}`, sk: 'META' },
+          UpdateExpression: 'SET #d = :d, updatedAt = :at, updatedBy = :by',
+          ConditionExpression: 'attribute_exists(pk)',
+          ExpressionAttributeNames: { '#d': 'description' },
+          ExpressionAttributeValues: { ':d': desc, ':at': a.now(), ':by': principal.sub },
+        },
+      },
+    ],
+    { actorSub: principal.sub, action: 'permission.describe', target: `PERM#${name}`, before: { description: current.description }, after: { description: desc } },
+  );
+  return json(200, { name, description: desc });
+}
+
+async function retirePermission(a: Admin, principal: Principal, event: APIGatewayProxyEventV2): Promise<Result> {
+  const name = checkPermissionName(pathParam(event, 'name'), 'delete');
+  const current = await a.get(`PERM#${name}`, 'META');
+  if (!current) throw new HttpError(404, 'not_found', `There is no permission "${name}".`);
+  const uses = await a.uses(name);
+  if (uses.roles.length || uses.users.length || uses.routes.length) {
+    return json(409, { error: 'in_use', message: `"${name}" is still in use. Remove these uses first.`, uses });
+  }
+  const { table, store } = a.deps;
+  await store.writeWithAudit(
+    [{ Delete: { TableName: table, Key: { pk: `PERM#${name}`, sk: 'META' }, ConditionExpression: 'attribute_exists(pk)' } }],
+    { actorSub: principal.sub, action: 'permission.retire', target: `PERM#${name}`, before: { description: current.description } },
+  );
+  return json(200, { name, retired: true });
+}
+
+// ------------------------------------------------------------ roles
+
+async function listRoles(a: Admin): Promise<Result> {
+  const groups = await a.groups();
+  const roles = await Promise.all(
+    groups.map(async (g) => ({ ...g, permissions: await a.roleGrants(g.name), protected: g.name === ADMIN })),
+  );
+  return json(200, { roles });
+}
+
+async function createRole(a: Admin, principal: Principal, body: Record<string, unknown>): Promise<Result> {
+  const name = body.name;
+  if (typeof name !== 'string' || !ROLE_NAME.test(name)) bad('invalid_name', 'Role names are 1 to 128 letters, digits, ".", "_" or "-".');
+  const desc = description(body);
+  const { cognito, userPoolId, store } = a.deps;
+  // Cognito holds the role; the audit entry records it once it exists.
+  await cognito.send(new CreateGroupCommand({ UserPoolId: userPoolId, GroupName: name, Description: desc }));
+  await store.writeWithAudit([], { actorSub: principal.sub, action: 'role.create', target: `ROLE#${name}`, after: { description: desc } });
+  return json(201, { name, description: desc, permissions: [] });
+}
+
+async function describeRole(a: Admin, principal: Principal, event: APIGatewayProxyEventV2, body: Record<string, unknown>): Promise<Result> {
+  const role = roleName(event);
+  const desc = description(body);
+  const current = await a.requireGroup(role);
+  const { cognito, userPoolId, store } = a.deps;
+  await cognito.send(new UpdateGroupCommand({ UserPoolId: userPoolId, GroupName: role, Description: desc }));
+  await store.writeWithAudit([], {
+    actorSub: principal.sub,
+    action: 'role.describe',
+    target: `ROLE#${role}`,
+    before: { description: current.description },
+    after: { description: desc },
+  });
+  return json(200, { name: role, description: desc });
+}
+
+async function deleteRole(a: Admin, principal: Principal, event: APIGatewayProxyEventV2): Promise<Result> {
+  const role = roleName(event);
+  if (role === ADMIN) throw new HttpError(409, 'protected', `The "${ADMIN}" role cannot be deleted.`);
+  const current = await a.requireGroup(role);
+  if (await a.hasMembers(role)) {
+    throw new HttpError(409, 'has_members', `"${role}" still has members. Remove them from the role first.`);
+  }
+  const grants = await a.roleGrants(role);
+  const { table, store, cognito, userPoolId } = a.deps;
+  // Grants go first: if deleting the group then fails, the role is left with
+  // no permissions (fail closed), never a future group of the same name
+  // inheriting old grants.
+  await store.writeWithAudit(
+    grants.map((p) => ({ Delete: { TableName: table, Key: { pk: `ROLE#${role}`, sk: `PERM#${p}` } } })),
+    { actorSub: principal.sub, action: 'role.delete', target: `ROLE#${role}`, before: { description: current.description, permissions: grants } },
+  );
+  await cognito.send(new DeleteGroupCommand({ UserPoolId: userPoolId, GroupName: role }));
+  return json(200, { name: role, deleted: true });
+}
+
+async function setRolePermissions(a: Admin, principal: Principal, event: APIGatewayProxyEventV2, body: Record<string, unknown>): Promise<Result> {
+  const role = roleName(event);
+  const wanted = permissionList(body, 'grant');
+  if (role === ADMIN && !wanted.includes(ADMIN)) {
+    throw new HttpError(409, 'admin_floor', `The "${ADMIN}" role must keep the "${ADMIN}" permission.`);
+  }
+  await a.requireGroup(role);
+  const current = await a.roleGrants(role);
+  const added = wanted.filter((p) => !current.includes(p));
+  const removed = current.filter((p) => !wanted.includes(p));
+  if (added.length === 0 && removed.length === 0) return json(200, { name: role, permissions: current });
+  await a.assertPermissionsExist(added);
+
+  const { table, store } = a.deps;
+  const at = a.now();
+  await store.writeWithAudit(
+    [
+      ...added.map((p) => ({
+        Put: { TableName: table, Item: { pk: `ROLE#${role}`, sk: `PERM#${p}`, grantedAt: at, grantedBy: principal.sub } },
+      })),
+      ...removed.map((p) => ({ Delete: { TableName: table, Key: { pk: `ROLE#${role}`, sk: `PERM#${p}` } } })),
+      ...a.existenceChecks(added),
+    ],
+    { actorSub: principal.sub, action: 'role.permissions.set', target: `ROLE#${role}`, before: { permissions: current }, after: { permissions: wanted } },
+  );
+  return json(200, { name: role, permissions: wanted });
+}
+
+// ------------------------------------------------------------ routes
+
+async function listRoutes(a: Admin): Promise<Result> {
+  const [deployed, reqs] = await Promise.all([a.apiRoutes(), a.requirements()]);
+  const routes = deployed.map((r) => {
+    const permissions = reqs.get(r.routeKey);
+    return {
+      routeKey: r.routeKey,
+      authorizer: r.authorizer,
+      permissions: permissions ?? [],
+      // Fail closed: the authorizer denies these to everyone.
+      unmapped: r.authorizer && (!permissions || permissions.length === 0),
+      adminFloor: isAdminRoute(r.routeKey),
+    };
+  });
+  const live = new Set(deployed.map((r) => r.routeKey));
+  const stale = [...reqs]
+    .filter(([key]) => !live.has(key))
+    .map(([routeKey, permissions]) => ({ routeKey, permissions }))
+    .sort((x, y) => x.routeKey.localeCompare(y.routeKey));
+  return json(200, { routes, stale });
+}
+
+async function setRoutePermissions(a: Admin, principal: Principal, event: APIGatewayProxyEventV2, body: Record<string, unknown>): Promise<Result> {
+  const routeKey = pathParam(event, 'routeKey');
+  if (!ROUTE_KEY.test(routeKey)) bad('invalid_routeKey', 'A route key is a method and a path, like "GET /api/profile".');
+  const wanted = permissionList(body, 'require');
+
+  if (isAdminRoute(routeKey) && !wanted.includes(ADMIN)) {
+    // Clearing a stale requirement (its route is gone) is the one exception.
+    const gone = wanted.length === 0 && !(await a.apiRoutes()).some((r) => r.routeKey === routeKey);
+    if (!gone) throw new HttpError(409, 'admin_floor', `Routes under /api/admin must keep the "${ADMIN}" permission.`);
+  }
+
+  const pk = `ROUTE#${routeKey}`;
+  const currentItem = await a.get(pk, 'META');
+  const current = currentItem ? asList(currentItem.permissions) : [];
+  if (currentItem && current.join(' ') === wanted.join(' ')) return json(200, { routeKey, permissions: current });
+  if (!currentItem && wanted.length === 0) return json(200, { routeKey, permissions: [] });
+  await a.assertPermissionsExist(wanted);
+
+  const { table, store } = a.deps;
+  const change: TransactItem =
+    wanted.length === 0
+      ? { Delete: { TableName: table, Key: { pk, sk: 'META' } } }
+      : { Put: { TableName: table, Item: { pk, sk: 'META', permissions: new Set(wanted), updatedAt: a.now(), updatedBy: principal.sub } } };
+  await store.writeWithAudit([change, ...a.existenceChecks(wanted)], {
+    actorSub: principal.sub,
+    action: 'route.permissions.set',
+    target: pk,
+    before: { permissions: current },
+    after: { permissions: wanted },
+  });
+  return json(200, { routeKey, permissions: wanted });
+}
+
+// ------------------------------------------------------------ audit
+
+function encodeCursor(key: Item): string {
+  return Buffer.from(JSON.stringify({ pk: key.pk, sk: key.sk })).toString('base64url');
+}
+
+function decodeCursor(cursor: string, pk: string): Item {
+  try {
+    const key = JSON.parse(Buffer.from(cursor, 'base64url').toString('utf8'));
+    if (key && key.pk === pk && typeof key.sk === 'string' && key.sk.length <= 100) return { pk, sk: key.sk };
+  } catch {
+    // fall through
+  }
+  bad('invalid_cursor', 'The cursor is not valid for this month.');
+}
+
+async function listAudit(a: Admin, event: APIGatewayProxyEventV2): Promise<Result> {
+  const q = event.queryStringParameters ?? {};
+  const month = q.month ?? a.now().slice(0, 7);
+  if (!MONTH.test(month)) bad('invalid_month', 'month must look like 2026-12.');
+  let limit = AUDIT_PAGE_DEFAULT;
+  if (q.limit !== undefined) {
+    limit = Number(q.limit);
+    if (!Number.isInteger(limit) || limit < 1 || limit > AUDIT_PAGE_MAX) bad('invalid_limit', `limit must be 1 to ${AUDIT_PAGE_MAX}.`);
+  }
+  const pk = `AUDIT#${month}`;
+  const { db, table } = a.deps;
+  const out = (await db.send(
+    new QueryCommand({
+      TableName: table,
+      KeyConditionExpression: 'pk = :pk',
+      ExpressionAttributeValues: { ':pk': pk },
+      ScanIndexForward: false,
+      Limit: limit,
+      ExclusiveStartKey: q.cursor ? decodeCursor(q.cursor, pk) : undefined,
+    }),
+  )) as { Items?: Item[]; LastEvaluatedKey?: Item };
+  const entries = (out.Items ?? []).map((i) => ({
+    id: i.sk,
+    at: i.at,
+    actorSub: i.actorSub,
+    action: i.action,
+    target: i.target,
+    ...(i.targetSub !== undefined ? { targetSub: i.targetSub } : {}),
+    ...(i.before !== undefined ? { before: i.before } : {}),
+    ...(i.after !== undefined ? { after: i.after } : {}),
+  }));
+  return json(200, { month, entries, next: out.LastEvaluatedKey ? encodeCursor(out.LastEvaluatedKey) : null });
+}
+
+// ------------------------------------------------------------ routes table
+
+/** The admin route table; `deps` is called per request so production clients are created lazily. */
+export function adminRoutes(deps: () => AdminDeps): Routes {
+  const admin = () => new Admin(deps());
+  return {
+    'GET /api/admin/permissions': { auth: ADMIN, handle: () => listPermissions(admin()) },
+    'POST /api/admin/permissions': { auth: ADMIN, handle: ({ principal, body }) => createPermission(admin(), principal, body) },
+    'PATCH /api/admin/permissions/{name}': {
+      auth: ADMIN,
+      handle: ({ principal, event, body }) => describePermission(admin(), principal, event, body),
+    },
+    'DELETE /api/admin/permissions/{name}': { auth: ADMIN, body: false, handle: ({ principal, event }) => retirePermission(admin(), principal, event) },
+
+    'GET /api/admin/roles': { auth: ADMIN, handle: () => listRoles(admin()) },
+    'POST /api/admin/roles': { auth: ADMIN, handle: ({ principal, body }) => createRole(admin(), principal, body) },
+    'PATCH /api/admin/roles/{role}': { auth: ADMIN, handle: ({ principal, event, body }) => describeRole(admin(), principal, event, body) },
+    'DELETE /api/admin/roles/{role}': { auth: ADMIN, body: false, handle: ({ principal, event }) => deleteRole(admin(), principal, event) },
+    'PUT /api/admin/roles/{role}/permissions': {
+      auth: ADMIN,
+      handle: ({ principal, event, body }) => setRolePermissions(admin(), principal, event, body),
+    },
+
+    'GET /api/admin/routes': { auth: ADMIN, handle: () => listRoutes(admin()) },
+    'PUT /api/admin/routes/{routeKey}': {
+      auth: ADMIN,
+      handle: ({ principal, event, body }) => setRoutePermissions(admin(), principal, event, body),
+    },
+
+    'GET /api/admin/audit': { auth: ADMIN, handle: ({ event }) => listAudit(admin(), event) },
+  };
+}
+
+export function createHandler(deps: () => AdminDeps) {
+  // Every route requires `admin` in code, whatever the authorizer's data says.
+  return api(adminRoutes(deps), { require: ADMIN, mapError });
+}
+
+// ------------------------------------------------------------ wiring
+
+let production: AdminDeps | undefined;
+
+function productionDeps(): AdminDeps {
+  production ??= {
+    db: ddb,
+    table: config.authzTable,
+    store: new AuthzStore({ db: ddb, table: config.authzTable }),
+    cognito: new CognitoIdentityProviderClient({}) as unknown as Sender,
+    userPoolId: config.userPoolId,
+    apigw: new ApiGatewayV2Client({}) as unknown as Sender,
+    apiId: config.apiId,
+    clock: Date.now,
+  };
+  return production;
+}
+
+export const routes = adminRoutes(productionDeps);
+export const handler = api(routes, { require: ADMIN, mapError });

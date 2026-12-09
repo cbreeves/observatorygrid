@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import type { Routes } from '../src/lib/middleware.ts';
+import { routes as adminRoutes } from '../src/handlers/admin.ts';
 import { routes as authRoutes } from '../src/handlers/auth.ts';
 import { routes as profileRoutes } from '../src/handlers/profile.ts';
 import { routes as usageCollectRoutes } from '../src/handlers/usage-collect.ts';
@@ -21,7 +22,7 @@ export function templateRoutes(text: string): { key: string; jwe: boolean }[] {
 }
 
 const handlerTables: Record<string, Routes> = {
-  auth: authRoutes, profile: profileRoutes, 'usage-collect': usageCollectRoutes, 'usage-read': usageReadRoutes,
+  admin: adminRoutes, auth: authRoutes, profile: profileRoutes, 'usage-collect': usageCollectRoutes, 'usage-read': usageReadRoutes,
 };
 
 /** Returns problems found; empty when the template and the handler tables agree. */

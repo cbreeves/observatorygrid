@@ -6,6 +6,7 @@ scenarios, so nothing here talks to AWS.
 """
 import json
 import os
+import re
 import stat
 import subprocess
 import sys
@@ -90,12 +91,19 @@ class BootstrapTest(unittest.TestCase):
         items = [json.loads(c[c.index("--item") + 1]) for c in calls if c[1] == "put-item"]
         puts = {(i["pk"]["S"], i["sk"]["S"]): i for i in items}
         self.assertEqual(len(puts), len(items), "no item is put twice")
+        admin_routes = sorted(
+            k for k in re.findall(r"^\s*RouteKey:\s*(.+?)\s*$", (ROOT / "infrastructure" / "api.yaml").read_text(), re.M)
+            if k.split(" ", 1)[-1].startswith("/api/admin/"))
+        self.assertIn("GET /api/admin/permissions", admin_routes)
         self.assertEqual(set(puts), {
             ("PERM#admin", "META"), ("ROLE#admin", "PERM#admin"),
             ("PERM#usage:read", "META"), ("ROLE#admin", "PERM#usage:read"),
             ("ROUTE#GET /api/profile", "META"), ("ROUTE#PATCH /api/profile", "META"),
             ("ROUTE#GET /api/me", "META"),
-            ("ROUTE#GET /api/usage/counters", "META"), ("ROUTE#GET /api/usage/lambda", "META")})
+            ("ROUTE#GET /api/usage/counters", "META"), ("ROUTE#GET /api/usage/lambda", "META"),
+            *((f"ROUTE#{k}", "META") for k in admin_routes)})
+        for k in admin_routes:
+            self.assertEqual(puts[(f"ROUTE#{k}", "META")]["permissions"], {"SS": ["admin"]}, k)
         self.assertEqual(puts[("ROUTE#GET /api/me", "META")]["permissions"], {"SS": ["authenticated"]})
         for route in ("GET /api/usage/counters", "GET /api/usage/lambda"):
             self.assertEqual(puts[(f"ROUTE#{route}", "META")]["permissions"], {"SS": ["usage:read"]})

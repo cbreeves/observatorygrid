@@ -292,6 +292,12 @@ Resources:
       LogGroupName: /observatorygrid/api/usage-collect
       RetentionInDays: !Ref LogRetentionDays
 
+  AdminLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: /observatorygrid/api/admin
+      RetentionInDays: !Ref LogRetentionDays
+
   UsageReadLogGroup:
     Type: AWS::Logs::LogGroup
     Properties:
@@ -512,6 +518,75 @@ Resources:
                 Action: dynamodb:UpdateItem
                 Resource: !GetAtt UsageTable.Arn
 
+  AdminRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: { Service: lambda.amazonaws.com }
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals:
+                aws:SourceAccount: !Ref AWS::AccountId
+      Policies:
+        - PolicyName: admin
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Sid: Logs
+                Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                Resource: !Sub ${AdminLogGroup.Arn}:*
+              - Sid: Roles
+                Effect: Allow
+                # Roles are Cognito groups (docs/design/authorization.md §3).
+                # ListUsersInGroup: deleting a role is refused while it has members.
+                Action:
+                  - cognito-idp:ListGroups
+                  - cognito-idp:GetGroup
+                  - cognito-idp:CreateGroup
+                  - cognito-idp:UpdateGroup
+                  - cognito-idp:DeleteGroup
+                  - cognito-idp:ListUsersInGroup
+                Resource: !ImportValue observatorygrid-user-pool-arn
+              - Sid: AuthorizationData
+                Effect: Allow
+                # The only writer of AuthzTable. ConditionCheckItem: audited
+                # transactions check that the permissions they use still exist.
+                Action:
+                  - dynamodb:GetItem
+                  - dynamodb:Query
+                  - dynamodb:PutItem
+                  - dynamodb:UpdateItem
+                  - dynamodb:DeleteItem
+                  - dynamodb:ConditionCheckItem
+                Resource:
+                  - !GetAtt AuthzTable.Arn
+                  - !Sub ${AuthzTable.Arn}/index/by-perm
+                  - !Sub ${AuthzTable.Arn}/index/audit-by-actor
+                  - !Sub ${AuthzTable.Arn}/index/audit-by-target
+              - Sid: UsageCounters
+                Effect: Allow
+                Action: dynamodb:UpdateItem
+                Resource: !GetAtt UsageTable.Arn
+              - Sid: ApiRoutes
+                Effect: Allow
+                # Read-only: this API's routes, joined with their requirements.
+                Action: apigateway:GET
+                Resource:
+                  - !Sub arn:${AWS::Partition}:apigateway:${AWS::Region}::/apis/${HttpApi}/routes
+                  - !Sub arn:${AWS::Partition}:apigateway:${AWS::Region}::/apis/${HttpApi}/routes/*
+              - Sid: TableEncryptionViaDynamoDB
+                Effect: Allow
+                # The tables use the data key; DynamoDB uses it on the caller's behalf.
+                Action: [kms:Decrypt, kms:Encrypt, kms:GenerateDataKey, kms:DescribeKey]
+                Resource: !GetAtt DataKey.Arn
+                Condition:
+                  StringEquals:
+                    kms:ViaService: !Sub dynamodb.${AWS::Region}.amazonaws.com
+
   UsageReadRole:
     Type: AWS::IAM::Role
     Properties:
@@ -641,6 +716,27 @@ Resources:
           SITE_ORIGIN: !Sub https://${DomainName}
           USAGE_TABLE: !Ref UsageTable
 
+  AdminFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      Description: Admin API for permissions, roles, route requirements and the audit log
+      Runtime: nodejs24.x
+      Architectures: [arm64]
+      Handler: index.handler
+      Code: ../api/dist/admin
+      MemorySize: 256
+      Timeout: 15
+      Role: !GetAtt AdminRole.Arn
+      LoggingConfig:
+        LogGroup: !Ref AdminLogGroup
+        LogFormat: JSON
+      Environment:
+        Variables:
+          AUTHZ_TABLE: !Ref AuthzTable
+          USER_POOL_ID: !ImportValue observatorygrid-user-pool-id
+          API_ID: !Ref HttpApi
+          USAGE_TABLE: !Ref UsageTable
+
   UsageReadFunction:
     Type: AWS::Lambda::Function
     Properties:
@@ -662,7 +758,8 @@ Resources:
           # name comes from AWS_LAMBDA_FUNCTION_NAME at run time (no self-reference).
           FUNCTION_NAMES: !Sub >-
             {"auth":"${AuthFunction}","authorizer":"${AuthorizerFunction}",
-            "profile":"${ProfileFunction}","usage-collect":"${UsageCollectFunction}"}
+            "profile":"${ProfileFunction}","admin":"${AdminFunction}",
+            "usage-collect":"${UsageCollectFunction}"}
 
   # ---------------------------------------------------------------- HTTP API
 
@@ -729,6 +826,15 @@ Resources:
       IntegrationUri: !GetAtt UsageCollectFunction.Arn
       PayloadFormatVersion: '2.0'
       TimeoutInMillis: 5000
+
+  AdminIntegration:
+    Type: AWS::ApiGatewayV2::Integration
+    Properties:
+      ApiId: !Ref HttpApi
+      IntegrationType: AWS_PROXY
+      IntegrationUri: !GetAtt AdminFunction.Arn
+      PayloadFormatVersion: '2.0'
+      TimeoutInMillis: 15000
 
   UsageReadIntegration:
     Type: AWS::ApiGatewayV2::Integration
@@ -873,6 +979,104 @@ Resources:
       AuthorizerId: !Ref JweAuthorizer
       Target: !Sub integrations/${ProfileIntegration}
 
+  # Admin API (docs/design/authorization.md §9): the authorizer, plus admin in code.
+  AdminListPermissionsRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: GET /api/admin/permissions
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${AdminIntegration}
+  AdminCreatePermissionRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: POST /api/admin/permissions
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${AdminIntegration}
+  AdminDescribePermissionRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: PATCH /api/admin/permissions/{name}
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${AdminIntegration}
+  AdminRetirePermissionRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: DELETE /api/admin/permissions/{name}
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${AdminIntegration}
+  AdminListRolesRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: GET /api/admin/roles
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${AdminIntegration}
+  AdminCreateRoleRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: POST /api/admin/roles
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${AdminIntegration}
+  AdminDescribeRoleRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: PATCH /api/admin/roles/{role}
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${AdminIntegration}
+  AdminDeleteRoleRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: DELETE /api/admin/roles/{role}
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${AdminIntegration}
+  AdminSetRolePermissionsRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: PUT /api/admin/roles/{role}/permissions
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${AdminIntegration}
+  AdminListRoutesRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: GET /api/admin/routes
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${AdminIntegration}
+  AdminSetRoutePermissionsRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: PUT /api/admin/routes/{routeKey}
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${AdminIntegration}
+  AdminAuditRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: GET /api/admin/audit
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${AdminIntegration}
+
   UsageViewRoute:
     Type: AWS::ApiGatewayV2::Route
     Properties:
@@ -895,6 +1099,15 @@ Resources:
       AuthorizationType: CUSTOM
       AuthorizerId: !Ref JweAuthorizer
       Target: !Sub integrations/${UsageReadIntegration}
+
+  AdminInvokePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref AdminFunction
+      Action: lambda:InvokeFunction
+      Principal: apigateway.amazonaws.com
+      SourceAccount: !Ref AWS::AccountId
+      SourceArn: !Sub arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${HttpApi}/*
 
   UsageCollectInvokePermission:
     Type: AWS::Lambda::Permission
