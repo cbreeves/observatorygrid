@@ -99,6 +99,7 @@ M7 Follow-ups     (from earlier tickets' Follow-ups, triaged 2026-12-09)
                   T-048 Harden MFA-read IAM (Null condition) ─► T-049 Deploy + check (human)
                   T-050 Admin changes audited or undone (opus)
                   T-037+T-038 ─► T-051 shared/ package: researcher rules + API-rendered email preview (opus)
+                  T-050 ─► T-052 Close race windows: permission retirement, role deletion (opus)
 ```
 The scheduler waits for every running ticket, including ones it did not launch, and only one scheduler runs at a time; a second `parallel` exits, since the running one picks up newly committed tickets by itself.
 
