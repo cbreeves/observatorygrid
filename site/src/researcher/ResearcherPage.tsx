@@ -2,6 +2,7 @@
 import { useEffect, useState } from 'react';
 import { Link, Navigate } from 'react-router';
 import { ApiError } from '../auth/api';
+import { Group, PageHeader, Stack } from '../ui';
 import { useAuth } from '../auth/AuthContext';
 import { usePageTitle } from '../usePageTitle';
 import ApplicationForm from './ApplicationForm';
@@ -112,11 +113,12 @@ export default function ResearcherPage() {
   if (status === 'signedOut') return <Navigate to="/signin" replace />;
   if (loadError) {
     return (
-      <div className="page researcher-page">
-        <h1>Researcher status</h1>
-        <p className="error" role="alert">{loadError}</p>
-        <button className="button" type="button" onClick={() => void load()}>Try again</button>
-      </div>
+      <Stack className="page researcher-page" gap={4}>
+        <PageHeader title="Researcher status" />
+        <Group actions={<button className="button" type="button" onClick={() => void load()}>Try again</button>}>
+          <p className="error" role="alert">{loadError}</p>
+        </Group>
+      </Stack>
     );
   }
   if (!data) return <div className="page"><p>Loading…</p></div>;
@@ -177,17 +179,15 @@ export default function ResearcherPage() {
   );
 
   const message = current?.status === 'rejected' && current.message && (
-    <section className="panel reviewer-message" aria-label="Message from the reviewer">
-      <h2>Message from the reviewer</h2>
+    <Group title="Message from the reviewer">
       <p className="preserve">{current.message}</p>
-    </section>
+    </Group>
   );
 
   let body;
   if (next.isResearcher) {
     body = (
-      <section className="panel" aria-labelledby="approved-h">
-        <h2 id="approved-h">You're an approved researcher</h2>
+      <Group title="You're an approved researcher">
         {current?.status === 'approved' ? (
           <>
             <p>
@@ -200,49 +200,54 @@ export default function ResearcherPage() {
         ) : (
           <p>Your account has researcher status.</p>
         )}
-      </section>
+      </Group>
     );
   } else if (current?.status === 'pending') {
     body = (
-      <section className="panel" aria-labelledby="pending-h">
-        <h2 id="pending-h">Application pending</h2>
+      <Group
+        title="Application pending"
+        actions={
+          confirmWithdraw ? (
+            <>
+              <button className="button" type="button" disabled={busy} onClick={() => void withdraw()}>Yes, withdraw</button>
+              <button className="button button-quiet" type="button" onClick={() => setConfirmWithdraw(false)}>Keep it</button>
+            </>
+          ) : next.canWithdraw ? (
+            <button className="button button-quiet" type="button" onClick={() => setConfirmWithdraw(true)}>Withdraw application</button>
+          ) : undefined
+        }
+      >
         <p>Submitted on {when(current.submittedAt)}; we'll email you when it has been reviewed.</p>
         <ReadOnlyCopy form={current.form} />
         {error && <p className="error" role="alert">{error}</p>}
-        {next.canWithdraw && !confirmWithdraw && (
-          <button className="button button-quiet" type="button" onClick={() => setConfirmWithdraw(true)}>Withdraw application</button>
-        )}
         {confirmWithdraw && (
           <div role="group" aria-label="Confirm withdrawal">
             <p>Withdraw this application? You can submit a new one afterwards.</p>
-            <button className="button" type="button" disabled={busy} onClick={() => void withdraw()}>Yes, withdraw</button>{' '}
-            <button className="button button-quiet" type="button" onClick={() => setConfirmWithdraw(false)}>Keep it</button>
           </div>
         )}
-      </section>
+      </Group>
     );
   } else if (current?.status === 'rejected' && next.banned) {
     body = (
       <>
         {message}
-        <section className="panel"><h2>Application not approved</h2><p>You can't submit further applications.</p></section>
+        <Group title="Application not approved"><p>You can't submit further applications.</p></Group>
       </>
     );
   } else if (current?.status === 'rejected' && next.canSubmitAfter) {
     body = (
       <>
         {message}
-        <section className="panel">
-          <h2>Application not approved</h2>
+        <Group title="Application not approved">
           <p>You can apply again from {when(next.canSubmitAfter)}.</p>
-        </section>
+        </Group>
       </>
     );
   } else if (next.canEdit) {
     body = (
       <>
         {message}
-        <section className="panel"><h2>Application not approved</h2><p>You can edit your application and resubmit it.</p></section>
+        <Group title="Application not approved"><p>You can edit your application and resubmit it.</p></Group>
         {form('Resubmit application', 'PUT')}
       </>
     );
@@ -252,7 +257,7 @@ export default function ResearcherPage() {
         {current?.status === 'rejected' && (
           <>
             {message}
-            <section className="panel"><h2>Application not approved</h2><p>You can submit a new application.</p></section>
+            <Group title="Application not approved"><p>You can submit a new application.</p></Group>
           </>
         )}
         {current?.status === 'withdrawn' && <p className="muted">You withdrew your earlier application. You can submit a new one.</p>}
@@ -264,14 +269,18 @@ export default function ResearcherPage() {
   }
 
   return (
-    <div className="page researcher-page">
-      <h1>Researcher status</h1>
-      <p>
-        Researchers can ask observers for telescope time. This is a light check that you are who you say you are and
-        want time for research; it takes about five minutes, and reviewers make one decision. Read the{' '}
-        <Link to="/privacy/researchers">Researcher Privacy Notice</Link> to see who can see what.
-      </p>
-      {body}
-    </div>
+    <Stack className="page researcher-page" gap={4}>
+      <PageHeader
+        title="Researcher status"
+        description={
+          <>
+            Researchers can ask observers for telescope time. This is a light check that you are who you say you are and
+            want time for research; it takes about five minutes, and reviewers make one decision. Read the{' '}
+            <Link to="/privacy/researchers">Researcher Privacy Notice</Link> to see who can see what.
+          </>
+        }
+      />
+      <Stack gap={5}>{body}</Stack>
+    </Stack>
   );
 }

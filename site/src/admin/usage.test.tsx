@@ -287,3 +287,15 @@ test('refresh asks again', async () => {
   fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
   await waitFor(() => expect(paths.length).toBe(before + 2));
 });
+
+test('the Usage controls sit in Toolbars, and each section is a Group', async () => {
+  window.history.replaceState(null, '', '/admin?tab=usage');
+  render(<AdminPage />);
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Refresh' })).toBeTruthy());
+  expect(screen.getByRole('button', { name: 'Refresh' }).closest('.toolbar')).not.toBeNull();
+  const groups = ['Site and app', 'Lambda execution'].map((name) => screen.getByRole('region', { name }));
+  for (const g of groups) {
+    expect(g.classList.contains('group')).toBe(true);
+    expect(within(g).getAllByRole('combobox')[0].closest('.toolbar')).not.toBeNull();
+  }
+});
