@@ -3,7 +3,7 @@
 // holds its SHA-256 and a KMS-encrypted Cognito refresh token.
 import { createHash, randomBytes } from 'node:crypto';
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
-import { DeleteCommand, DynamoDBDocumentClient, GetCommand, PutCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb';
+import { DeleteCommand, DynamoDBDocumentClient, GetCommand, PutCommand, QueryCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb';
 import { config } from './config.ts';
 import { openSecret, sealSecret } from './kms.ts';
 
@@ -137,4 +137,32 @@ export async function useMfaChallenge(id: string): Promise<MfaChallenge | undefi
 
 export async function deleteMfaChallenge(id: string) {
   await ddb.send(new DeleteCommand({ TableName: config.authTable, Key: { pk: `MFA#${hash(id)}` } }));
+}
+
+/** Name of the auth table's index of session records by Cognito subject (api.yaml). */
+const SESSIONS_BY_SUB = 'by-sub';
+
+/**
+ * Deletes every session record belonging to a user, on all devices. Used by the
+ * admin API's "sign out everywhere"; account erasure has its own eraser
+ * (lib/erasure.ts) that works on injected clients.
+ */
+export async function deleteAllSessions(sub: string): Promise<void> {
+  let start: Record<string, unknown> | undefined;
+  do {
+    const page = await ddb.send(
+      new QueryCommand({
+        TableName: config.authTable,
+        IndexName: SESSIONS_BY_SUB,
+        KeyConditionExpression: '#sub = :sub',
+        ExpressionAttributeNames: { '#sub': 'sub' },
+        ExpressionAttributeValues: { ':sub': sub },
+        ExclusiveStartKey: start,
+      }),
+    );
+    for (const item of page.Items ?? []) {
+      await ddb.send(new DeleteCommand({ TableName: config.authTable, Key: { pk: item.pk } }));
+    }
+    start = page.LastEvaluatedKey;
+  } while (start);
 }

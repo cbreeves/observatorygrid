@@ -66,3 +66,4 @@ tools/ci.sh
   - Order: the ticket lists Cognito first. It runs late here, as in today's code, because once the Cognito user is gone the person cannot sign in to retry. Grants go first, so a part-way failure never leaves privileges behind.
   - Retry and the pseudonym: so that a retry keeps the same pseudonym, the erasure stores it in `AuthTable` as `ERASURE#<sub>`, using the auth function's existing rights there. The item has a 30-day TTL and is deleted as soon as the audit eraser finishes. It is not stored in `AuthzTable`, because that would need `UpdateItem` on `USER#*`, which could create grants.
 
+- 2026-12-09 (merge fix, interactive session): merging after T-006 failed `api typecheck`. T-006's admin "sign out everywhere" imports `deleteAllSessions` from `lib/sessions.ts`, which this ticket had removed. Restored it there unchanged (erasure keeps its own injected-client eraser). `tools/check.sh --area api` passes; the runner re-ran `tools/ci.sh` on the merge.
