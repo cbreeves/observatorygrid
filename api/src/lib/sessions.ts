@@ -142,7 +142,11 @@ export async function deleteMfaChallenge(id: string) {
 /** Name of the auth table's index of session records by Cognito subject (api.yaml). */
 const SESSIONS_BY_SUB = 'by-sub';
 
-/** Deletes every session record belonging to a user, on all devices. */
+/**
+ * Deletes every session record belonging to a user, on all devices. Used by the
+ * admin API's "sign out everywhere"; account erasure has its own eraser
+ * (lib/erasure.ts) that works on injected clients.
+ */
 export async function deleteAllSessions(sub: string): Promise<void> {
   let start: Record<string, unknown> | undefined;
   do {

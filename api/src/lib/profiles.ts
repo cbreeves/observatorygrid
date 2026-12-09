@@ -1,6 +1,6 @@
 // User profiles: the source of truth for display names and communication
 // preferences. Cognito owns credentials and the verified email address.
-import { DeleteCommand, GetCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb';
+import { GetCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb';
 import { config } from './config.ts';
 import { ddb } from './sessions.ts';
 
@@ -117,9 +117,4 @@ export async function updateProfile(sub: string, changes: ProfileChanges): Promi
     }),
   );
   return Attributes as Profile;
-}
-
-/** Removes the profile. Point-in-time recovery copies age out within 30 days (api.yaml). */
-export async function deleteProfile(sub: string): Promise<void> {
-  await ddb.send(new DeleteCommand({ TableName: config.profileTable, Key: { sub } }));
 }
