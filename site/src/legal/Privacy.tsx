@@ -57,6 +57,31 @@ export default function Privacy() {
               <td>Your browser</td>
               <td>Security, abuse prevention, and troubleshooting, kept in logs for 30 days</td>
             </tr>
+            <tr>
+              <td>
+                <strong>Equipment and observing sites</strong>, if you add them
+              </td>
+              <td>You</td>
+              <td>
+                Your equipment list, imaging trains, and observing sites, including their exact location. Used to
+                show you your setup&rsquo;s capabilities and, when research requests arrive, to match you with
+                requests your equipment and sky suit. Only you can see them; site locations are stored encrypted.
+                Deleted with your account.
+              </td>
+            </tr>
+            <tr>
+              <td>
+                <strong>Request commitments</strong>, if you commit to a researcher&rsquo;s request
+              </td>
+              <td>You</td>
+              <td>
+                The researcher who published it sees your display name, the capability summary of the equipment you
+                chose (for example focal length, image scale and filters), and your site&rsquo;s location rounded to
+                about 1&deg; (roughly 100 km). Your exact location and your equipment list are never shared.
+                Withdrawing a commitment removes it from their view; deleting your account removes all your
+                commitments.
+              </td>
+            </tr>
             {researcherNoticeInEffect && (
               <tr>
                 <td>Researcher application, if you apply to become a researcher</td>
