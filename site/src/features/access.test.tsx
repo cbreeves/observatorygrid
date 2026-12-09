@@ -6,7 +6,7 @@ import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { canSee, type AccessState } from './access';
 import { FLAG_NAMES } from './flags';
-import { visibleItems } from './nav';
+import { navItem, visibleItems } from './nav';
 
 let auth: { status: string; permissions: string[]; features: string[]; ready: boolean };
 vi.mock('../auth/AuthContext', () => ({
@@ -56,6 +56,14 @@ test('canSee truth table: feature x permission x signed in/out', () => {
 
 const header = () => render(<MemoryRouter><Header /></MemoryRouter>);
 
+test('the Features tab is registered for admin only', () => {
+  const item = navItem('admin.features');
+  expect(item).toMatchObject({ place: 'admin', to: 'features', access: { permission: 'admin' } });
+  const labels = (permissions: string[]) => visibleItems('admin', { signedIn: true, permissions, features: [], ready: true }).map((t) => t.label);
+  expect(labels(['admin'])).toContain('Features');
+  expect(labels(['authenticated', 'usage:read'])).not.toContain('Features');
+});
+
 test('the Admin link is absent from the DOM unless an admin tab is visible; a usage:read-only user sees Admin with only Usage', () => {
   auth = signedIn(['authenticated']);
   header();
@@ -67,7 +75,7 @@ test('the Admin link is absent from the DOM unless an admin tab is visible; a us
   const tabs = visibleItems('admin', { signedIn: true, permissions: ['usage:read'], features: [], ready: true });
   expect(tabs.map((t) => t.label)).toEqual(['Usage']);
   const all = visibleItems('admin', { signedIn: true, permissions: ['admin'], features: [], ready: true });
-  expect(all.map((t) => t.label)).toEqual(['Permissions', 'Roles', 'Users', 'Routes', 'Audit']);
+  expect(all.map((t) => t.label)).toEqual(['Permissions', 'Roles', 'Users', 'Routes', 'Features', 'Audit']);
 });
 
 function app(path: string) {

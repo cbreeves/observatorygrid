@@ -26,6 +26,7 @@ export const NAV: NavItem[] = [
   { id: 'admin.roles', place: 'admin', to: 'roles', label: 'Roles', access: { permission: 'admin' } },
   { id: 'admin.users', place: 'admin', to: 'users', label: 'Users', access: { permission: 'admin' } },
   { id: 'admin.routes', place: 'admin', to: 'routes', label: 'Routes', access: { permission: 'admin' } },
+  { id: 'admin.features', place: 'admin', to: 'features', label: 'Features', access: { permission: 'admin' } },
   { id: 'admin.audit', place: 'admin', to: 'audit', label: 'Audit', access: { permission: 'admin' } },
   { id: 'admin.usage', place: 'admin', to: 'usage', label: 'Usage', access: { permission: 'usage:read' } },
   { id: 'profile.researcher', place: 'profile', to: '/researcher', label: 'Researcher status', access: { feature: 'researchers' } },
