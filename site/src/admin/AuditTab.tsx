@@ -15,7 +15,10 @@ interface Entry {
 }
 
 const currentMonth = () => new Date().toISOString().slice(0, 7);
-const deletedName = (sub: string) => `deleted-user-${sub.slice(0, 8)}`;
+const PSEUDONYM_PREFIX = 'deleted-user-';
+/** Erasure replaces a deleted user's sub with `deleted-user-<uuid>` (api/src/lib/erasure.ts); show either form shortened. */
+const deletedName = (sub: string) =>
+  `${PSEUDONYM_PREFIX}${(sub.startsWith(PSEUDONYM_PREFIX) ? sub.slice(PSEUDONYM_PREFIX.length) : sub).slice(0, 8)}`;
 
 /** A user's name looked up live; `deleted-user-…` when the account no longer exists. Cached per mount. */
 export function useNames() {
@@ -27,6 +30,11 @@ export function useNames() {
       for (const sub of subs) {
         if (asked.current.has(sub)) continue;
         asked.current.add(sub);
+        if (sub.startsWith(PSEUDONYM_PREFIX)) {
+          // Already pseudonymized by erasure: there is no account to look up.
+          setKnown((k) => ({ ...k, [sub]: deletedName(sub) }));
+          continue;
+        }
         get<{ name: string | null; email: string | null }>(`/users/${encodeURIComponent(sub)}`).then(
           (u) => setKnown((k) => ({ ...k, [sub]: u.name || u.email || deletedName(sub) })),
           (err) => setKnown((k) => ({ ...k, [sub]: err instanceof ApiError && err.status === 404 ? deletedName(sub) : `user ${sub.slice(0, 8)}…` })),
