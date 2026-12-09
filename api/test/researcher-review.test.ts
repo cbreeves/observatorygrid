@@ -60,6 +60,12 @@ class FakeDb {
     const { input } = cmd as { input: Item };
     if (cmd instanceof GetCommand) {
       this.log.push('get');
+      if (input.TableName === 'authz') {
+        // Role exclusions (ROLE#<group>/EXCL#researcher), by key.
+        const key = input.Key as Item;
+        assert.equal(input.ConsistentRead, true);
+        return { Item: structuredClone(this.find(key.pk, key.sk, 'authz')) };
+      }
       assert.equal(input.TableName, 'profile');
       return { Item: structuredClone(this.profiles.find((p) => p.sub === (input.Key as Item).sub)) };
     }
@@ -501,7 +507,7 @@ test('detail: the application with reviewer-only answers, versions and the diff 
   assert.deepEqual((res.body.otherApplications as Item[]).map((a) => [a.id, a.status]), [['old', 'withdrawn']]);
   assert.deepEqual(res.body.account, {
     createdAt: new Date(Date.parse(NOW) - 400 * DAY).toISOString(), ageDays: 400, emailVerified: true, mfaEnabled: true,
-    signInMethod: 'Google', isResearcher: false,
+    signInMethod: 'Google', isResearcher: false, researcherExcludedBy: [],
   });
   // Cognito is asked by the applicant's username.
   for (const c of cognito.calls) assert.equal(c.input.Username, 'ada-username');
@@ -1156,4 +1162,50 @@ test('approve: an applicant who already held the role keeps it when the decision
   assert.deepEqual(cognito.groups.get('ada-username'), ['researcher']);
   assert.ok(!cognito.calls.some((c) => c.name === 'AdminAddUserToGroup' || c.name === 'AdminRemoveUserFromGroup'));
   assert.equal(appItem(app).status, 'pending');
+});
+
+// ------------------------------------------------------------ role exclusions (T-055)
+
+test('approve is refused (409 excluded) for an applicant in a role that excludes researcher; nothing changes', async () => {
+  const app = pending();
+  cognito.groups.set('ada-username', ['admin', 'observers']);
+  db.authz.push({ pk: 'ROLE#admin', sk: 'EXCL#researcher' }, { pk: 'ROLE#admin', sk: 'EXCL#observer' });
+
+  const shown = await detail('app-1');
+  assert.deepEqual((shown.body.account as Item).researcherExcludedBy, ['admin']);
+
+  const res = await decide('app-1', { decision: 'approve', version: 1 });
+  assert.equal(res.status, 409, res.raw);
+  assert.equal(res.body.error, 'excluded');
+  assert.deepEqual(res.body.excludedBy, ['admin']);
+  assert.match(String(res.body.message), /"admin", which excludes the researcher permission/);
+  assert.ok(!cognito.calls.some((c) => c.name === 'AdminAddUserToGroup'), 'not added to the role');
+  assert.equal(appItem(app).status, 'pending');
+  assert.ok(db.find(PK, OPEN_SK));
+  assert.deepEqual(decisionItems(app), []);
+  assert.deepEqual(auditEntries(), []);
+  assert.equal(sent.length, 0);
+
+  // A rejection is still possible.
+  const reject = await decide('app-1', { decision: 'reject', version: 1, resubmission: 'edit' });
+  assert.equal(reject.status, 200, reject.raw);
+});
+
+test('approve goes ahead when the applicant\'s roles exclude something else, or the exclusion is gone', async () => {
+  pending();
+  cognito.groups.set('ada-username', ['observers']);
+  db.authz.push({ pk: 'ROLE#observers', sk: 'EXCL#telescopes:manage' }, { pk: 'ROLE#admin', sk: 'EXCL#researcher' });
+  const res = await decide('app-1', { decision: 'approve', version: 1 });
+  assert.equal(res.status, 200, res.raw);
+  assert.deepEqual((res.body.account as Item).researcherExcludedBy, []);
+});
+
+test('approve: if the applicant\'s roles cannot be read, nothing is recorded', async () => {
+  const app = pending();
+  cognito.fail = 'AdminListGroupsForUser';
+  const res = await decide('app-1', { decision: 'approve', version: 1 });
+  assert.equal(res.status, 502, res.raw);
+  assert.equal(appItem(app).status, 'pending');
+  assert.ok(!cognito.calls.some((c) => c.name === 'AdminAddUserToGroup'));
+  assert.ok(!JSON.stringify(errors).includes('ada-username'), 'the username is not logged');
 });

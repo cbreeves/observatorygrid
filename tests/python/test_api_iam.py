@@ -158,3 +158,31 @@ class Helpers(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ResearcherRoleAuthzRights(unittest.TestCase):
+    """The researcher function reads role exclusions for approval (T-055,
+    docs/design/equipment.md §2) and can never write a grant or an exclusion."""
+
+    @classmethod
+    def setUpClass(cls):
+        template = plain(cfn_yaml.load(str(TEMPLATE)))
+        role = template["Resources"]["ResearcherRole"]["Properties"]
+        cls.statements = [s for policy in role["Policies"] for s in policy["PolicyDocument"]["Statement"]]
+
+    def test_authz_reads_are_get_item_on_role_items_only(self):
+        reads = [s for s in self.statements if AUTHZ in as_list(s["Resource"])
+                 and set(as_list(s["Action"])) & {"dynamodb:GetItem", "dynamodb:Query", "dynamodb:Scan"}]
+        self.assertEqual([s["Sid"] for s in reads], ["AuthzRoleExclusions"])
+        self.assertEqual(as_list(reads[0]["Action"]), ["dynamodb:GetItem"])
+        self.assertEqual(condition(reads[0], "ForAllValues:StringLike", "dynamodb:LeadingKeys"), ["ROLE#*"])
+
+    def test_no_authz_write_reaches_role_partitions(self):
+        writes = {"dynamodb:PutItem", "dynamodb:UpdateItem", "dynamodb:DeleteItem", "dynamodb:PartiQLUpdate",
+                  "dynamodb:PartiQLInsert", "dynamodb:BatchWriteItem"}
+        for s in self.statements:
+            if AUTHZ in as_list(s["Resource"]) and set(as_list(s["Action"])) & writes:
+                keys = (condition(s, "ForAllValues:StringLike", "dynamodb:LeadingKeys")
+                        or condition(s, "ForAllValues:StringEquals", "dynamodb:LeadingKeys"))
+                self.assertTrue(keys, s["Sid"])
+                self.assertFalse(any(k.startswith("ROLE#") or k == "*" for k in keys), s["Sid"])

@@ -6,15 +6,29 @@ import { Code, ErrorNote, GuardedButton, plural, useAdmin, useConfirm, useLoad, 
 
 /** The uses a refused retire reports, shown under the error. */
 function UsesList({ err }: { err: unknown }) {
-  const uses = err instanceof ApiError ? (err.body.uses as { roles?: string[]; users?: string[]; routes?: string[] } | undefined) : undefined;
+  const uses =
+    err instanceof ApiError
+      ? (err.body.uses as { roles?: string[]; users?: string[]; routes?: string[]; everyone?: boolean; excludedBy?: string[] } | undefined)
+      : undefined;
   if (!uses) return null;
   return (
     <ul className="admin-uses">
       {uses.roles?.length ? <li>Roles: {uses.roles.join(', ')}</li> : null}
       {uses.users?.length ? <li>{plural(uses.users.length, 'user has it as a direct grant', 'users have it as a direct grant')}</li> : null}
       {uses.routes?.length ? <li>Routes: {uses.routes.join(', ')}</li> : null}
+      {uses.everyone ? <li>Granted to everyone signed in (Roles tab)</li> : null}
+      {uses.excludedBy?.length ? <li>Excluded by roles: {uses.excludedBy.join(', ')}</li> : null}
     </ul>
   );
+}
+
+/** "1 role, 0 users, 2 routes, everyone signed in and 1 exclusion"; empty when unused. */
+function usageText(p: PermissionInfo): string {
+  const parts = [plural(p.usage.roles, 'role', 'roles'), plural(p.usage.users, 'user', 'users'), plural(p.usage.routes, 'route', 'routes')];
+  if (p.usage.everyone) parts.push('the default grant to everyone');
+  if (p.usage.exclusions) parts.push(plural(p.usage.exclusions, 'role exclusion', 'role exclusions'));
+  const used = p.usage.roles + p.usage.users + p.usage.routes + (p.usage.everyone ? 1 : 0) + (p.usage.exclusions ?? 0) > 0;
+  return used ? `${parts.slice(0, -1).join(', ')} and ${parts.at(-1)}` : '';
 }
 
 export default function PermissionsTab() {
@@ -68,9 +82,7 @@ export default function PermissionsTab() {
         <>
           <Code>{p.name}</Code> will be deleted.
         </>,
-        p.usage.roles + p.usage.users + p.usage.routes > 0
-          ? `It is still used by ${plural(p.usage.roles, 'role', 'roles')}, ${plural(p.usage.users, 'user', 'users')} and ${plural(p.usage.routes, 'route', 'routes')}, so the server will refuse until those are removed.`
-          : 'It is not used by any role, user or route.',
+        usageText(p) ? `It is still used by ${usageText(p)}, so the server will refuse until those are removed.` : 'It is not used by any role, user or route.',
       ],
       confirmLabel: 'Retire permission',
       run: async () => {
@@ -145,6 +157,8 @@ export default function PermissionsTab() {
                     </td>
                     <td>
                       {plural(p.usage.roles, 'role', 'roles')}, {plural(p.usage.users, 'user', 'users')}, {plural(p.usage.routes, 'route', 'routes')}
+                      {p.usage.everyone ? ', everyone signed in' : ''}
+                      {p.usage.exclusions ? `, excluded by ${plural(p.usage.exclusions, 'role', 'roles')}` : ''}
                     </td>
                     <td>
                       <Cluster gap={2}>

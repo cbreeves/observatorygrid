@@ -454,7 +454,7 @@ function assertNoChange() {
 const allRoutes = Object.keys(adminRoutes(() => { throw new Error('not called'); }));
 
 test('every admin route requires admin in code, even if the authorizer let the request through', async () => {
-  assert.equal(allRoutes.length, 21);
+  assert.equal(allRoutes.length, 23);
   for (const key of allRoutes) {
     const r = await call(key, {
       permissions: 'authenticated observations:submit',
@@ -486,13 +486,13 @@ test('GET permissions lists each with usage counts, plus the implicit authentica
     description: 'Submit observations',
     createdAt: '2026-12-02T00:00:00.000Z',
     reserved: false,
-    usage: { roles: 1, users: 1, routes: 1 },
+    usage: { roles: 1, users: 1, routes: 1, everyone: false, exclusions: 0 },
   });
-  assert.deepEqual(byName.admin.usage, { roles: 1, users: 0, routes: 2 });
+  assert.deepEqual(byName.admin.usage, { roles: 1, users: 0, routes: 2, everyone: false, exclusions: 0 });
   assert.equal(byName.admin.reserved, true);
-  assert.deepEqual(byName.authenticated.usage, { roles: 0, users: 0, routes: 1 });
+  assert.deepEqual(byName.authenticated.usage, { roles: 0, users: 0, routes: 1, everyone: false, exclusions: 0 });
   assert.equal(byName.authenticated.reserved, true);
-  assert.deepEqual(byName['telescopes:manage'].usage, { roles: 0, users: 0, routes: 0 });
+  assert.deepEqual(byName['telescopes:manage'].usage, { roles: 0, users: 0, routes: 0, everyone: false, exclusions: 0 });
 });
 
 test('POST permissions creates one, with an audit entry and a version bump', async () => {
@@ -574,7 +574,7 @@ test('DELETE permissions/{name} is refused while in use, and lists the uses', as
   const r = await call('DELETE /api/admin/permissions/{name}', { path: { name: 'observations:submit' } });
   assert.equal(r.status, 409);
   assert.equal(r.body.error, 'in_use');
-  assert.deepEqual(r.body.uses, { roles: ['observers'], users: ['u2'], routes: ['POST /api/observations'] });
+  assert.deepEqual(r.body.uses, { roles: ['observers'], users: ['u2'], routes: ['POST /api/observations'], everyone: false, excludedBy: [] });
   assert.ok(table.find('PERM#observations:submit', 'META'));
   assertNoChange();
 });
@@ -607,7 +607,7 @@ test('DELETE permissions/{name}: a grant the index does not show yet still block
   assert.equal(r.status, 409);
   assert.equal(r.body.error, 'in_use');
   assert.equal(r.body.count, 1);
-  assert.deepEqual(r.body.uses, { roles: [], users: [], routes: [] });
+  assert.deepEqual(r.body.uses, { roles: [], users: [], routes: [], everyone: false, excludedBy: [] });
   assert.ok(table.find('PERM#telescopes:manage', 'META'));
   assertNoChange();
 });
@@ -708,10 +708,11 @@ test('GET roles lists Cognito groups (all pages) with their permissions', async 
   const r = await call('GET /api/admin/roles');
   assert.equal(r.status, 200);
   assert.deepEqual(r.body.roles, [
-    { name: 'admin', description: 'Administrators', permissions: ['admin'], protected: true, memberCount: 1 },
-    { name: 'empty', description: 'Nobody yet', permissions: [], protected: false, memberCount: 0 },
-    { name: 'observers', description: 'Observers', permissions: ['observations:submit'], protected: false, memberCount: 1 },
+    { name: 'admin', description: 'Administrators', permissions: ['admin'], exclusions: [], protected: true, memberCount: 1 },
+    { name: 'empty', description: 'Nobody yet', permissions: [], exclusions: [], protected: false, memberCount: 0 },
+    { name: 'observers', description: 'Observers', permissions: ['observations:submit'], exclusions: [], protected: false, memberCount: 1 },
   ]);
+  assert.deepEqual(r.body.everyone, { permissions: [] });
 });
 
 test('GET roles counts members across pages of ListUsersInGroup', async () => {
@@ -1199,6 +1200,11 @@ test('GET users/{sub} returns groups, direct and effective permissions, and MFA 
     providerGroups: [],
     directPermissions: ['observations:submit'],
     effectivePermissions: ['authenticated', 'observations:submit', 'telescopes:manage'],
+    permissions: [
+      { name: 'authenticated', sources: [{ kind: 'implicit' }], excludedBy: [] },
+      { name: 'observations:submit', sources: [{ kind: 'direct' }, { kind: 'role', role: 'observers' }], excludedBy: [] },
+      { name: 'telescopes:manage', sources: [{ kind: 'role', role: 'observers' }], excludedBy: [] },
+    ],
     mfa: { enabled: false, methods: [], preferred: null },
   });
   // AdminGetUser and AdminListGroupsForUser are called with the username, not the sub.
@@ -1984,4 +1990,183 @@ test('PUT roles/{role}/permissions allows adding admin to a role whose members c
   cognito.groups.get('empty')!.members.push('google_u4');
   const other = await call('PUT /api/admin/roles/{role}/permissions', { path: { role: 'empty' }, body: { permissions: ['telescopes:manage'] } });
   assert.equal(other.status, 200);
+});
+
+// ------------------------------------------------------------ default grants and role exclusions (T-055)
+
+/** The observer permission, as authz-bootstrap seeds it (with no uses yet). */
+function seedObserver() {
+  table.put({ pk: 'PERM#observer', sk: 'META', description: 'Observer', createdAt: '2026-12-04T00:00:00.000Z', uses: 0 });
+}
+
+test('PUT defaults grants permissions to everyone signed in, counted, with an audit entry and a version bump', async () => {
+  seedObserver();
+  const r = await call('PUT /api/admin/defaults', { body: { permissions: ['observer'] } });
+  assert.equal(r.status, 200);
+  assert.deepEqual(r.body, { permissions: ['observer'] });
+  const item = table.find('DEFAULTS', 'PERM#observer');
+  assert.ok(item);
+  // No sub on the item (the audit entry records who): nothing for erasure to rewrite there.
+  assert.equal(item.grantedBy, undefined);
+  assert.equal(uses('observer'), 1);
+  const entry = lastAudit();
+  assert.equal(entry.action, 'defaults.set');
+  assert.equal(entry.target, 'DEFAULTS');
+  assert.deepEqual(entry.before, { permissions: [] });
+  assert.deepEqual(entry.after, { permissions: ['observer'] });
+
+  const roles = await call('GET /api/admin/roles');
+  assert.deepEqual(roles.body.everyone, { permissions: ['observer'] });
+
+  // Removing it counts the use down.
+  const off = await call('PUT /api/admin/defaults', { body: { permissions: [] } });
+  assert.equal(off.status, 200);
+  assert.equal(table.find('DEFAULTS', 'PERM#observer'), undefined);
+  assert.equal(uses('observer'), 0);
+});
+
+test('PUT defaults refuses admin and authenticated, unknown and invalid names, and writes nothing', async () => {
+  for (const name of ['admin', 'authenticated']) {
+    const r = await call('PUT /api/admin/defaults', { body: { permissions: [name] } });
+    assert.equal(r.status, 400, name);
+    assert.equal(r.body.error, 'reserved_permission');
+  }
+  const unknown = await call('PUT /api/admin/defaults', { body: { permissions: ['ghost'] } });
+  assert.equal(unknown.status, 400);
+  assert.equal(unknown.body.error, 'unknown_permission');
+  const invalid = await call('PUT /api/admin/defaults', { body: { permissions: 'observer' } });
+  assert.equal(invalid.status, 400);
+  assertNoChange();
+});
+
+test('PUT defaults with no change writes nothing', async () => {
+  const r = await call('PUT /api/admin/defaults', { body: { permissions: [] } });
+  assert.equal(r.status, 200);
+  assertNoChange();
+});
+
+test('PUT roles/{role}/exclusions sets exclusions, counted and audited; GET roles lists them', async () => {
+  seedObserver();
+  const r = await call('PUT /api/admin/roles/{role}/exclusions', { path: { role: 'admin' }, body: { permissions: ['observer', 'telescopes:manage'] } });
+  assert.equal(r.status, 200);
+  assert.deepEqual(r.body, { name: 'admin', exclusions: ['observer', 'telescopes:manage'] });
+  assert.equal(table.find('ROLE#admin', 'EXCL#observer')?.createdBy, ADMIN_SUB);
+  assert.equal(uses('observer'), 1);
+  assert.equal(uses('telescopes:manage'), 1);
+  const entry = lastAudit();
+  assert.equal(entry.action, 'role.exclusions.set');
+  assert.equal(entry.target, 'ROLE#admin');
+  assert.deepEqual(entry.after, { exclusions: ['observer', 'telescopes:manage'] });
+  // An exclusion is not a grant.
+  const roles = await call('GET /api/admin/roles');
+  const admin = roles.body.roles.find((x: { name: string }) => x.name === 'admin');
+  assert.deepEqual(admin.permissions, ['admin']);
+  assert.deepEqual(admin.exclusions, ['observer', 'telescopes:manage']);
+
+  const less = await call('PUT /api/admin/roles/{role}/exclusions', { path: { role: 'admin' }, body: { permissions: ['observer'] } });
+  assert.equal(less.status, 200);
+  assert.equal(table.find('ROLE#admin', 'EXCL#telescopes:manage'), undefined);
+  assert.equal(uses('telescopes:manage'), 0);
+});
+
+test('PUT roles/{role}/exclusions refuses admin and authenticated, unknown permissions, roles and provider groups', async () => {
+  for (const name of ['admin', 'authenticated']) {
+    const r = await call('PUT /api/admin/roles/{role}/exclusions', { path: { role: 'observers' }, body: { permissions: [name] } });
+    assert.equal(r.status, 400, name);
+    assert.equal(r.body.error, 'reserved_permission');
+  }
+  const unknown = await call('PUT /api/admin/roles/{role}/exclusions', { path: { role: 'observers' }, body: { permissions: ['ghost'] } });
+  assert.equal(unknown.body.error, 'unknown_permission');
+  const noRole = await call('PUT /api/admin/roles/{role}/exclusions', { path: { role: 'nobody' }, body: { permissions: ['telescopes:manage'] } });
+  assert.equal(noRole.status, 404);
+  const provider = await call('PUT /api/admin/roles/{role}/exclusions', { path: { role: 'pool_Google' }, body: { permissions: ['telescopes:manage'] } });
+  assert.equal(provider.body.error, 'provider_group');
+  assertNoChange();
+});
+
+test('a role cannot both grant and exclude a permission, whichever is set second', async () => {
+  const exclude = await call('PUT /api/admin/roles/{role}/exclusions', { path: { role: 'observers' }, body: { permissions: ['observations:submit'] } });
+  assert.equal(exclude.status, 409);
+  assert.equal(exclude.body.error, 'grant_exclude_conflict');
+  assert.match(exclude.body.message, /already grants "observations:submit"/);
+  assertNoChange();
+
+  table.put({ pk: 'ROLE#observers', sk: 'EXCL#telescopes:manage' });
+  const grant = await call('PUT /api/admin/roles/{role}/permissions', {
+    path: { role: 'observers' },
+    body: { permissions: ['observations:submit', 'telescopes:manage'] },
+  });
+  assert.equal(grant.status, 409);
+  assert.equal(grant.body.error, 'grant_exclude_conflict');
+  assert.match(grant.body.message, /already excludes "telescopes:manage"/);
+  assertNoChange();
+});
+
+test('a grant committed after the exclusion was checked cancels the exclusion (and the reverse)', async () => {
+  const real = table.send.bind(table);
+  let race: (() => void) | undefined = () => putGrant('ROLE#empty', 'telescopes:manage');
+  table.send = async (cmd: unknown) => {
+    if (cmd instanceof TransactWriteCommand && race) {
+      race();
+      race = undefined;
+    }
+    return real(cmd);
+  };
+  const r = await call('PUT /api/admin/roles/{role}/exclusions', { path: { role: 'empty' }, body: { permissions: ['telescopes:manage'] } });
+  assert.equal(r.status, 409);
+  assert.equal(table.find('ROLE#empty', 'EXCL#telescopes:manage'), undefined);
+
+  race = () => table.put({ pk: 'ROLE#empty', sk: 'EXCL#observations:submit' });
+  const g = await call('PUT /api/admin/roles/{role}/permissions', { path: { role: 'empty' }, body: { permissions: ['observations:submit', 'telescopes:manage'] } });
+  assert.equal(g.status, 409);
+  assert.equal(table.find('ROLE#empty', 'PERM#observations:submit'), undefined);
+});
+
+test('retiring a permission is refused while it is a default or excluded, and lists those uses', async () => {
+  seedObserver();
+  await call('PUT /api/admin/defaults', { body: { permissions: ['observer'] } });
+  await call('PUT /api/admin/roles/{role}/exclusions', { path: { role: 'admin' }, body: { permissions: ['observer'] } });
+  assert.equal(uses('observer'), 2);
+  const r = await call('DELETE /api/admin/permissions/{name}', { path: { name: 'observer' } });
+  assert.equal(r.status, 409);
+  assert.equal(r.body.error, 'in_use');
+  assert.equal(r.body.count, 2);
+  assert.deepEqual(r.body.uses, { roles: [], users: [], routes: [], everyone: true, excludedBy: ['admin'] });
+  const list = await call('GET /api/admin/permissions');
+  const observer = list.body.permissions.find((p: { name: string }) => p.name === 'observer');
+  assert.deepEqual(observer.usage, { roles: 0, users: 0, routes: 0, everyone: true, exclusions: 1 });
+
+  // Removed again, it can be retired.
+  await call('PUT /api/admin/defaults', { body: { permissions: [] } });
+  await call('PUT /api/admin/roles/{role}/exclusions', { path: { role: 'admin' }, body: { permissions: [] } });
+  assert.equal(uses('observer'), 0);
+  assert.equal((await call('DELETE /api/admin/permissions/{name}', { path: { name: 'observer' } })).status, 200);
+});
+
+test('deleting a role removes its exclusions too, and counts them down', async () => {
+  table.put({ pk: 'ROLE#empty', sk: 'EXCL#telescopes:manage' });
+  table.find('PERM#telescopes:manage', 'META')!.uses = 1;
+  const r = await call('DELETE /api/admin/roles/{role}', { path: { role: 'empty' } });
+  assert.equal(r.status, 200);
+  assert.equal(table.find('ROLE#empty', 'EXCL#telescopes:manage'), undefined);
+  assert.equal(uses('telescopes:manage'), 0);
+  assert.deepEqual(lastAudit().before, { description: 'Nobody yet', permissions: [], exclusions: ['telescopes:manage'] });
+});
+
+test('GET users/{sub} marks excluded permissions with the excluding role, and applies defaults', async () => {
+  seedObserver();
+  table.put({ pk: 'DEFAULTS', sk: 'PERM#observer' });
+  table.put({ pk: 'ROLE#admin', sk: 'EXCL#observer' });
+  table.put({ pk: 'ROLE#admin', sk: 'EXCL#observations:submit' });
+  table.put({ pk: `USER#${ADMIN_SUB}`, sk: 'PERM#observations:submit' });
+
+  const admin = await call('GET /api/admin/users/{sub}', { path: { sub: ADMIN_SUB } });
+  assert.deepEqual(admin.body.effectivePermissions, ['admin', 'authenticated']);
+  const byName = Object.fromEntries(admin.body.permissions.map((p: { name: string }) => [p.name, p]));
+  assert.deepEqual(byName.observer, { name: 'observer', sources: [{ kind: 'default' }], excludedBy: ['admin'] });
+  // An exclusion beats a direct grant.
+  assert.deepEqual(byName['observations:submit'], { name: 'observations:submit', sources: [{ kind: 'direct' }], excludedBy: ['admin'] });
+
+  const user = await call('GET /api/admin/users/{sub}', { path: { sub: 'u3' } });
+  assert.deepEqual(user.body.effectivePermissions, ['authenticated', 'observations:submit', 'observer']);
 });

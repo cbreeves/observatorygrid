@@ -7,6 +7,7 @@ import {
   checkPermissionName,
   type DocClient,
   effectivePermissions,
+  explainPermissions,
   isAllowed,
   isValidPermissionName,
   type TransactItem,
@@ -64,8 +65,9 @@ class FakeTable {
         matches = this.items.filter((i) => i.sk === hash && String(i.pk).startsWith(prefix));
       } else {
         assert.equal(input.IndexName, undefined);
-        assert.equal(input.KeyConditionExpression, 'pk = :pk');
-        matches = this.items.filter((i) => i.pk === values[':pk']);
+        const m = /^pk = :pk(?: AND begins_with\(sk, (:\w+)\))?$/.exec(String(input.KeyConditionExpression));
+        assert.ok(m, `unexpected condition ${input.KeyConditionExpression}`);
+        matches = this.items.filter((i) => i.pk === values[':pk'] && (!m[1] || String(i.sk).startsWith(values[m[1]])));
       }
       // Paginate, so the callers' LastEvaluatedKey loops are exercised.
       const start = (input.ExclusiveStartKey as { i: number } | undefined)?.i ?? 0;
@@ -179,6 +181,81 @@ test('admin floor: a mapping cannot remove admin from /api/admin/*', () => {
   assert.equal(isAllowed('GET /api/profile/api/admin/x', ['authenticated'], user), true);
 });
 
+// ------------------------------------------------------------ defaults and exclusions (T-055)
+
+const rules = {
+  defaults: ['observer'],
+  exclusions: new Map([['admin', new Set(['observer', 'researcher'])]]),
+};
+const withResearcher = new Map([...roles, ['researcher', new Set(['researcher'])], ['admin', new Set(['admin', 'observer'])]]);
+
+test('defaults: every signed-in user holds the default grants', () => {
+  assert.deepEqual([...effectivePermissions([], [], roles, rules)].sort(), ['authenticated', 'observer']);
+  assert.deepEqual([...effectivePermissions([], ['owners'], roles, rules)].sort(), [
+    'authenticated',
+    'observations:submit',
+    'observer',
+    'telescopes:manage',
+  ]);
+  // Without rules, as before.
+  assert.deepEqual([...effectivePermissions([], [], roles)], ['authenticated']);
+});
+
+test('exclusions beat a default, a role grant and a direct grant', () => {
+  // Default only.
+  assert.equal(effectivePermissions([], ['admin'], withResearcher, rules).has('observer'), false);
+  // A role grant (admin itself grants observer here) and a direct grant too.
+  assert.equal(effectivePermissions(['observer', 'researcher'], ['admin', 'researcher'], withResearcher, rules).has('observer'), false);
+  assert.equal(effectivePermissions(['researcher'], ['admin'], withResearcher, rules).has('researcher'), false);
+  assert.equal(effectivePermissions([], ['admin', 'researcher'], withResearcher, rules).has('researcher'), false);
+  // Everything else the admin holds stays.
+  assert.deepEqual([...effectivePermissions(['observer'], ['admin'], withResearcher, rules)].sort(), ['admin', 'authenticated']);
+  // Leaving the excluding role restores what it excluded.
+  assert.deepEqual([...effectivePermissions([], ['researcher'], withResearcher, rules)].sort(), ['authenticated', 'observer', 'researcher']);
+});
+
+test('exclusions apply only to members of the excluding role', () => {
+  const r = { exclusions: new Map([['observers', new Set(['telescopes:manage'])]]) };
+  assert.equal(effectivePermissions(['telescopes:manage'], [], roles, r).has('telescopes:manage'), true);
+  assert.equal(effectivePermissions(['telescopes:manage'], ['observers'], roles, r).has('telescopes:manage'), false);
+});
+
+test('reserved names are never default-granted or excluded, whatever the data says', () => {
+  const stray = {
+    defaults: ['admin', 'authenticated'],
+    exclusions: new Map([['admin', new Set(['admin', 'authenticated'])]]),
+  };
+  assert.deepEqual([...effectivePermissions([], [], roles, stray)], ['authenticated']);
+  const admin = effectivePermissions([], ['admin'], roles, stray);
+  assert.equal(admin.has('admin'), true);
+  assert.equal(admin.has('authenticated'), true);
+});
+
+test('explainPermissions: the sources of each permission and the roles that exclude it', () => {
+  const explained = explainPermissions(['observer', 'reports:read'], ['admin', 'researcher'], withResearcher, rules);
+  assert.deepEqual(explained, [
+    { name: 'admin', sources: [{ kind: 'role', role: 'admin' }], excludedBy: [] },
+    { name: 'authenticated', sources: [{ kind: 'implicit' }], excludedBy: [] },
+    {
+      name: 'observer',
+      sources: [{ kind: 'default' }, { kind: 'direct' }, { kind: 'role', role: 'admin' }],
+      excludedBy: ['admin'],
+    },
+    { name: 'reports:read', sources: [{ kind: 'direct' }], excludedBy: [] },
+    { name: 'researcher', sources: [{ kind: 'role', role: 'researcher' }], excludedBy: ['admin'] },
+  ]);
+});
+
+test('permission names: neither reserved name can be a default or an exclusion', () => {
+  for (const use of ['default', 'exclude'] as const) {
+    for (const name of ['admin', 'authenticated']) {
+      assert.throws(() => checkPermissionName(name, use), (e: unknown) => e instanceof AuthzError && e.code === 'reserved_permission');
+    }
+    assert.equal(checkPermissionName('observer', use), 'observer');
+    assert.throws(() => checkPermissionName('Bad', use), (e: unknown) => e instanceof AuthzError && e.code === 'invalid_permission');
+  }
+});
+
 // ------------------------------------------------------------ cache
 
 test('cache: loads routes and role grants, then the decision uses them', async () => {
@@ -195,6 +272,36 @@ test('cache: loads routes and role grants, then the decision uses them', async (
   assert.equal(await store.authorize('POST /api/observations', [], ['observers']), true);
   assert.equal(await store.authorize('POST /api/observations', [], []), false);
   assert.equal(await store.authorize('GET /api/unmapped', [], ['admin']), false);
+});
+
+test('cache: loads default grants and role exclusions, and a change reaches the next check', async () => {
+  const t = new FakeTable();
+  seed(t);
+  t.put({ pk: 'PERM#observer', sk: 'META' });
+  t.put({ pk: 'DEFAULTS', sk: 'PERM#observer' });
+  t.put({ pk: 'ROLE#admin', sk: 'EXCL#observer' });
+  t.put({ pk: 'ROUTE#GET /api/equipment', sk: 'META', permissions: new Set(['observer']) });
+  const now = { ms: 0 };
+  const store = makeStore(t, now);
+  const snap = await store.snapshot();
+  assert.deepEqual([...(snap?.defaults ?? [])], ['observer']);
+  assert.deepEqual([...(snap?.exclusions.get('admin') ?? [])], ['observer']);
+  // The exclusion is not a grant.
+  assert.equal(snap?.roleGrants.get('admin')?.has('observer'), false);
+  // The defaults query reads its partition strongly consistently.
+  const q = t.calls.find((c) => c.name === 'QueryCommand' && (c.input.ExpressionAttributeValues as Item)[':pk'] === 'DEFAULTS');
+  assert.equal(q?.input.ConsistentRead, true);
+  assert.equal(await store.authorize('GET /api/equipment', [], []), true);
+  assert.equal(await store.authorize('GET /api/equipment', [], ['observers']), true);
+  assert.equal(await store.authorize('GET /api/equipment', ['observer'], ['admin']), false);
+
+  // Removing the exclusion and the default, with a version bump: picked up at the next check.
+  t.items = t.items.filter((i) => !(i.pk === 'ROLE#admin' && i.sk === 'EXCL#observer'));
+  t.items = t.items.filter((i) => i.pk !== 'DEFAULTS');
+  t.setVersion(2);
+  now.ms += 10_000;
+  assert.equal(await store.authorize('GET /api/equipment', [], []), false);
+  assert.equal(await store.authorize('GET /api/equipment', ['observer'], ['admin']), true);
 });
 
 test('cache: checks the version at most every 10 s and reloads only when it changed', async () => {

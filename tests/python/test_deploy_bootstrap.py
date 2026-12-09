@@ -126,6 +126,8 @@ class BootstrapTest(unittest.TestCase):
             ("ROUTE#GET /api/usage/counters", "META"), ("ROUTE#GET /api/usage/lambda", "META"),
             ("PERM#researcher", "META"), ("ROLE#researcher", "PERM#researcher"),
             ("PERM#researchers:review", "META"), ("ROLE#admin", "PERM#researchers:review"),
+            ("PERM#observer", "META"), ("DEFAULTS", "PERM#observer"),
+            ("ROLE#admin", "EXCL#observer"), ("ROLE#admin", "EXCL#researcher"),
             *((f"ROUTE#{k}", "META") for k in RESEARCHER_ROUTES),
             *((f"ROUTE#{k}", "META") for k in REVIEW_ROUTES),
             *((f"ROUTE#{k}", "META") for k in admin_routes)})
@@ -144,6 +146,19 @@ class BootstrapTest(unittest.TestCase):
         for perm in ("researcher", "researchers:review"):
             self.assertIn("description", puts[(f"PERM#{perm}", "META")])
         self.assertIn("description", puts[("PERM#usage:read", "META")])
+        self.assertEqual(puts[("PERM#observer", "META")]["description"],
+                         {"S": "Observer: records equipment and can be matched to requests"})
+        # Defaults carry no actor (the admin API writes none); exclusions name the bootstrap.
+        self.assertNotIn("grantedBy", puts[("DEFAULTS", "PERM#observer")])
+        for perm in ("observer", "researcher"):
+            self.assertEqual(puts[("ROLE#admin", f"EXCL#{perm}")]["createdBy"], {"S": "bootstrap"})
+        # Admin is never default-granted or excluded, and no role grants what it excludes.
+        keys = set(puts)
+        for pk, sk in keys:
+            if pk == "DEFAULTS" or sk.startswith("EXCL#"):
+                self.assertNotIn(sk.split("#", 1)[1], ("admin", "authenticated"), (pk, sk))
+            if sk.startswith("EXCL#"):
+                self.assertNotIn((pk, "PERM#" + sk[len("EXCL#"):]), keys, (pk, sk))
         for c in calls:
             if c[1] == "put-item":
                 self.assertEqual(c[c.index("--condition-expression") + 1], "attribute_not_exists(pk)")
@@ -319,6 +334,31 @@ class UseCountsTest(unittest.TestCase):
     def test_permission_uses_counts_grants_and_requirements_but_not_authenticated(self):
         self.assertEqual(self.deploy.permission_uses(TABLE), {"observe": 3, "old": 1, "ghost": 1})
 
+    def test_permission_uses_counts_defaults_and_exclusions(self):
+        table = [
+            ddb_item("DEFAULTS", "PERM#observer"),
+            ddb_item("ROLE#admin", "EXCL#observer"),
+            ddb_item("ROLE#admin", "EXCL#researcher"),
+            ddb_item("ROLE#researcher", "PERM#researcher"),
+            # Neither a default nor an exclusion: not counted.
+            ddb_item("DEFAULTS", "META"),
+            ddb_item("USER#u1", "EXCL#observer"),
+        ]
+        self.assertEqual(self.deploy.permission_uses(table), {"observer": 2, "researcher": 2})
+
+    def test_authz_uses_scans_defaults_and_exclusions(self):
+        table = [ddb_item("PERM#observer", "META", uses=0), ddb_item("DEFAULTS", "PERM#observer"),
+                 ddb_item("ROLE#admin", "EXCL#observer")]
+        result, calls = self.run_step(step="authz-uses", table=table)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        uses_scan = [c for c in calls if c[1] == "scan"][1]
+        values = json.loads(uses_scan[uses_scan.index("--expression-attribute-values") + 1])
+        self.assertEqual(values[":defaults"], {"S": "DEFAULTS"})
+        self.assertEqual(values[":excl"], {"S": "EXCL#"})
+        [update] = self.updates(calls)
+        self.assertEqual(json.loads(update[update.index("--expression-attribute-values") + 1]),
+                         {":n": {"N": "2"}, ":before": {"N": "0"}})
+
     def test_fresh_bootstrap_items_carry_their_counts(self):
         admin_routes = ["GET /api/admin/a", "PUT /api/admin/b"]
         items = self.deploy.bootstrap_authz_items("2026-12-09T00:00:00.000Z", admin_routes)
@@ -326,8 +366,11 @@ class UseCountsTest(unittest.TestCase):
         self.assertEqual(uses, {
             "PERM#admin": 1 + len(admin_routes),
             "PERM#usage:read": 1 + len(self.deploy.BOOTSTRAP_USAGE_READ_ROUTES),
-            "PERM#researcher": 1,
+            # The researcher role's grant and the admin role's exclusion.
+            "PERM#researcher": 2,
             "PERM#researchers:review": 1 + len(self.deploy.BOOTSTRAP_REVIEW_ROUTES),
+            # The default grant and the admin role's exclusion.
+            "PERM#observer": 2,
         })
         self.assertTrue(all("uses" not in i for i in items if not i["pk"]["S"].startswith("PERM#")))
 

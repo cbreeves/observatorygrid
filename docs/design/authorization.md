@@ -30,20 +30,24 @@ Status: **reviewed** (2026-12-09; decisions in §11). Tickets T-001–T-010; usa
 | **Role** | A **Cognito group**. Membership is held by Cognito, so it shows in the console and in the token's `cognito:groups`. | Cognito (membership), DynamoDB (its permissions) |
 | **Role grant** | Role → permission. | DynamoDB |
 | **Direct grant** | User (Cognito `sub`) → permission, for one-off access without a role. | DynamoDB |
+| **Default grant** | Permission held by *everyone signed in*, so nobody has to be added to anything (T-055; `observer`, `equipment.md` §2). | DynamoDB |
+| **Role exclusion** | Role → permission its members never hold, whatever grants it: a default, a role grant or a direct grant (T-055; `admin` excludes `observer` and `researcher`). | DynamoDB |
 | **Route requirement** | API route key (`PATCH /api/profile`) → permissions it requires. All listed permissions are required; one is the normal case. | DynamoDB |
 
-**Effective permissions** of a request = `authenticated` ∪ direct grants of `sub` ∪ the role grants of every group in the token's `cognito:groups`.
+**Effective permissions** of a request = (`authenticated` ∪ default grants ∪ direct grants of `sub` ∪ the role grants of every group in the token's `cognito:groups`) − the exclusions of those groups. An exclusion beats every grant; leaving the excluding role restores what it excluded. (`explainPermissions` in `lib/authz.ts` also says where each permission comes from and which roles exclude it; the Users tab shows that.)
 
 Reserved names:
-- `authenticated`: held implicitly by every signed-in user. Mapping a route to it means "any signed-in user". It cannot be granted, created or deleted.
-- `admin`: guards the admin API. It always exists and cannot be deleted.
+- `authenticated`: held implicitly by every signed-in user. Mapping a route to it means "any signed-in user". It cannot be granted, default-granted, excluded, created or deleted.
+- `admin`: guards the admin API. It always exists and cannot be deleted, default-granted or excluded.
 
 ### Rules that keep the system safe from its own data
 - **Fail closed.** A route that uses the authorizer and has no requirement is **denied** to everyone, and the admin UI lists it as unmapped. Opening a route is an explicit "map it to `authenticated`".
 - **Admin floor in code.** Every `/api/admin/*` route requires `admin`, whatever the table says. The table can add requirements to admin routes but cannot remove `admin`.
 - **No self-lockout.** The admin API refuses changes that would leave nobody holding `admin`: deleting the `admin` role or its grant, removing the last admin, or an admin removing their own `admin`. Recovery if it happens anyway: the bootstrap step (§6).
 - **No admin without MFA.** Admin routes require TOTP (`admin_needs_mfa`), which a social-only account (Cognito `UserStatus` `EXTERNAL_PROVIDER`: Google, Facebook or Apple sign-in, no password) can never enrol. The admin API refuses (409 `social_only_admin`) to give such a user `admin`, whether through the `admin` role, any role whose grants include `admin`, or a direct grant, and refuses adding `admin` to a role that has social-only members (the response lists them by email). The Users tab disables those choices with the reason. Accounts that already hold admin this way are not changed by the rule; an admin removes the grant by hand.
-- **Retiring a permission** that is still mapped to a route or granted is refused. The UI lists where it is used, so the admin removes those uses first. Deletes never cascade silently. "Unused" is decided by a consistent count kept in the same transaction as every use (§5, `uses`), not by the eventually consistent index, so a grant committed a moment before cannot be left behind.
+- **Defaults and exclusions never touch the reserved names.** The admin API refuses `admin` and `authenticated` as a default grant or an exclusion (400 `reserved_permission`), and the evaluation ignores such items if they exist anyway, so stray data can neither make everyone an admin nor lock admins out.
+- **A role never both grants and excludes a permission.** Refused either way round (409 `grant_exclude_conflict`); each write also checks, in its transaction, that the other item is still absent, so two concurrent changes cannot create the pair.
+- **Retiring a permission** that is still mapped to a route, granted (to a role, a user or everyone) or excluded is refused. The UI lists where it is used, so the admin removes those uses first. Deletes never cascade silently. "Unused" is decided by a consistent count kept in the same transaction as every use (§5, `uses`), not by the eventually consistent index, so a grant committed a moment before cannot be left behind.
 - **Deleting a role never drops a member silently.** A member added while a role is being deleted is either reported to the deleter (409 `has_members`) or refused (409 `role_deleting`), never removed with the group unrecorded (§5, the deletion marker).
 
 ## 4. Where authorization happens
@@ -96,7 +100,7 @@ One table, retained, PITR on, encrypted with the existing data key. It is separa
 
 **Not in the profile table.** The profile function lets users update their own record (`PATCH /api/profile`) and has `UpdateItem` on that table. If grants lived there, one bug in how a profile update is built would let a user grant themselves `admin`. Keeping grants in a table that only the admin function can write, and the authorizer can only read, makes that impossible by IAM rather than by code review.
 
-**Account erasure in the auth function** (§5.1) also writes this table (as does the researcher function, `researcher-applications.md` §5). Its role (`AuthRole` in `api.yaml`) has narrow rights on `AuthzTable`, none of which can create a grant:
+**Account erasure in the auth function** (§5.1) also writes this table (as does the researcher function, `researcher-applications.md` §5; since T-055 that function may also `GetItem` `ROLE#*` items, to refuse approving an applicant whose role excludes `researcher`, and still writes no grant). Its role (`AuthRole` in `api.yaml`) has narrow rights on `AuthzTable`, none of which can create a grant:
 
 | Right | Limited to | For |
 | --- | --- | --- |
@@ -116,7 +120,7 @@ Account deletion (existing `POST /api/auth/account/delete`) moves into one routi
 2. Profile and sessions: today's steps.
 3. `AuthzTable` `USER#<sub>` items (direct grants, `tokensValidAfter`).
 4. Audit log: every entry where the user is actor or target has that `sub` replaced with `deleted-user-<random id>`, the same id across all of that user's entries. Entries identify people only by `sub`, never by email or name (the UI looks names up live), so nothing else needs rewriting. To find the entries without a scan, the audit log is indexed by actor and by target `sub`.
-5. What the user wrote as an admin or reviewer: `createdBy`, `grantedBy` and `updatedBy` on `PERM#`, `ROLE#…/PERM#`, `USER#…/PERM#`, `ROUTE#` and `FLAG#` items, and `reviewerSub` on researcher decisions in other users' partitions (`researcher-applications.md` §6), are rewritten to the same `deleted-user-<id>` as their audit entries. Nothing else on those items changes.
+5. What the user wrote as an admin or reviewer: `createdBy`, `grantedBy` and `updatedBy` on `PERM#`, `ROLE#…/PERM#`, `ROLE#…/EXCL#`, `USER#…/PERM#`, `ROUTE#` and `FLAG#` items (`DEFAULTS` items carry no actor), and `reviewerSub` on researcher decisions in other users' partitions (`researcher-applications.md` §6), are rewritten to the same `deleted-user-<id>` as their audit entries. Nothing else on those items changes.
 
    **Finding them without a scan reuses the `audit-by-actor` index** rather than adding indexes. Every admin change and every review decision is written in the same transaction as its audit entry, with the writer as `actorSub` and the changed item's partition (`PERM#x`, `ROLE#r`, `USER#<sub>`, `ROUTE#…`, `FLAG#…`) or `APPLICATION#<id>` as `target`. So the eraser reads the user's audit entries, queries each target partition (or, for an application, finds it through the applications table's `by-id` index and queries its `#D#` decision items), and rewrites each attribute that still holds the `sub`, with the rewrite conditional on that. Chosen because it is the simplest option: no new attribute, no back-fill step, and no new index (CloudFormation adds at most one index per table per stack update, and an index per attribute would have needed three). Items written by `deploy.py authz-bootstrap` or the local seed carry `bootstrap`/the seed actor, not a person. These erasers run before the audit eraser, while the entries still carry the `sub`; so after a failure part-way, a retry from the start still finds everything.
 
@@ -129,15 +133,17 @@ A store added later (the observability store) adds its eraser to this list and a
 | `PERM#<name>` | `META` | description, createdAt, createdBy, uses (number) |
 | `ROLE#<group>` | `META` | deleting (ISO time; only while the role is being deleted) |
 | `ROLE#<group>` | `PERM#<name>` | grantedAt, grantedBy |
+| `ROLE#<group>` | `EXCL#<name>` | createdAt, createdBy (members never hold `<name>`; T-055) |
+| `DEFAULTS` | `PERM#<name>` | grantedAt (every signed-in user holds `<name>`; T-055). No actor: the audit entry records who, and the partition holds no `sub` for erasure to rewrite |
 | `USER#<sub>` | `META` | tokensValidAfter |
 | `USER#<sub>` | `PERM#<name>` | grantedAt, grantedBy |
 | `ROUTE#<routeKey>` | `META` | permissions (string set), updatedAt, updatedBy |
-| `CONFIG` | `VERSION` | version (number, incremented on every change to roles/routes/permissions) |
+| `CONFIG` | `VERSION` | version (number, incremented on every change to roles/routes/permissions/defaults/exclusions) |
 | `AUDIT#<yyyy-mm>` | `<iso time>#<id>` | actor sub, action, target, before, after |
 
 GSI `by-perm` (sk → pk) answers "where is this permission used" for retiring permissions. Index reads are eventually consistent, so it only *lists* the uses; whether there are any is decided by `uses`.
 
-**`uses` (T-052).** The number of role grants, direct grants and route requirements naming the permission (`authenticated` has no item and is never counted). Every admin transaction that adds or removes one of those does `ADD uses :1` / `:-1` on `PERM#<name>/META` in the same transaction, conditional on `attribute_exists(pk)`; that update replaces the plain `ConditionCheck` that the permission still exists, so a grant of a permission retired meanwhile still cancels. Grant puts are conditional on the grant not existing and deletes on it existing, and a route requirement is changed only if it still holds what was read, so each use is counted exactly once. Removing a use of a permission whose item is already gone moves no count (and creates no item). New permissions start at 0. Retiring deletes `META` only if `attribute_not_exists(uses) OR uses = 0`; a refusal is 409 `in_use` with the count and the uses the index lists. A permission without `uses` (written before T-052 and not yet back-filled) falls back to the index, as before. The back-fill, `deploy.py authz-uses` (also run at the end of `authz-bootstrap`), recounts from strongly consistent scans and writes each count conditionally on the value it read, counting again if an admin change moved it meanwhile. Account erasure deletes a user's direct grants without counting them down (its role cannot update `PERM#` items, §5 above), which can only over-count: the permission cannot be retired until `authz-uses` runs again.
+**`uses` (T-052; defaults and exclusions T-055).** The number of role grants, direct grants, default grants, role exclusions and route requirements naming the permission (`authenticated` has no item and is never counted). Every admin transaction that adds or removes one of those does `ADD uses :1` / `:-1` on `PERM#<name>/META` in the same transaction, conditional on `attribute_exists(pk)`; that update replaces the plain `ConditionCheck` that the permission still exists, so a grant of a permission retired meanwhile still cancels. Grant puts are conditional on the grant not existing and deletes on it existing, and a route requirement is changed only if it still holds what was read, so each use is counted exactly once. Removing a use of a permission whose item is already gone moves no count (and creates no item). New permissions start at 0. Retiring deletes `META` only if `attribute_not_exists(uses) OR uses = 0`; a refusal is 409 `in_use` with the count and the uses the index lists. A permission without `uses` (written before T-052 and not yet back-filled) falls back to the index, as before. The back-fill, `deploy.py authz-uses` (also run at the end of `authz-bootstrap`), recounts from strongly consistent scans and writes each count conditionally on the value it read, counting again if an admin change moved it meanwhile. Account erasure deletes a user's direct grants without counting them down (its role cannot update `PERM#` items, §5 above), which can only over-count: the permission cannot be retired until `authz-uses` runs again.
 
 **The role deletion marker (T-052).** Role membership lives in Cognito, which cannot share a transaction with DynamoDB, so deleting a role and adding a member are ordered through a marker on `ROLE#<role>/META`:
 1. Deleting checks for members, then sets `deleting = <now>` (conditional: no marker, or a stale one), then checks Cognito for members **again**. Members found → the marker is cleared and the deletion refused (409 `has_members`). Otherwise it deletes the grants with the audit entry (the transaction also checks the marker is still its own), deletes the group, and clears the marker. A second deletion while a fresh marker exists is refused (409 `role_deleting`).
@@ -145,7 +151,7 @@ GSI `by-perm` (sk → pk) answers "where is this permission used" for retiring p
 
 Whichever order the two interleave in, the add either happens before the deleter's second check (which sees the member) or its second marker read comes after the marker was set (and it undoes itself). **A marker older than 5 minutes is stale** (`ROLE_DELETING_STALE_MS` in `admin.ts`): a crashed deletion left it, so adds proceed and the next deletion takes it over. A deletion finishes in seconds (the admin function's timeout is 15 s). The researcher approval's add to `researcher` does not read the marker yet (T-052 follow-up).
 
-**Authorizer reads:** one `GetItem CONFIG/VERSION` at most every 10 s. If the version changed, it reloads the route and role partitions (small: tens to hundreds of items), and does one `Query USER#<sub>` per request. KMS decrypt is already one call per request, so this adds a single-digit-millisecond read. The authorizer role gains read-only access to this table and nothing else.
+**Authorizer reads:** one `GetItem CONFIG/VERSION` at most every 10 s. If the version changed, it reloads the route requirements, the role grants and exclusions (by-perm, one query each per permission), and the `DEFAULTS` partition (one strongly consistent query) — small: tens to hundreds of items — and does one `Query USER#<sub>` per request. Defaults and exclusions therefore take effect like role grants: on the next check after the change's version bump, with no `tokensValidAfter`. An exclusion of a permission with no `PERM#` item is not loaded; that cannot happen through the admin API, which refuses unknown permissions and refuses to retire one that is still excluded. KMS decrypt is already one call per request, so this adds a single-digit-millisecond read. The authorizer role gains read-only access to this table and nothing else.
 
 **Audit:** every admin change is written in the same `TransactWriteItems` as the change itself, so no change goes unrecorded. Audit items have no TTL and are never deleted. Only account erasure rewrites them, to pseudonymize a deleted user (§5.1). The audit log stays in DynamoDB; when the observability store arrives, it can be fed from the table's stream, without changing how entries are written.
 
@@ -153,7 +159,7 @@ Whichever order the two interleave in, the add either happens before the deleter
 
 New `deploy.py` step, run by you: `python3 infrastructure/deploy.py authz-bootstrap --admin-email you@example.com`. It is idempotent and safe to re-run as lockout recovery. It:
 1. creates the Cognito group `admin` if missing;
-2. puts `PERM#admin`, the role grant `admin → admin`, and route requirements: `GET/PATCH /api/profile` and `GET /api/me` → `authenticated`, every `/api/admin/*` route → `admin`;
+2. puts `PERM#admin`, the role grant `admin → admin`, and route requirements: `GET/PATCH /api/profile` and `GET /api/me` → `authenticated`, every `/api/admin/*` route → `admin` (found in `api.yaml`, so new admin routes such as `PUT /api/admin/defaults` are mapped automatically); since T-055 also `PERM#observer`, the default grant `DEFAULTS/PERM#observer`, and the exclusions `ROLE#admin/EXCL#observer` and `ROLE#admin/EXCL#researcher` (every signed-in user is an observer; admins are neither observers nor researchers);
 3. adds that user to the `admin` group, and sets their `tokensValidAfter`.
 
 Without step 2, fail-closed would lock everyone out of `/api/profile` the moment the authorizer change is deployed. So the bootstrap step ships in the same release as the authorizer change, and the deploy order is: `api`, then `authz-bootstrap`, in one sitting.
@@ -206,9 +212,11 @@ The authorizer stays a separate function and shares `lib/authz.ts` (evaluation, 
 | --- | --- |
 | `GET /api/admin/permissions` · `POST` · `PATCH /{name}` · `DELETE /{name}` | list (with usage counts), create, describe, retire |
 | `GET /api/admin/roles` · `POST` · `PATCH /{role}` · `DELETE /{role}` | Cognito groups with their permissions; create a group (name, description); edit its description; delete (refused while it has members, and always for `admin`) |
-| `PUT /api/admin/roles/{role}/permissions` | set a role's permissions |
+| `PUT /api/admin/roles/{role}/permissions` | set a role's permissions (409 `grant_exclude_conflict` for one the role excludes) |
+| `PUT /api/admin/roles/{role}/exclusions` | set the permissions a role excludes (T-055; not `admin` or `authenticated`; 409 `grant_exclude_conflict` for one the role grants). `GET /api/admin/roles` lists each role's `exclusions` and an `everyone` entry with the default grants |
+| `PUT /api/admin/defaults` | set the default grants to everyone signed in (T-055; not `admin` or `authenticated`) |
 | `GET /api/admin/users?q=` | search by email prefix (Cognito `ListUsers` filter) |
-| `GET /api/admin/users/{sub}` | groups, direct permissions, effective permissions, MFA status |
+| `GET /api/admin/users/{sub}` | groups, direct permissions, effective permissions, `permissions` (each with its sources and, if excluded, `excludedBy`), MFA status |
 | `PUT /api/admin/users/{sub}/roles` · `PUT .../permissions` | set roles (Cognito add/remove + `tokensValidAfter`) and direct grants |
 | `POST /api/admin/users/{sub}/revoke` · `POST .../signout` | revoke tokens now; sign out everywhere |
 | `GET /api/admin/routes` · `PUT /api/admin/routes/{routeKey}` | API Gateway's actual routes (`GetRoutes`) joined with their requirements, unmapped ones flagged; set requirements |
@@ -220,6 +228,8 @@ The authorizer stays a separate function and shares `lib/authz.ts` (evaluation, 
 
 ### UI (`/admin`, lazy-loaded so other users never download it)
 Four tabs: **Permissions**, **Roles**, **Users**, **Routes**, plus **Audit**. Changes are confirmed in a dialog that names their effect ("3 users will gain `observations:submit`"). Lockout-protected actions are disabled with the reason shown.
+
+Defaults and exclusions (T-055): the Roles tab starts with an **Everyone (signed in)** entry (the default grants, with their own review action) and gives each role an **Excludes** list; a permission the role grants can't be excluded there, and the reverse. The Users tab strikes through excluded permissions with "excluded by <role>", and a role change's confirmation says "will lose `observer` (excluded by `admin`)" or "will hold … again". The review API refuses to approve an applicant in a role that excludes `researcher` (409 `excluded`, `researcher-applications.md`), and the Researchers tab shows it and disables Approve. Audit actions: `defaults.set`, `role.exclusions.set`.
 
 ## 10. Tickets
 

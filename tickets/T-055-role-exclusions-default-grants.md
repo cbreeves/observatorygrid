@@ -2,7 +2,7 @@
 id: T-055
 title: Role exclusions and default grants
 milestone: M8 Observers and equipment
-status: todo
+status: done
 depends: []
 size: L
 model: opus
@@ -30,9 +30,9 @@ Design: `docs/design/equipment.md` §2, and `docs/design/authorization.md` (the 
 - The equipment feature itself (T-056–T-058).
 
 ## Acceptance criteria
-- [ ] Defaults and exclusions work end to end (authorizer, `/api/me`, admin API and UI, review API) with the tests in Scope 7.
-- [ ] Bootstrap seeds Scope 6, tested; docs updated.
-- [ ] `tools/ci.sh` passes.
+- [x] Defaults and exclusions work end to end (authorizer, `/api/me`, admin API and UI, review API) with the tests in Scope 7.
+- [x] Bootstrap seeds Scope 6, tested; docs updated.
+- [x] `tools/ci.sh` passes.
 
 ## Verify
 ```bash
@@ -42,6 +42,24 @@ tools/ci.sh
 ```
 
 ## Follow-ups
--
+- `docs/design/researcher-applications.md` doesn't mention the new 409 `excluded` on approval yet (only `authorization.md` was in scope).
+- Deploying this needs the human: `api` deploy (new admin routes, the researcher function's `GetItem` on `ROLE#*`), then `authz-bootstrap` to seed `observer`, its default grant and the admin exclusions (T-061 or an earlier deploy ticket). After the bootstrap, admins lose `observer` and `researcher` while they are admins, as designed.
 
 ## Progress log
+
+### 2026-12-09
+Done.
+- **Model** (`api/src/lib/authz.ts`): `effectivePermissions(direct, groups, roleGrants, { defaults, exclusions })` = ({authenticated} ∪ defaults ∪ direct ∪ role grants) − exclusions of the caller's roles; `explainPermissions` returns each permission's sources (implicit, default, direct, role) and `excludedBy`. Reserved names are ignored as defaults/exclusions at evaluation too. The snapshot loads `DEFAULTS/PERM#*` (one consistent query) and `ROLE#*/EXCL#*` (by-perm, per permission); the authorizer passes them, so `/api/me` (authorizer context) agrees. New `checkPermissionName` uses `default` and `exclude` refuse `admin`/`authenticated`.
+- **Admin API**: `PUT /api/admin/defaults`, `PUT /api/admin/roles/{role}/exclusions` (routes added to `api.yaml`; bootstrap maps every `/api/admin/*` route from `api.yaml`, checked by `test_issues_the_expected_commands`). Grant+exclude conflict refused both ways (409 `grant_exclude_conflict`), with a ConditionCheck in each transaction against the race. Defaults and exclusions move `uses`; retiring lists them (`uses.everyone`, `uses.excludedBy`). Role deletion removes and counts down exclusions. `GET roles` has `exclusions` per role and `everyone.permissions`; `GET users/{sub}` has `permissions` (sources, `excludedBy`). All writes audited (`defaults.set`, `role.exclusions.set`) with the version bump.
+- **Review API**: approval of an applicant in a role excluding `researcher` → 409 `excluded` (with `excludedBy`), before any Cognito change; detail `account.researcherExcludedBy`.
+- **UI**: Roles tab Everyone (signed in) entry with its own review action, Excludes `FieldGroup` (CheckList) per role, grant/exclusion locks each way; Users tab strikes excluded permissions through ("excluded by <role>") and role-change confirmations name "will lose X (excluded by R)" / "will hold X again"; Researchers tab shows the exclusion and disables Approve with the reason; Permissions tab lists the new uses.
+- **Bootstrap** (`deploy.py`): `PERM#observer`, `DEFAULTS/PERM#observer`, `ROLE#admin/EXCL#observer`, `ROLE#admin/EXCL#researcher`; `permission_uses` and the `authz-uses` scan count defaults and exclusions. README updated (rule 6). `local-infra/seed.py` reuses the items.
+- **Docs**: `docs/design/authorization.md` (model, data table, safety rules, admin API, UI, bootstrap, erasure).
+
+Deviations / decisions:
+- `DEFAULTS` items carry `grantedAt` only, no `grantedBy`: account erasure only rewrites actors in `PERM#/ROLE#/USER#/ROUTE#/FLAG#` partitions, so storing a sub there would leave it unerasable; the audit entry records who. `EXCL#` items use `createdAt`/`createdBy` in the `ROLE#` partition, which erasure already covers.
+- The researcher function's role gains `dynamodb:GetItem` on `AuthzTable` limited to `LeadingKeys ROLE#*` (read-only, least privilege), to read `ROLE#<group>/EXCL#researcher`; new test `ResearcherRoleAuthzRights` in `tests/python/test_api_iam.py` checks it reads only that and writes nothing in `ROLE#`.
+- Existing tests whose exact-response assertions changed were extended with the new fields (admin usage/uses/roles/user detail, review account facts, admin route count 21 → 23); one site test now scopes its checkbox query to the "Permissions of observer" group because the Excludes list offers the same permission. No test was removed or loosened.
+
+Verification: `npm --prefix api test` (432 pass), `npm --prefix site test` (154 pass), `tools/ci.sh` → CI OK (api typecheck/tests/bundle, site build/tests/lint, cfn-lint, 103 python tests).
+

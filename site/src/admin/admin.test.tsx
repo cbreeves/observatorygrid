@@ -139,8 +139,10 @@ test('roles: admin cannot be deleted or lose admin; edits are confirmed with the
   fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
 
   fireEvent.click(screen.getByRole('button', { name: 'Edit observer' }));
-  fireEvent.click(screen.getByRole('checkbox', { name: /observations:submit/ }));
-  fireEvent.click(screen.getByRole('checkbox', { name: /^admin/ }));
+  // The Excludes list offers observations:submit too; this edit is to the grants.
+  const grants = within(screen.getByRole('group', { name: 'Permissions of observer' }));
+  fireEvent.click(grants.getByRole('checkbox', { name: /observations:submit/ }));
+  fireEvent.click(grants.getByRole('checkbox', { name: /^admin/ }));
   fireEvent.click(screen.getByRole('button', { name: 'Review changes…' }));
   const text = dialog().textContent;
   expect(text).toContain('Every member of observer will gain admin');
@@ -503,4 +505,139 @@ test('each tab renders its create or search controls inside a Toolbar', async ()
   render(<AuditTab />);
   inToolbar(screen.getByLabelText('Month'));
   cleanup();
+});
+
+// ------------------------------------------------------------ default grants and exclusions (T-055)
+
+const OBSERVER_PERMS = [...PERMS, perm('observer'), perm('researcher')];
+const EXCL_ROLES = [
+  { name: 'admin', description: 'Admins', permissions: ['admin'], exclusions: ['observer', 'researcher'], protected: true, memberCount: 1 },
+  { name: 'observer', description: 'Observers', permissions: ['observations:submit'], exclusions: [], protected: false, memberCount: 2 },
+];
+
+test('roles: an Everyone (signed in) entry lists the default grants; editing them is confirmed with who gains what', async () => {
+  routes['GET /admin/permissions'] = () => ({ permissions: OBSERVER_PERMS });
+  routes['GET /admin/roles'] = () => ({ roles: EXCL_ROLES, everyone: { permissions: ['observer'] } });
+  routes['PUT /admin/defaults'] = () => ({});
+  render(<RolesTab />);
+  await screen.findByText('Everyone (signed in)');
+  expect(screen.getByText(/Default grants:/).textContent).toContain('observer');
+  expect(screen.getByText(/^Excludes:/).textContent).toBe('Excludes: observer, researcher');
+
+  fireEvent.click(screen.getByRole('button', { name: 'Edit default grants' }));
+  const group = within(screen.getByRole('group', { name: 'Granted to everyone signed in' }));
+  // admin and authenticated are never offered.
+  expect(group.queryByRole('checkbox', { name: /^admin/ })).toBeNull();
+  fireEvent.click(group.getByRole('checkbox', { name: /^researcher/ }));
+  fireEvent.click(group.getByRole('checkbox', { name: /^observer/ }));
+  fireEvent.click(screen.getByRole('button', { name: 'Review default grants…' }));
+  const text = dialog().textContent;
+  expect(text).toContain('Every signed-in user will gain researcher except members of admin, which excludes it.');
+  expect(text).toContain('Every signed-in user will lose observer (unless they hold it another way).');
+  fireEvent.click(within(dialog()).getByRole('button', { name: 'Save default grants' }));
+  await waitFor(() => expect(calls.find((c) => c.method === 'PUT')?.body).toEqual({ permissions: ['researcher'] }));
+  expect(calls.find((c) => c.method === 'PUT')?.path).toBe('/admin/defaults');
+});
+
+test('roles: each role has an Excludes list; a granted permission cannot be excluded; changes are confirmed', async () => {
+  routes['GET /admin/permissions'] = () => ({ permissions: OBSERVER_PERMS });
+  routes['GET /admin/roles'] = () => ({ roles: EXCL_ROLES, everyone: { permissions: ['observer'] } });
+  routes['PUT /admin/roles/observer/exclusions'] = () => ({});
+  render(<RolesTab />);
+  await screen.findByText('Observers');
+  fireEvent.click(screen.getByRole('button', { name: 'Edit observer' }));
+  const excludes = within(screen.getByRole('group', { name: /^Excludes: members of observer never hold these/ }));
+  expect(excludes.queryByRole('checkbox', { name: /^admin/ })).toBeNull();
+  const granted = excludes.getByRole('checkbox', { name: /observations:submit/ }) as HTMLInputElement;
+  expect(granted.disabled).toBe(true);
+  expect(excludes.getByText(/granted by this role/)).toBeTruthy();
+  fireEvent.click(excludes.getByRole('checkbox', { name: /^researcher/ }));
+  fireEvent.click(screen.getByRole('button', { name: 'Review changes…' }));
+  expect(dialog().textContent).toContain('The 2 members of observer will lose researcher, whatever grants it (excluded).');
+  fireEvent.click(within(dialog()).getByRole('button', { name: 'Save changes' }));
+  await waitFor(() => expect(calls.filter((c) => c.method === 'PUT')).toHaveLength(1));
+  expect(calls.find((c) => c.method === 'PUT')).toEqual({ path: '/admin/roles/observer/exclusions', method: 'PUT', body: { permissions: ['researcher'] } });
+});
+
+test('roles: moving a permission from granted to excluded removes the grant first', async () => {
+  routes['GET /admin/permissions'] = () => ({ permissions: OBSERVER_PERMS });
+  routes['GET /admin/roles'] = () => ({ roles: EXCL_ROLES });
+  routes['PUT /admin/roles/observer/permissions'] = () => ({});
+  routes['PUT /admin/roles/observer/exclusions'] = () => ({});
+  render(<RolesTab />);
+  await screen.findByText('Observers');
+  fireEvent.click(screen.getByRole('button', { name: 'Edit observer' }));
+  fireEvent.click(within(screen.getByRole('group', { name: 'Permissions of observer' })).getByRole('checkbox', { name: /observations:submit/ }));
+  fireEvent.click(within(screen.getByRole('group', { name: /^Excludes: members of observer/ })).getByRole('checkbox', { name: /observations:submit/ }));
+  fireEvent.click(screen.getByRole('button', { name: 'Review changes…' }));
+  fireEvent.click(within(dialog()).getByRole('button', { name: 'Save changes' }));
+  await waitFor(() => expect(calls.filter((c) => c.method === 'PUT')).toHaveLength(2));
+  expect(calls.filter((c) => c.method === 'PUT').map((c) => [c.path, c.body])).toEqual([
+    ['/admin/roles/observer/permissions', { permissions: [] }],
+    ['/admin/roles/observer/exclusions', { permissions: ['observations:submit'] }],
+  ]);
+});
+
+test('users: excluded permissions are struck through with the excluding role; a role change says what it will exclude', async () => {
+  routes['GET /admin/permissions'] = () => ({ permissions: OBSERVER_PERMS });
+  routes['GET /admin/roles'] = () => ({ roles: EXCL_ROLES, everyone: { permissions: ['observer'] } });
+  await openUser(
+    detail({
+      roles: ['admin'],
+      directPermissions: [],
+      effectivePermissions: ['admin', 'authenticated'],
+      permissions: [
+        { name: 'admin', sources: [{ kind: 'role', role: 'admin' }], excludedBy: [] },
+        { name: 'authenticated', sources: [{ kind: 'implicit' }], excludedBy: [] },
+        { name: 'observer', sources: [{ kind: 'default' }], excludedBy: ['admin'] },
+      ],
+    }),
+  );
+  const struck = document.querySelectorAll('.admin-effective del');
+  expect([...struck].map((d) => d.textContent)).toEqual(['observer']);
+  expect(screen.getByText(/excluded by admin \(would come via default grant to everyone\)/)).toBeTruthy();
+  // Removing admin: observer comes back.
+  routes['PUT /admin/users/sub-alice/roles'] = () => ({});
+  fireEvent.click(within(screen.getByRole('group', { name: 'Roles' })).getByRole('checkbox', { name: /^admin/ }));
+  fireEvent.click(screen.getByRole('button', { name: 'Review role changes…' }));
+  expect(dialog().textContent).toContain('Alice will hold observer again (no longer excluded).');
+});
+
+test('users: adding a role that excludes something they hold says "will lose … (excluded by …)"', async () => {
+  routes['GET /admin/permissions'] = () => ({ permissions: OBSERVER_PERMS });
+  routes['GET /admin/roles'] = () => ({ roles: EXCL_ROLES, everyone: { permissions: ['observer'] } });
+  await openUser(
+    detail({
+      roles: [],
+      directPermissions: ['researcher'],
+      effectivePermissions: ['authenticated', 'observer', 'researcher'],
+      permissions: [
+        { name: 'authenticated', sources: [{ kind: 'implicit' }], excludedBy: [] },
+        { name: 'observer', sources: [{ kind: 'default' }], excludedBy: [] },
+        { name: 'researcher', sources: [{ kind: 'direct' }], excludedBy: [] },
+      ],
+    }),
+  );
+  fireEvent.click(within(screen.getByRole('group', { name: 'Roles' })).getByRole('checkbox', { name: /^admin/ }));
+  fireEvent.click(screen.getByRole('button', { name: 'Review role changes…' }));
+  const text = dialog().textContent;
+  expect(text).toContain('Alice will lose observer (excluded by admin).');
+  expect(text).toContain('Alice will lose researcher (excluded by admin).');
+});
+
+test('permissions: a refused retire lists the default grant and the roles that exclude it', async () => {
+  routes['GET /admin/permissions'] = () => ({ permissions: [...PERMS, { ...perm('observer'), usage: { roles: 0, users: 0, routes: 0, everyone: true, exclusions: 1 } }] });
+  routes['DELETE /admin/permissions/observer'] = () => {
+    throw new ApiError(409, 'in_use', '"observer" is still in use. Remove these uses first.', false, {
+      uses: { roles: [], users: [], routes: [], everyone: true, excludedBy: ['admin'] },
+    });
+  };
+  render(<PermissionsTab />);
+  await screen.findByText('observer description');
+  fireEvent.click(screen.getByRole('button', { name: 'Retire observer' }));
+  expect(dialog().textContent).toContain('the default grant to everyone and 1 role exclusion');
+  fireEvent.click(within(dialog()).getByRole('button', { name: 'Retire permission' }));
+  await within(dialog()).findByText(/still in use/);
+  expect(within(dialog()).getByText('Granted to everyone signed in (Roles tab)')).toBeTruthy();
+  expect(within(dialog()).getByText('Excluded by roles: admin')).toBeTruthy();
 });
