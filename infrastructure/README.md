@@ -207,8 +207,16 @@ A second run changes nothing except a new audit entry, the version, and
   token's 15-minute expiry.
 - The API Gateway Lambda authorizer decrypts the content key with KMS (the
   private key never leaves KMS), then verifies the inner token's signature,
-  issuer, client, `token_use`, and expiry with `aws-jwt-verify`. The authorizer
-  result is not cached by default (`AuthorizerCacheSeconds=0`).
+  issuer, client, `token_use`, and expiry with `aws-jwt-verify`. It then
+  enforces the route's permissions from `AuthzTable`
+  (`docs/design/authorization.md` §4): tokens issued before the user's
+  `tokensValidAfter` are rejected, unmapped routes are denied to everyone,
+  `/api/admin/*` always requires `admin`, and `admin` also requires MFA
+  (`mfaEnabled`, the only profile attribute it may read). Until the
+  authorization data is seeded, every protected route, `/api/profile`
+  included, is denied. The authorizer result is not cached by default
+  (`AuthorizerCacheSeconds=0`). Raising it also requires adding
+  `$context.routeKey` to the authorizer's identity sources.
 - State-changing auth routes require an `x-og-request` header and a matching
   `Origin`, on top of `SameSite=Lax`.
 - Two-factor authentication is optional TOTP (authenticator apps) for
