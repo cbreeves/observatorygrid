@@ -16,10 +16,14 @@ export default function PostPage() {
 
   return (
     <article className="post">
-      <h1>{post.title}</h1>
       <p className="published">
         Published <time dateTime={post.published}>{dateFormat.format(new Date(post.published))}</time>.
+        <br />
+        Charles Reeves
+        <br />
+        <a href="mailto:charles.reeves@clearscale.com">charles.reeves@clearscale.com</a>
       </p>
+      <h1>{post.title}</h1>
       <div dangerouslySetInnerHTML={{ __html: post.html }} />
     </article>
   );
