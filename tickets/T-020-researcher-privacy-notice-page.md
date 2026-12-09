@@ -2,7 +2,7 @@
 id: T-020
 title: Researcher Privacy Notice page and general policy row (draft)
 milestone: M3 Researchers
-status: todo
+status: done
 depends: [T-000]
 size: S
 model: sonnet
@@ -27,8 +27,8 @@ Design: `docs/design/researcher-applications.md` §9 (the notice's eight points;
 Approval and the final version id (T-023), and the form (T-021).
 
 ## Acceptance criteria
-- [ ] Notice page and policy row as above, marked draft.
-- [ ] `tools/ci.sh` passes.
+- [x] Notice page and policy row as above, marked draft.
+- [x] `tools/ci.sh` passes.
 
 ## Verify
 ```bash
@@ -40,3 +40,9 @@ tools/ci.sh
 -
 
 ## Progress log
+
+### 2026-12-09
+- Added `site/src/legal/researcherNotice.ts` (version `2026-12-draft`, `effective: null`, the 👁 and reviewers-only field lists), `ResearcherPrivacy.tsx` (all eight §9 points, no-directory statement, draft banner while version ends in `-draft`), route `/privacy/researchers`, the policy row in `Privacy.tsx` (`LEGAL.effective` not bumped), and a "Researcher privacy" footer link.
+- Deviation: added `/privacy/researchers` to the usage page allow-lists (`api/src/lib/usage-pages.ts`, `site/src/usage/beacon.ts`), which an existing test requires for every App route.
+- Tests: `ResearcherPrivacy.test.tsx` (renders, every field listed, banner shown only for `-draft`).
+- Verify: `tools/ci.sh` → CI OK (includes site tests). Note `npm --prefix site test` alone needs `source tools/env.sh` / installed deps; it ran via ci.sh.

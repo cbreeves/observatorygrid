@@ -52,6 +52,14 @@ export default function Privacy() {
               <td>Your browser</td>
               <td>Security, abuse prevention, and troubleshooting, kept in logs for 30 days</td>
             </tr>
+            <tr>
+              <td>Researcher application, if you apply to become a researcher</td>
+              <td>You</td>
+              <td>
+                Covered by the <Link to="/privacy/researchers">Researcher Privacy Notice</Link> (draft), which
+                explains what is collected and who can see it
+              </td>
+            </tr>
           </tbody>
         </table>
       </div>

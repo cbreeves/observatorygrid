@@ -13,6 +13,7 @@ export const BEACON_ROUTES = [
   '/profile',
   '/terms',
   '/privacy',
+  '/privacy/researchers',
   '/blog',
   '/blog/:slug',
   '/guides/establishing-the-static-foundation',
