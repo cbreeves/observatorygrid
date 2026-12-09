@@ -83,6 +83,13 @@ BOOTSTRAP_REVIEW_ROUTES = ["GET /api/researcher-applications", "GET /api/researc
                            "POST /api/researcher-applications/{id}/decision",
                            "POST /api/researcher-applications/{id}/email-preview",
                            "PUT /api/researcher-applications/{id}/resubmission"]
+# Contact form, signed-in submit (docs/design/contact-inbox.md §4). POST /api/contact is public.
+BOOTSTRAP_CONTACT_ROUTES = ["POST /api/contact/me"]
+# Admin Inbox routes (same design, §4): their own permission, granted to admin. They are under
+# /api/admin/, so the authorizer's admin floor also requires `admin` (and MFA).
+BOOTSTRAP_INBOX_ROUTES = ["GET /api/admin/inbox", "GET /api/admin/inbox/count", "GET /api/admin/inbox/{id}",
+                          "PUT /api/admin/inbox/{id}", "POST /api/admin/inbox/{id}/replies",
+                          "PUT /api/admin/inbox/{id}/issue"]
 # Observers' equipment (docs/design/equipment.md §7): the observer permission, a default grant.
 BOOTSTRAP_EQUIPMENT_ROUTES = ["GET /api/equipment",
                               "POST /api/equipment/items/{id}", "PUT /api/equipment/items/{id}",
@@ -105,6 +112,7 @@ BOOTSTRAP_PERMISSIONS = {
     "researcher": "Approved researcher (researcher features)",
     "researchers:review": "Review researcher applications and change resubmission terms",
     "observer": "Observer: records equipment and can be matched to requests",
+    "inbox:manage": "Read, triage and answer contact messages in the admin Inbox",
 }
 BOOTSTRAP_GRANTS = {
     "admin": ["admin"],
@@ -112,6 +120,7 @@ BOOTSTRAP_GRANTS = {
     "researcher": ["researcher"],
     "researchers:review": ["admin"],
     "observer": [],
+    "inbox:manage": ["admin"],
 }
 # Default grants (DEFAULTS / PERM#<name>): every signed-in user holds these
 # (docs/design/equipment.md §2). Never `admin` or `authenticated`.
@@ -138,6 +147,9 @@ def bootstrap_route_requirements(admin_routes: list[str]) -> dict[str, str]:
     requirements.update({r: "usage:read" for r in BOOTSTRAP_USAGE_READ_ROUTES})
     requirements.update({r: "researchers:review" for r in BOOTSTRAP_REVIEW_ROUTES})
     requirements.update({r: "observer" for r in BOOTSTRAP_EQUIPMENT_ROUTES})
+    requirements.update({r: "authenticated" for r in BOOTSTRAP_CONTACT_ROUTES})
+    # After the admin routes: the Inbox routes require inbox:manage instead of admin (the floor adds admin).
+    requirements.update({r: "inbox:manage" for r in BOOTSTRAP_INBOX_ROUTES})
     return requirements
 
 
@@ -464,6 +476,12 @@ class Deployer:
         params = [f"ResearcherNoticeVersion={researcher_notice_version()}"]
         if self.args.authorizer_cache_seconds is not None:
             params.append(f"AuthorizerCacheSeconds={self.args.authorizer_cache_seconds}")
+        # Contact Inbox addresses (docs/design/contact-inbox.md §4): passed when given; otherwise the
+        # stack keeps its previous values (empty on the first deploy: no notifications, no replies).
+        if self.args.inbox_notify_address is not None:
+            params.append(f"InboxNotifyAddress={self.args.inbox_notify_address}")
+        if self.args.inbox_reply_to is not None:
+            params.append(f"InboxReplyTo={self.args.inbox_reply_to}")
         self.deploy("api", ROOT / "api" / "dist" / "api.packaged.yaml", params or None,
                     capabilities=["CAPABILITY_IAM"], s3_bucket=bucket)
 
@@ -660,6 +678,13 @@ def researcher_notice_version() -> str:
     return match.group(1)
 
 
+def email_or_empty(value: str) -> str:
+    """An email address (the template's AllowedPattern), or '' to clear it."""
+    if value == "" or re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+", value):
+        return value
+    raise argparse.ArgumentTypeError(f"not an email address: {value!r}")
+
+
 STEP_NAMES = ["lint", "certificate", "hosting", "site", "email", "email-status",
               "identity", "artifacts", "api", "authz-bootstrap", "authz-uses"]
 
@@ -695,6 +720,10 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     api = p.add_argument_group("api step")
     api.add_argument("--authorizer-cache-seconds", type=int,
                      help="seconds API Gateway caches authorizer results (template default 0)")
+    api.add_argument("--inbox-notify-address", type=email_or_empty,
+                     help="operations address emailed when a contact message arrives ('' for none)")
+    api.add_argument("--inbox-reply-to", type=email_or_empty,
+                     help="Reply-To of contact acknowledgements and admin replies ('' refuses replies)")
 
     az = p.add_argument_group("authz-bootstrap step")
     az.add_argument("--admin-email", help="email of the (confirmed, MFA-enabled) user to make admin")

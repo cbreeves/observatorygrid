@@ -183,7 +183,8 @@ test('no file outside features/ checks a permission or a feature for visibility'
     /\bhas\(\s*['"`]/, // has('admin')
     /(?<![.\w])permissions\.includes\(/, // the caller's own list; role and route data (r.permissions) is not visibility
     /\bfeatures\.(includes|some|has)\(/,
-    ...FLAG_NAMES.map((f) => new RegExp(`['"\`]${f}['"\`]`)), // a feature name used as a value
+    // A feature name used as a value; not an element id that happens to be the same word (id="contact").
+    ...FLAG_NAMES.map((f) => new RegExp(`(?<!\\bid=)['"\`]${f}['"\`]`)),
   ];
   for (const file of sources(SRC)) {
     const rel = relative(SRC, file).replaceAll('\\', '/');
@@ -192,4 +193,11 @@ test('no file outside features/ checks a permission or a feature for visibility'
     for (const re of patterns) if (re.test(text)) bad.push(`${rel}: ${re}`);
   }
   expect(bad).toEqual([]);
+});
+
+test('the feature-name pattern still catches a flag used as a value, and skips only element ids', () => {
+  const re = new RegExp(`(?<!\\bid=)['"\`]contact['"\`]`);
+  expect(re.test(`features.has('contact')`)).toBe(true);
+  expect(re.test(`flag: "contact"`)).toBe(true);
+  expect(re.test('<h2 id="contact">Contact</h2>')).toBe(false);
 });
