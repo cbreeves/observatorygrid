@@ -4,7 +4,7 @@ Status: **approved** (2026-12-09), except the Privacy Policy and Terms text in `
 
 ## 1. Goal
 
-Approved researchers publish **science requests**, choosing a science case whose template asks only for what matters. Observers **search** published requests and see, for each one, whether their equipment and sites can do it, and if not, exactly why, or what they'd need to add. They can **commit** to a request with a chosen train and site, and later mark it **delivered**. The researcher sees who committed and with what.
+Approved researchers publish **science requests**, choosing a science case whose template asks only for what matters. Observers **search** published requests and see, for each one, whether their equipment and sites can do it, and if not, exactly why, or what they'd need to add. They can **commit** to a request with a chosen train and site, and then **respond** with licensed imagery (`docs/design/request-responses.md`). The researcher sees who committed and with what.
 
 ## 2. Decisions (2026-12-09)
 
@@ -12,7 +12,7 @@ Approved researchers publish **science requests**, choosing a science case whose
 2. **Search shows every published request**, ranked: matches first, then "matches if you add or confirm X", then not possible (with reasons). Researcher details (the 👁 fields) appear only on requests the observer **matches**, per the access rule (§7).
 3. **On commit, the researcher sees** the observer's display name, the committed train's capability summary, and the site's location **rounded to 1°**. The observer sees exactly this before confirming. The exact location and the equipment list are never shared.
 4. **Notifications** of new matching requests come later, as their own design (the observer profile already stores preferences, unused).
-5. **Data isn't hosted**: requests say where data goes (AAVSO, MPC, ExoClock, a URL); observers deliver it there and record a link or note. The repository never holds observations (CLAUDE.md rule 7).
+5. ~~**Data isn't hosted**~~ **Superseded (2026-12-09)** by `docs/design/request-responses.md`: ObservatoryGrid hosts submitted imagery under one standard Observation License, and the per-request data terms are removed. Requests may still name an external destination for reports that aren't imagery. The repository never holds observations (CLAUDE.md rule 7).
 
 ## 3. A request
 
@@ -25,8 +25,7 @@ Approved researchers publish **science requests**, choosing a science case whose
 | **summary** | ≤ 2000; what and why, for observers |
 | `program` | name and link (e.g. "AAVSO Alert Notice 900", "ExoClock") |
 | **credit** | `co-authorship`, `acknowledgement`, `none`, plus optional detail |
-| **dataTerms** | who may use and publish the delivered data (free text ≤ 1000, with presets: "researcher and observer may both publish", "researcher publishes; observer may share raw data after publication", "deposited in a public archive") |
-| **delivery** | where and how: `aavso`, `mpc`, `exoclock`, `email-on-request`, `url` (with a link), plus format notes (e.g. "calibrated FITS with DATE-OBS, EXPTIME, FILTER, site coordinates in headers") |
+| **delivery** | imagery is always submitted as a response on the platform (`request-responses.md`) under the Observation License; plus optional `externalReport` (`aavso`, `mpc`, `exoclock`, `url` with a link) for reports that aren't imagery, and format notes (e.g. "calibrated FITS with DATE-OBS, EXPTIME, FILTER in headers") |
 | `reportBy` | date data is wanted by |
 | **observersWanted** | how many commitments are useful (1–200; occultations want many chords) |
 | `priority` | `normal`, `high`, `urgent` (shown, used in ranking) |
@@ -107,7 +106,7 @@ A **train–site pair** matches a request when every hard requirement passes. Th
 
 - **Search** `GET /api/requests/search` (permission `observer`, flag `requests`): loads published requests (from a `status` index; fine at hundreds) and evaluates each against every train–site pair of the caller. That means decrypting the caller's own site locations in memory, which is allowed since it's their own data and never returned. The response lists each request with its best outcome (`match`, `match-if`, `no`), the pairs that match, and the requirement results of the best pair (reasons and fixes). Filters: science case, outcome, train, text. Ranking: outcome, then priority, then preferred requirements passed, then soonest window.
 - **Request detail** `GET /api/requests/{id}` for observers: the request plus the per-pair checklist.
-- **Commit** `POST /api/requests/{id}/commitments` with `{ trainId, siteId, window? }`: allowed only for a pair that matches (re-evaluated server-side). Stored: the observer's display name, a **snapshot** of the train's capability summary, the site's latitude and longitude **rounded to 1°** (computed at commit; exact values never stored here), the window, the time, and a status (`committed`, `withdrawn`, `delivered` with a link or note, `needs-recheck` after the request changes). One commitment per observer per request (they may change it).
+- **Commit** `POST /api/requests/{id}/commitments` with `{ trainId, siteId, window? }`: allowed only for a pair that matches (re-evaluated server-side). Stored: the observer's display name, a **snapshot** of the train's capability summary, the site's latitude and longitude **rounded to 1°** (computed at commit; exact values never stored here), the window, the time, and a status (`committed`, `withdrawn`, `needs-recheck` after the request changes), plus a count of submitted responses (`request-responses.md`). One commitment per observer per request (they may change it).
 - **Researchers** see their requests' commitments (all fields above) at `GET /api/requests/{id}/commitments` (owner only).
 
 ## 7. Access rule for researcher details
@@ -144,7 +143,7 @@ Erasure: deleting a **researcher** account deletes their requests and the commit
 ## 10. Not in this plan
 
 - Notifications of new matching requests (decision 4).
-- Hosting or uploading data (decision 5).
+- Hosting and uploading data: `docs/design/request-responses.md`.
 - An equipment catalog; importing ephemerides automatically (researchers paste coordinates and links).
 - Ratings or reputation; messaging between researchers and observers.
 

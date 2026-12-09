@@ -145,7 +145,9 @@ And, for science requests (`docs/design/science-requests.md` §8):
 
 In the Terms, a section **Science requests and your data**:
 
-> Each request states its credit policy (co-authorship, acknowledgement, or none) and its data terms: who may use and publish the observations you deliver. By committing to a request you agree to those terms for the data you deliver to it. ObservatoryGrid isn't a party to that agreement and doesn't receive or host your observations; you deliver them where the request says.
+> Each request states its credit policy (co-authorship, acknowledgement, or none). Committing to a request shares the details shown when you commit; it doesn't license any data. Data you submit in response to a request is licensed only when you submit it, under the terms shown at that point.
+
+(Revised 2026-12-09: the earlier draft said ObservatoryGrid doesn't host observations. Hosting, the Observation License and their Terms and Privacy text are in `docs/design/request-responses.md` §9, approved separately by T-069.)
 
 The effective dates of both documents are bumped.
 

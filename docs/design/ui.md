@@ -118,3 +118,7 @@ site/src/styles/
 | T-038 | Admin tabs onto the primitives (Permissions, Roles, Users, Routes, Features, Audit, Researchers) | T-036 | `admin.css` and `site/src/admin/*` except Usage |
 | T-039 | Shell, `/researcher` views, Usage tab, reading pages | T-036 | `shell.css`, `usage.css`, `researcher.css`, `content.css` |
 | T-040 | Review the UI against this document (human) | T-037, T-038, T-039 | — |
+
+## Help and keyboard
+
+Tips (`Tip`, glossary), the help panel and center, and the keyboard and focus rules are designed in `docs/design/help.md` (§3–§5); T-087 copies the keyboard rules into this document.

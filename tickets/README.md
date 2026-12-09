@@ -113,6 +113,38 @@ M9 Requests       docs/design/science-requests.md
                   T-064 ─► T-065 Researcher UI: My requests + wizard
                   T-064+T-058 ─► T-066 Observer UI: Find requests, checklist, commit
                   T-065+T-066+T-067+T-060+T-061 ─► T-068 Deploy requests (human)
+M10 Responses     docs/design/request-responses.md
+                  T-069 Approve Observation License + Terms/Privacy text (human) ─┐
+                  T-060 ──────────────────────────────────────────────────────────┴─► T-077 Apply it (+ LICENSING.md)
+                  T-062 ─► T-070 shared/responses: model, header + zip readers, checks, license module (opus)
+                  T-063 ─► T-071 Observations bucket, KMS key, ResponsesTable, IAM (opus)
+                  T-064+T-070+T-071 ─► T-072 Responses API: license, uploads, quotas, submit, access, erasers (opus)
+                  T-072 ─┬─► T-073 Comments + email notifications
+                         └─► T-074 Inspection on arrival + retention sweep (opus)
+                  T-072+T-073+T-066 ─► T-075 Observer UI: license step, zip/frames uploaders, submit
+                  T-072+T-073+T-065+T-067 ─► T-076 Researcher UI: responses, license record; admin removal (no downloads)
+                  T-074+T-075+T-076+T-077+T-068 ─► T-078 Deploy responses (human)
+M11 Analysis      docs/design/frame-analysis.md
+                  T-053 ─► T-079 Analysis image: ASTAP, star DB, Siril, FFmpeg (GPL exception); solve + conversions proven (opus)
+                  T-079+T-070 ─► T-080 analysis/ package: readers, per-type stats, ASTAP wrapper (opus)
+                  T-071 ─► T-081 Private VPC + endpoints, ECR, ECS, state machine, deploy steps (opus)
+                  T-080+T-081+T-072+T-073 ─► T-082 Pipeline: submit starts analysis, live rows, API (opus)
+                  T-082+T-074 ─► T-083 Archive: one tar per response in Glacier IR (opus)
+                  T-082+T-075+T-076 ─► T-084 Results table UI + credits
+                  T-080 ─► T-098 Formats: siril-cli/ffmpeg conversion, ADV/SER, MEF, Bayer, masters (opus) ─► T-099 Quality flags + calibration completeness (opus)
+                  T-099+T-082 ─► T-100 Request-fit report + header consistency (opus) ─► T-101 Quality/calibration/request-fit UI (+T-084)
+                  T-083+T-084+T-078+T-101 ─► T-085 Deploy analysis (human)
+M12 Help+keyboard docs/design/help.md
+                  T-086 Help foundation: Tip, glossary, registry, panel, /help ─► T-087 Keyboard foundation + test helpers
+                  T-087 ─┬─► T-088 Keyboard/axe: public, account, researcher form ─► T-090 Help: getting started, privacy, researcher ─┐
+                         └─► T-089 Keyboard/axe: Admin ─► T-091 Help: administration ─────────────────────────────────────────────┴─► T-092 Review + walkthrough (human)
+                  Per feature (+T-087): T-058 ─► T-093 Equipment · T-066 ─► T-094 Find/commit · T-065+T-067 ─► T-095 Create requests
+                                        T-075+T-076 ─► T-096 Responses · T-084+T-101 ─► T-097 Analysis
+M13 Photometry    docs/design/photometry.md
+                  T-079+T-063 ─► T-102 Comparison-star sources spike (opus)
+                  T-099 ─► T-103 In-memory calibration (opus)
+                  T-103+T-102+T-100 ─► T-104 Photometry engine + state, exports (opus) ─► T-105 Light-curve UI (+T-101)
+                  T-104+T-105+T-085 ─► T-106 Deploy photometry (human) · T-105+T-087 ─► T-107 Help: light curves
 ```
 The scheduler waits for every running ticket, including ones it did not launch, and only one scheduler runs at a time; a second `parallel` exits, since the running one picks up newly committed tickets by itself.
 
