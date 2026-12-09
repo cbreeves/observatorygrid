@@ -163,7 +163,7 @@ crash.*.log
 /build/
 tickets/runs/
 .worktrees/
-tools/.venv/
+tools/.venv
 local-infra/.venv/
 local-infra/.generated/
 __pycache__/

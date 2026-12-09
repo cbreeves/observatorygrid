@@ -83,6 +83,22 @@ M5 Local infra    docs/design/local-infra.md
                   T-030 Docker access (human) ─► T-031 Emulator spike (opus) ─► T-032 Foundation: SAM, emulators, generator
                   T-032+T-029 ─► T-033 Seeding + token-verification settings (opus) ─► T-034 Site, mailbox, metrics, smoke
                   T-034 ─► T-035 Run it locally (human)
+M6 UI density     docs/design/ui.md
+                  T-036 Tokens, primitives, gallery, stylelint, CSS split (opus) ─┬─► T-037 Forms
+                                                                                  ├─► T-038 Admin tabs
+                                                                                  └─► T-039 Shell, researcher views, Usage, reading pages
+                  T-037+T-038+T-039 ─► T-040 Review the compact UI (human)
+M7 Follow-ups     (from earlier tickets' Follow-ups, triaged 2026-12-09)
+                  T-041 Test authz-bootstrap
+                  T-038 ─► T-042 Hide Cognito provider groups from role editing
+                  T-038 ─► T-043 Admin API: role member counts, audit names in one call
+                  T-038+T-039 ─► T-044 Smooth over flag-change delay
+                  T-045 Erase deleted users from metadata and reviewer decisions (opus)
+                  T-046 Usage coverage: researcher Lambda metrics, /researcher counted
+                  T-038+T-042 ─► T-047 Refuse admin for social-only accounts
+                  T-048 Harden MFA-read IAM (Null condition) ─► T-049 Deploy + check (human)
+                  T-050 Admin changes audited or undone (opus)
+                  T-037+T-038 ─► T-051 shared/ package: researcher rules + API-rendered email preview (opus)
 ```
 The scheduler waits for every running ticket, including ones it did not launch, and only one scheduler runs at a time; a second `parallel` exits, since the running one picks up newly committed tickets by itself.
 

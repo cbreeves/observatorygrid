@@ -15,6 +15,9 @@ human_input: none
 
 ## Background
 Design: `docs/design/local-infra.md` §2 (hosting, SES, CloudWatch rows), §6 (scripts, cookies), §7 (smoke test).
+Since this ticket was written, T-031's spike changed the design (§2.2 supersedes earlier text: Moto for Cognito with TOTP, local-kms, the gap shim, no persistent volume; only `COGNITO_JWKS_URI`, no `COGNITO_ISSUER`). From T-033's follow-ups:
+- `smoke.sh` takes over T-033's ad-hoc check: sign in as each seeded user (the admin through the TOTP challenge, using `seed.totp()` and the secret in `.generated/seed-state.json`), then `GET /api/me`.
+- `local-infra/README.md` also lists: SAM local's header-case gap and `sam_local.py`; that `env.json` carries the local-kms key ARNs; that the seed turns `researchers` on for everyone although the local notice may be a draft; `seed.py --dry-run`.
 
 ## Scope
 1. **Site dev server:** a Vite config used for local runs (for example `site/vite.local.config.ts`, or a mode of the existing config). It sets:

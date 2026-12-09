@@ -210,7 +210,7 @@ It is not part of `tools/ci.sh`, which must stay Docker-free and fast. It's run 
 
 ## 8. Prerequisites
 
-- **Docker** with access for your user. Today `docker` is installed, but the socket is refused: your user isn't in the `docker` group. Adding it needs sudo, so it is a human ticket (T-030). Ticket sessions inherit the group only if the scheduler is started after you log in again.
+- **Docker** with access for your user (in the `docker` group; done in T-030, 2026-12-09). Ticket sessions inherit the group only if the scheduler was started after logging in again.
 - Disk: about 3 GB of images (Lambda Node.js runtime, emulators).
 - Network on first run, to pull images and install SAM CLI.
 
@@ -221,7 +221,7 @@ It is not part of `tools/ci.sh`, which must stay Docker-free and fast. It's run 
 | T-030 | Docker access for your user (human) | — | — |
 | T-031 | Emulator compatibility spike: test every SDK command we use, and token verification, against the candidates; choose the stack | T-030 | opus |
 | T-032 | Local infra foundation: SAM CLI venv, `compose.yaml`, the generator and its CI test, `env.sh` guard, `up`/`down`/`reset`, CLAUDE.md rule 2 sentence | T-031 | sonnet |
-| T-033 | Seeding and token-verification settings (`COGNITO_ISSUER`/`COGNITO_JWKS_URI`), local users | T-032, T-029 | opus |
+| T-033 | Seeding and the token-verification setting (`COGNITO_JWKS_URI` only; §2.2), local users | T-032, T-029 | opus |
 | T-034 | Site dev server (proxy, CSP from `hosting.yaml`), mailbox, synthetic metrics, smoke test, `local-infra/README.md` | T-033 | sonnet |
 | T-035 | Run it locally and check (human) | T-034 | — |
 
