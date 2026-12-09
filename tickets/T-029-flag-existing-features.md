@@ -2,7 +2,7 @@
 id: T-029
 title: Put usage counting and researcher applications behind flags
 milestone: M4 Feature flags
-status: todo
+status: done
 depends: [T-025, T-026, T-018, T-021]
 size: M
 model: sonnet
@@ -32,8 +32,8 @@ Design: `docs/design/feature-flags.md` §7 (what each flag covers) and §4–§5
    - the beacon sends nothing with `usage-counting` off.
 
 ## Acceptance criteria
-- [ ] Both flags cover exactly what §7 lists, with the tests in Scope 5.
-- [ ] `tools/ci.sh` passes.
+- [x] Both flags cover exactly what §7 lists, with the tests in Scope 5.
+- [x] `tools/ci.sh` passes.
 
 ## Verify
 ```bash
@@ -43,6 +43,12 @@ tools/ci.sh
 ```
 
 ## Follow-ups
--
+- `site/src/admin/admin.test.tsx` failed once in a full run ("tabs are shown by permission", `getByRole('dialog')` timing) and passed on three reruns: possibly flaky.
 
 ## Progress log
+
+- 2026-12-09: Resumed an interrupted run that had left no changes; did the whole ticket.
+  - API: `flag: 'usage-counting'` on `POST /api/usage/view`; `flag: 'researchers'` on the four applicant routes and four review routes. `usage-collect.ts` gains `createHandler(flags?)` so tests inject flag states. Infrastructure already granted `FLAG#` reads to the usage collector (T-025), so no template change.
+  - Site: beacon sends only when `canSee({ feature: 'usage-counting' })`; `/researcher` route wrapped in `<Gate item="researcher">` (not-found otherwise); the profile "Researcher status" link was already the `profile.researcher` registry entry (T-026), and no other link to `/researcher` exists outside the registry (checked `site/src`; the Usage tab/read API are untouched). Deviation: removed the profile status line's `isDraftVersion` hide, since the flag now covers it and a `roles` beta must be able to try it against a draft notice (design §3).
+  - Tests: API route 404s with `researchers` off (all 8 routes), on; usage 404 for off/unset/roles-anonymous, counted for `everyone`; "unused flag" consistency test in `api/test/routes.test.ts`; site beacon off/on, `/researcher` route off/on, profile link off. Existing researcher tests now pass `features: 'researchers'`.
+  - Verify: `npm --prefix api test` (309 pass), `npm --prefix site test` (121 pass), `tools/ci.sh` → CI OK. Needed `npm ci` in api and site first (worktree had no node_modules).

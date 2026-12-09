@@ -668,18 +668,22 @@ export function reviewRoutes(deps: () => ReviewDeps): Routes {
   return {
     'GET /api/researcher-applications': {
       auth: RESEARCHERS_REVIEW,
+      flag: 'researchers',
       handle: ({ principal, event }) => listQueue(deps(), principal, event),
     },
     'GET /api/researcher-applications/{id}': {
       auth: RESEARCHERS_REVIEW,
+      flag: 'researchers',
       handle: ({ principal, event }) => getDetail(deps(), principal, event),
     },
     'POST /api/researcher-applications/{id}/decision': {
       auth: RESEARCHERS_REVIEW,
+      flag: 'researchers',
       handle: ({ principal, event, body }) => decide(deps(), principal, event, body),
     },
     'PUT /api/researcher-applications/{id}/resubmission': {
       auth: RESEARCHERS_REVIEW,
+      flag: 'researchers',
       handle: ({ principal, event, body }) => changeResubmission(deps(), principal, event, body),
     },
   };

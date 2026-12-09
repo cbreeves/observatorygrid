@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import type { Routes } from '../src/lib/middleware.ts';
-import { isDeclaredFlag } from '../src/lib/flags.ts';
+import { FLAG_NAMES, isDeclaredFlag } from '../src/lib/flags.ts';
 import { routes as adminRoutes } from '../src/handlers/admin.ts';
 import { routes as authRoutes } from '../src/handlers/auth.ts';
 import { routes as profileRoutes } from '../src/handlers/profile.ts';
@@ -59,6 +59,12 @@ export function undeclaredFlags(tables: Record<string, Routes>): string[] {
   return problems;
 }
 
+/** Declared flags that no route names (docs/design/feature-flags.md §4). */
+export function unusedFlags(tables: Record<string, Routes>): string[] {
+  const used = new Set(Object.values(tables).flatMap((t) => Object.values(t).map((r) => r.flag)));
+  return FLAG_NAMES.filter((f) => !used.has(f)).map((f) => `unused flag "${f}"`);
+}
+
 const tpl = templateRoutes(readFileSync(template, 'utf8'));
 
 test('the template has routes to compare', () => {
@@ -90,6 +96,15 @@ test('a route naming an undeclared flag fails', () => {
   const bad = { 'GET /api/x': { flag: 'no-such-flag', handle: () => ({ statusCode: 200 }) } } as unknown as Routes;
   const ok = { 'GET /api/y': { flag: 'researchers', handle: () => ({ statusCode: 200 }) } } as Routes;
   assert.deepEqual(undeclaredFlags({ ...handlerTables, bad, ok }), ['GET /api/x uses undeclared flag "no-such-flag"']);
+});
+
+test('every declared flag is used by at least one route', () => {
+  assert.deepEqual(unusedFlags(handlerTables), []);
+});
+
+test('a declared flag no route names fails as "unused flag"', () => {
+  const without = { ...handlerTables, usageCollect: {}, 'usage-collect': {} };
+  assert.deepEqual(unusedFlags(without), ['unused flag "usage-counting"']);
 });
 
 test('GET /api/features is public (no JWE authorizer) and GET /api/me is behind it', () => {
