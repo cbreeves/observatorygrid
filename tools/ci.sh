@@ -2,7 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 # Single CI gate: prerequisites, dependencies, API typecheck/tests/bundle, site build, site CSS lint,
 # CloudFormation lint, the Python tests of the repo's tooling, and the blocking security and license
-# checks: secrets (Gitleaks), iac-security (Checkov), python-security (Bandit), licenses.
+# checks: secrets (Gitleaks), iac-security (Checkov), python-security (Bandit), licenses. It ends with one
+# informational line about the last tools/security.sh vulnerability report (T-054), which never affects it.
 # Usage: tools/ci.sh
 #
 # Output is short: one line per step. Each step's full output goes to build/ci.log; a failing step
@@ -115,3 +116,5 @@ step python-security tools/security-checks.sh python
 step "local-infra venv" local-infra/bootstrap.sh
 step licenses tools/security-checks.sh licenses
 echo "CI OK"
+# Informational only: the last on-demand report of tools/security.sh. Never runs the scan, never fails.
+tools/.venv/bin/python -I -B tools/osv_report.py last || true

@@ -1,0 +1,7 @@
+# Advisories judged not to apply, for tools/security.sh (OSV-Scanner config). Empty on purpose: add an
+# entry only with a reason and a review date, e.g.
+#
+# [[IgnoredVulns]]
+# id = "GHSA-xxxx-xxxx-xxxx"
+# effectiveUntil = 2027-03-01   # review date: the entry stops applying then
+# reason = "Why this advisory does not affect us (name the code path or the missing feature)."
