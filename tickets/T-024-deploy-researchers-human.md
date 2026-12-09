@@ -38,6 +38,6 @@ Researcher applications are live, and every path works as designed.
 - [ ] All checks above pass.
 
 ## Follow-ups
--
+- Flag changes are inconsistent across Lambdas for up to 10 s. Each instance's `AuthzStore` re-checks the version at most every 10 s (`checkIntervalMs`), so just after a flag change different authorizer instances can disagree. Seen 2026-12-09: with `researchers` set to `roles: [researcher]`, a researcher's `/api/me` listed it, the nav showed Researcher, `GET /api/researcher/application` hit a stale instance and returned 404, and the next `/api/me` (also stale) removed the item. Options: (a) when a route behind a flag `/api/me` reported on returns 404, the site keeps the item and retries after a few seconds instead of re-reading `/api/me` at once; (b) the Features tab says a change can take up to 10 s to reach everyone; (c) a shorter check interval for flag states only, which costs one more `CONFIG/VERSION` read per instance per interval. (a) and (b) together are probably enough.
 
 ## Progress log
