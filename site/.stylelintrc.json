@@ -1,0 +1,33 @@
+{
+  "extends": [
+    "stylelint-config-standard"
+  ],
+  "ignoreFiles": [
+    "src/styles/tokens.css"
+  ],
+  "reportNeedlessDisables": true,
+  "reportDescriptionlessDisables": true,
+  "rules": {
+    "declaration-property-value-allowed-list": [
+      {
+        "/^margin/": [
+          "/^((0|auto|var\\(--space-[1-6]\\)|calc\\(([-+*/.0-9\\s]|var\\(--[a-z0-9-]+\\))+\\))(\\s+|$))+$/"
+        ],
+        "/^padding/": [
+          "/^((0|var\\(--space-[1-6]\\)|calc\\(([-+*/.0-9\\s]|var\\(--[a-z0-9-]+\\))+\\))(\\s+|$))+$/"
+        ],
+        "/^(gap|row-gap|column-gap)$/": [
+          "/^((0|var\\(--space-[1-6]\\))(\\s+|$))+$/"
+        ],
+        "font-size": [
+          "/^var\\(--font-(xs|sm|md|lg|xl|2xl|read)\\)$/",
+          "inherit"
+        ]
+      },
+      {
+        "message": "Use the tokens (docs/design/ui.md §4, §6): 0, auto or var(--space-N) for spacing (negated or in calc() too), var(--font-*) or inherit for font-size. Real exceptions need a stylelint-disable-next-line comment with the reason."
+      }
+    ],
+    "no-descending-specificity": null
+  }
+}

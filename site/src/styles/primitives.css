@@ -1,0 +1,512 @@
+/* Primitives (docs/design/ui.md §5): Field, Group, Stack, Cluster, Toolbar, PageHeader, buttons,
+   tables, tabs and dialogs; plus the legacy classes (.panel, .form, .actions, .hint, .checkbox)
+   that screens not yet moved onto the primitives still use. */
+
+/* ------------------------------------------------------------ Buttons */
+
+.button {
+  display: inline-flex;
+  gap: var(--space-2);
+  justify-content: center;
+  align-items: center;
+  height: var(--control-h);
+  padding: 0 var(--space-3);
+  border: 1px solid var(--accent);
+  border-radius: var(--radius);
+  background: var(--selected-bg);
+  color: #fff;
+  font: inherit;
+  font-size: var(--font-md);
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.button:hover:not(:disabled) {
+  background: var(--accent);
+}
+
+.button:disabled {
+  opacity: 0.6;
+  cursor: progress;
+}
+
+.button-secondary {
+  background: transparent;
+  color: var(--heading);
+}
+
+.button-secondary:hover:not(:disabled) {
+  background: var(--hover-bg);
+}
+
+.button-quiet {
+  border-color: transparent;
+  background: transparent;
+  color: var(--text);
+}
+
+.button-quiet:hover:not(:disabled) {
+  background: var(--hover-bg);
+}
+
+.button-danger {
+  border-color: var(--danger);
+  background: transparent;
+  color: var(--danger);
+}
+
+.button-danger:hover:not(:disabled) {
+  background: var(--danger);
+  color: var(--bg);
+}
+
+.button-sm {
+  height: var(--control-h-sm);
+  padding: 0 var(--space-2);
+  font-size: var(--font-sm);
+}
+
+.link-button {
+  align-self: flex-start;
+  padding: 0;
+  border: none;
+  background: none;
+  color: var(--accent);
+  font: inherit;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.button:focus-visible,
+.link-button:focus-visible,
+.checkbox input:focus-visible,
+.field-control :is(input, select, textarea):focus-visible,
+.control:focus-visible,
+.form input:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* ------------------------------------------------------------ Controls */
+
+.field-control :is(input:not([type='checkbox'], [type='radio']), select, textarea),
+.form input:not([type='checkbox'], [type='radio']),
+.control {
+  height: var(--control-h);
+  padding: 0 var(--space-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--code-bg);
+  color: var(--heading);
+  font: inherit;
+  font-size: var(--font-md);
+  font-weight: 400;
+}
+
+.field-control :is(input:not([type='checkbox'], [type='radio']), select) {
+  width: 100%;
+  max-width: var(--control-w);
+}
+
+.field-control textarea {
+  width: 100%;
+  height: auto;
+  padding: var(--space-1) var(--space-2);
+  line-height: var(--line-app);
+}
+
+.field-control [aria-invalid='true'] {
+  border-color: var(--danger);
+}
+
+/* ------------------------------------------------------------ Field, CheckField, FieldGroup */
+
+.field {
+  display: grid;
+  grid-template-columns: var(--label-w) minmax(0, 1fr);
+  column-gap: var(--space-3);
+  align-items: start;
+}
+
+.field-label {
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  min-height: var(--control-h);
+  color: var(--heading);
+  font-weight: 600;
+  text-align: right;
+}
+
+.field-marker {
+  margin-left: var(--space-1);
+}
+
+.field-control {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  min-width: 0;
+}
+
+.field-hint,
+.field-error {
+  font-size: var(--font-xs);
+  line-height: 1.4;
+}
+
+.field-hint {
+  color: var(--text-muted);
+}
+
+.field-error {
+  color: var(--danger);
+}
+
+.field-check .field-control {
+  grid-column: 2;
+}
+
+.field-group {
+  display: block;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.field-group > legend {
+  float: left;
+  width: var(--label-w);
+  padding: 0;
+}
+
+.field-group > .field-control {
+  margin-left: calc(var(--label-w) + var(--space-3));
+  padding-top: var(--space-1);
+}
+
+.checkbox {
+  display: flex;
+  gap: var(--space-2);
+  align-items: center;
+  min-height: var(--control-h-sm);
+  color: var(--heading);
+  font-weight: 400;
+  cursor: pointer;
+}
+
+.checkbox input {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  margin: 0;
+  accent-color: var(--accent);
+}
+
+/* ------------------------------------------------------------ Group, panels */
+
+.group,
+.panel {
+  margin: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+
+.group {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  padding: var(--space-3) var(--space-4);
+}
+
+.group-title {
+  margin: 0;
+  font-size: var(--font-lg);
+}
+
+.group-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+/* Actions sit inside the border, lined up with the control column. */
+.group-footer {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  padding-left: calc(var(--label-w) + var(--space-3));
+}
+
+.group-danger,
+.panel-danger {
+  border-color: var(--danger);
+}
+
+.panel {
+  margin-bottom: var(--space-5);
+  padding: var(--space-3) var(--space-4);
+}
+
+.panel h2 {
+  margin-top: 0;
+  font-size: var(--font-lg);
+}
+
+/* ------------------------------------------------------------ Legacy forms */
+
+.form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.form label {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  color: var(--heading);
+  font-weight: 600;
+}
+
+.panel .form .button {
+  align-self: flex-start;
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  margin-top: var(--space-3);
+}
+
+/* The form's own gap already separates the actions from the last field. */
+.form .actions {
+  margin-top: var(--space-1);
+}
+
+.hint {
+  color: var(--text-muted);
+  font-size: var(--font-xs);
+  font-weight: 400;
+}
+
+.error {
+  margin: 0;
+  color: var(--danger);
+}
+
+.info {
+  margin: 0;
+  color: var(--accent);
+}
+
+.notice {
+  margin: var(--space-5) 0 0;
+  padding: var(--space-3) var(--space-4);
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--accent);
+  border-radius: var(--radius);
+  background: var(--code-bg);
+  font-size: var(--font-sm);
+}
+
+.notice strong {
+  color: var(--heading);
+}
+
+/* ------------------------------------------------------------ Stack, Cluster, Toolbar, PageHeader */
+
+.stack {
+  display: flex;
+  flex-direction: column;
+}
+
+.cluster {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+}
+
+:is(.stack, .cluster).gap-1 {
+  gap: var(--space-1);
+}
+
+:is(.stack, .cluster).gap-2 {
+  gap: var(--space-2);
+}
+
+:is(.stack, .cluster).gap-3 {
+  gap: var(--space-3);
+}
+
+:is(.stack, .cluster).gap-4 {
+  gap: var(--space-4);
+}
+
+:is(.stack, .cluster).gap-5 {
+  gap: var(--space-5);
+}
+
+:is(.stack, .cluster).gap-6 {
+  gap: var(--space-6);
+}
+
+.toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  align-items: center;
+}
+
+.toolbar-end {
+  margin-left: auto;
+}
+
+.page-header {
+  display: flex;
+  gap: var(--space-4);
+  align-items: flex-start;
+  margin-bottom: var(--space-4);
+}
+
+.page-header-text {
+  flex: 1;
+  min-width: 0;
+}
+
+.page-header h1 {
+  margin: 0;
+  font-size: var(--font-2xl);
+}
+
+.page-header p {
+  margin: var(--space-1) 0 0;
+  color: var(--text-muted);
+}
+
+/* ------------------------------------------------------------ Tables */
+
+.table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--font-sm);
+}
+
+.table th,
+.table td {
+  height: var(--row-h);
+  padding: var(--space-1) var(--space-2);
+  border-bottom: 1px solid var(--border);
+  text-align: left;
+  vertical-align: middle;
+}
+
+.table th {
+  color: var(--heading);
+  font-weight: 600;
+}
+
+.table caption {
+  padding-bottom: var(--space-1);
+  color: var(--heading);
+  font-size: var(--font-xs);
+  font-weight: 600;
+  text-align: left;
+}
+
+.table .num {
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+.table-scroll {
+  overflow: auto;
+}
+
+.table-scroll .table thead th {
+  position: sticky;
+  top: 0;
+  background: var(--bg);
+}
+
+/* ------------------------------------------------------------ Tabs */
+
+.tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+  border-bottom: 1px solid var(--border);
+}
+
+.tabs [role='tab'] {
+  height: var(--row-h);
+  padding: 0 var(--space-3);
+  border: 1px solid transparent;
+  border-bottom: none;
+  border-radius: var(--radius) var(--radius) 0 0;
+  background: none;
+  color: var(--text);
+  font: inherit;
+  font-size: var(--font-sm);
+  cursor: pointer;
+}
+
+.tabs [role='tab'][aria-selected='true'] {
+  border-color: var(--border);
+  background: var(--selected-bg);
+  color: #fff;
+}
+
+.tabs [role='tab']:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* ------------------------------------------------------------ Dialogs */
+
+.dialog-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  padding: var(--space-4);
+  background: rgb(0 0 0 / 60%);
+}
+
+.dialog {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  width: 100%;
+  max-width: 32rem;
+  max-height: 90vh;
+  overflow-y: auto;
+  padding: var(--space-4);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--sidebar-bg);
+}
+
+.dialog-title {
+  margin: 0;
+  font-size: var(--font-xl);
+}
+
+.dialog-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.dialog-footer {
+  display: flex;
+  gap: var(--space-2);
+  justify-content: flex-end;
+}

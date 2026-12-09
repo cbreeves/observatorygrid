@@ -56,6 +56,17 @@ test('canSee truth table: feature x permission x signed in/out', () => {
 
 const header = () => render(<MemoryRouter><Header /></MemoryRouter>);
 
+test('the top-nav links are spaced: they render in a flex container with a gap', () => {
+  auth = signedIn(['authenticated', 'usage:read']);
+  header();
+  const nav = screen.getByRole('navigation', { name: 'Site' });
+  const links = Array.from(nav.querySelectorAll('a')).map((a) => a.textContent);
+  expect(links).toEqual(['Blog', 'Admin']);
+  // .cluster is display: flex, and .gap-4 sets gap: var(--space-4) (styles/primitives.css).
+  expect(nav.classList.contains('cluster')).toBe(true);
+  expect(nav.classList.contains('gap-4')).toBe(true);
+});
+
 test('the Features tab is registered for admin only', () => {
   const item = navItem('admin.features');
   expect(item).toMatchObject({ place: 'admin', to: 'features', access: { permission: 'admin' } });
