@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import { useState } from 'react';
 import { useAuth } from '../auth/AuthContext';
-import { CheckField, FieldGroup, Group, Stack } from '../ui';
+import { CheckField, FieldGroup, Group, Stack, Tip } from '../ui';
 import { CheckList, Code, ErrorNote, useAdmin, useConfirm, useLoad, type RoleInfo } from './shared';
 
 type FlagState = 'off' | 'roles' | 'everyone';
@@ -111,7 +111,7 @@ export default function FeaturesTab() {
       <Stack gap={5}>
         <h2 id="features-h">Features</h2>
         <p className="muted">Turn a feature off, on for chosen roles (a beta), or on for everyone. </p>
-        <p className="muted">Changes reach everyone within about 10 seconds.</p>
+        <p className="muted">Changes reach everyone within about 10 seconds. <Tip term="flag-delay" /></p>
         <ErrorNote error={data.error} />
         {notice && <p role="status">{notice}</p>}
         {data.loading && !data.data && <p className="muted">Loading…</p>}
@@ -143,7 +143,7 @@ export default function FeaturesTab() {
                       <p className="hint">
                         {lastChange(f)}. Removed with ticket <Code>{f.removeWith}</Code>.
                       </p>
-                      <FieldGroup legend={`State of ${f.name}`} id={`state-${f.name}`} hint={blocked && `Everyone is unavailable: ${blocked}`}>
+                      <FieldGroup legend={`State of ${f.name}`} tip="feature-state" id={`state-${f.name}`} hint={blocked && `Everyone is unavailable: ${blocked}`}>
                         {(['off', 'roles', 'everyone'] as const).map((s) => (
                           <CheckField key={s} label={s === 'off' ? 'Off' : s === 'roles' ? 'Chosen roles' : 'Everyone'}>
                             <input

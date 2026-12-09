@@ -1,0 +1,33 @@
+<p>This article is for administrators. It explains the <strong>Users</strong> and <strong>Roles</strong> tabs of the Admin console.</p>
+
+<h2 id="roles">Roles</h2>
+<p>A <strong>role</strong> is a named set of permissions. People are given roles, and a role is what lets them do something. Roles are stored as groups in our sign-in service, so the list of members always matches what the sign-in service holds. Use the <strong>Roles</strong> tab to create a role, describe it, choose the permissions it grants, and delete it.</p>
+<ul>
+  <li>A role can't be deleted while it has members. Remove them first.</li>
+  <li>The <code>admin</code> role always exists and can't be deleted.</li>
+  <li><strong>Default grants</strong> are permissions that everyone signed in holds, so nobody has to be added to a role to get them.</li>
+</ul>
+<p>See <a data-help="admin-permissions" href="/help/admin-permissions">Permissions and exclusions</a> for what a permission is and for exclusions.</p>
+
+<h2 id="users">Finding a user</h2>
+<p>Search by the start of an email address in the <strong>Users</strong> tab and open the person. You see their email, account status, whether two-factor authentication is on, and how they sign in (password or a social provider).</p>
+
+<h2 id="effective">Effective permissions</h2>
+<p>This list shows what the person can do and <em>why</em>: each permission says which role, direct grant or default grant it comes from. A struck-through permission is excluded: they would hold it through the roles listed, but a role they belong to excludes it.</p>
+
+<h2 id="change">Changing roles and direct grants</h2>
+<ol>
+  <li>Tick or untick roles under <strong>Roles</strong>, or permissions under <strong>Direct grants</strong>. A direct grant gives one person one permission without a role; use it sparingly.</li>
+  <li>Choose <strong>Review role changes…</strong> (or the grants equivalent). A confirmation lists exactly what will change.</li>
+  <li>Confirm. The change is recorded in the <a data-help="admin-audit-log" href="/help/admin-audit-log">audit log</a>.</li>
+</ol>
+<p>The person doesn't see anything happen: their next action simply picks up the new access. You don't need to ask them to sign in again.</p>
+
+<h2 id="safety">What you can't do</h2>
+<ul>
+  <li>You can't remove your own <code>admin</code> access, and you can't remove the last administrator.</li>
+  <li><strong>Admin requires two-factor authentication.</strong> An account that signs in only with Google, Facebook or Apple can't set it up, so it can't be given <code>admin</code>, directly or through a role. The option is shown disabled with the reason.</li>
+</ul>
+
+<h2 id="revoke">Revoke access now, and sign out everywhere</h2>
+<p><strong>Revoke access now</strong> makes the person's current access be checked again on their next action. It is invisible to them. <strong>Sign out everywhere</strong> ends all their sessions, so they must sign in again. Use it when an account may be in the wrong hands.</p>

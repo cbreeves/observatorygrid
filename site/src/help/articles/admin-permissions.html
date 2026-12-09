@@ -1,0 +1,20 @@
+<p>This article is for administrators. It explains the <strong>Permissions</strong> tab, and how permissions, defaults and exclusions combine.</p>
+
+<h2 id="what">What a permission is</h2>
+<p>A <strong>permission</strong> is the right to do one thing, such as <code>usage:read</code>. Names are lowercase, in the form <code>resource:action</code> (or a single word). Every permission has a description so the next administrator knows what it is for. Two names are reserved: <code>authenticated</code> (anyone signed in, implicitly) and <code>admin</code>.</p>
+
+<h2 id="tab">The Permissions tab</h2>
+<p>The table lists each permission with its description, <strong>Used by</strong> (the roles, users, defaults, exclusions and API routes that name it) and actions to edit its description or retire it. <strong>Retire</strong> is refused while anything still uses it: remove those uses first. Nothing is deleted silently.</p>
+
+<h2 id="combine">How access is worked out</h2>
+<p>Someone's effective permissions are: everything they hold by being signed in, plus <em>default grants</em>, plus their <em>direct grants</em>, plus the permissions of every role they belong to, minus the <em>exclusions</em> of those roles.</p>
+
+<h2 id="defaults">Default grants</h2>
+<p>A default grant is held by everyone signed in. It is edited on the <strong>Roles</strong> tab. <code>admin</code> and <code>authenticated</code> can never be default grants.</p>
+
+<h2 id="exclusions">Exclusions</h2>
+<p>A role can <strong>exclude</strong> a permission: its members never hold it, whatever else would grant it (a default, a role or a direct grant). An exclusion always wins. Leave the role and the permission returns. For example the <code>admin</code> role excludes the observer and researcher permissions, because an administrator account is for administration. A role can't both grant and exclude the same permission.</p>
+<p>When someone doesn't have a permission you expected, open them in the <strong>Users</strong> tab: struck-through entries name the excluding role. See <a data-help="admin-users-and-roles" href="/help/admin-users-and-roles#effective">Users and roles</a>.</p>
+
+<h2 id="routes-link">Which API calls need which permission</h2>
+<p>That is set on the <strong>Routes</strong> tab. See <a data-help="admin-routes" href="/help/admin-routes">Routes</a>.</p>
