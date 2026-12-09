@@ -38,7 +38,7 @@ test('glossary entries are short, and their articles and anchors exist', () => {
 });
 
 test('every tip key used in the source exists in the glossary', () => {
-  const dirs = ['pages', 'components', 'researcher', 'admin', 'ui'];
+  const dirs = ['pages', 'components', 'researcher', 'admin', 'ui', 'equipment'];
   const root = join(__dirname, '..');
   const used: string[] = [];
   const walk = (dir: string) => {
@@ -46,7 +46,10 @@ test('every tip key used in the source exists in the glossary', () => {
       const p = join(dir, f.name);
       if (f.isDirectory()) walk(p);
       else if (/\.tsx$/.test(f.name) && !/\.test\./.test(f.name)) {
-        for (const m of readFileSync(p, 'utf8').matchAll(/\b(?:tip|term)="([^"]+)"/g)) used.push(m[1]);
+        const src = readFileSync(p, 'utf8');
+        for (const m of src.matchAll(/\b(?:tip|term)="([^"]+)"/g)) used.push(m[1]);
+        // Field definitions name their tip as a string (equipment/fields.ts).
+        if (f.name === 'fields.ts') for (const m of src.matchAll(/:\s*'([a-z-]+)'/g)) if (m[1] in GLOSSARY) used.push(m[1]);
       }
     }
   };
@@ -85,4 +88,25 @@ test('each core page has a Help link that opens its article', async () => {
   };
   for (const [route, id] of Object.entries(expected)) expect(articlesForRoute(route, everything)[0]?.id, route).toBe(id);
   expect(articlesForRoute('/profile', everything).map((a) => a.id)).toContain('your-data-and-privacy');
+});
+
+const EQUIPMENT = ['your-equipment', 'imaging-trains', 'observing-sites', 'observer-profile'];
+
+test('equipment articles are hidden without the observers flag, the observer permission or the help flag', () => {
+  const ids = (permissions: string[], features: string[]) => accessibleArticles({ signedIn: true, permissions, features, ready: true }).map((a) => a.id);
+  for (const id of EQUIPMENT) {
+    expect(ids(['authenticated', 'observer'], ['help', 'observers'])).toContain(id);
+    expect(ids(['authenticated', 'observer'], ['help']), `${id} without flag`).not.toContain(id);
+    expect(ids(['authenticated'], ['help', 'observers']), `${id} without permission`).not.toContain(id);
+    expect(ids(['authenticated', 'observer'], ['observers']), `${id} without help`).not.toContain(id);
+  }
+});
+
+test('the equipment page has its four articles, and each tip key its fields use exists', async () => {
+  const { articlesForRoute } = await import('.');
+  const all = accessibleArticles({ signedIn: true, permissions: ['authenticated', 'observer'], features: ['help', 'observers'], ready: true });
+  expect(articlesForRoute('/equipment', all).map((a) => a.id)).toEqual(EQUIPMENT);
+  for (const term of ['focal-length', 'aperture', 'f-ratio', 'image-scale', 'fov', 'sampling', 'qe', 'read-noise', 'full-well', 'shutter', 'timing-class', 'bortle', 'sqm', 'seeing', 'mpc-code', 'aavso-code']) {
+    expect(Object.keys(GLOSSARY), term).toContain(term);
+  }
 });

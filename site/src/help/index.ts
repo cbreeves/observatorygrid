@@ -8,6 +8,10 @@ import gettingStarted from './articles/getting-started.html?raw';
 import securingYourAccount from './articles/securing-your-account.html?raw';
 import yourDataAndPrivacy from './articles/your-data-and-privacy.html?raw';
 import becomingAResearcher from './articles/becoming-a-researcher.html?raw';
+import yourEquipment from './articles/your-equipment.html?raw';
+import imagingTrains from './articles/imaging-trains.html?raw';
+import observingSites from './articles/observing-sites.html?raw';
+import observerProfile from './articles/observer-profile.html?raw';
 
 export const AREAS = [
   'Getting started',
@@ -36,6 +40,9 @@ export interface HelpArticle {
   /** A trusted HTML fragment authored in this repository (CC BY 4.0). */
   html: string;
 }
+
+/** The equipment pages: the same rule as their navigation item (observers flag, observer permission). */
+const EQUIPMENT_ACCESS: Access = { feature: 'observers', permission: 'observer' };
 
 export const ARTICLES: HelpArticle[] = [
   {
@@ -83,6 +90,46 @@ export const ARTICLES: HelpArticle[] = [
     routes: ['/researcher'],
     access: { feature: 'researchers' },
     html: becomingAResearcher,
+  },
+  {
+    id: 'your-equipment',
+    title: 'Your equipment',
+    area: 'Equipment',
+    summary: 'The kinds of item you can record, their fields, and brand, model and revision.',
+    keywords: ['inventory', 'telescope', 'camera', 'mount', 'filter', 'brand', 'model', 'revision', 'optics', 'weight'],
+    routes: ['/equipment'],
+    access: EQUIPMENT_ACCESS,
+    html: yourEquipment,
+  },
+  {
+    id: 'imaging-trains',
+    title: 'Imaging trains',
+    area: 'Equipment',
+    summary: 'Slots, the capability summary, sampling, and what the limiting-magnitude estimate assumes.',
+    keywords: ['train', 'image scale', 'field of view', 'sampling', 'limiting magnitude', 'f-ratio', 'focal length', 'payload', 'unattended'],
+    routes: ['/equipment'],
+    access: EQUIPMENT_ACCESS,
+    html: imagingTrains,
+  },
+  {
+    id: 'observing-sites',
+    title: 'Observing sites',
+    area: 'Equipment',
+    summary: 'Why your exact location is private and encrypted, sky quality, seeing and horizon.',
+    keywords: ['site', 'location', 'latitude', 'longitude', 'bortle', 'sqm', 'seeing', 'horizon', 'mpc code', 'encrypted', 'time zone'],
+    routes: ['/equipment'],
+    access: EQUIPMENT_ACCESS,
+    html: observingSites,
+  },
+  {
+    id: 'observer-profile',
+    title: 'Observer profile',
+    area: 'Equipment',
+    summary: 'Your AAVSO code, programs, travel distance and availability.',
+    keywords: ['profile', 'aavso', 'programs', 'travel', 'availability', 'blackout', 'exoclock', 'iota'],
+    routes: ['/equipment'],
+    access: EQUIPMENT_ACCESS,
+    html: observerProfile,
   },
 ];
 

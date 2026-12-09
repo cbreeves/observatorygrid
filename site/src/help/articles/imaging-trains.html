@@ -1,0 +1,41 @@
+<p>An imaging train is one working combination of your equipment: for example your refractor, reducer, camera and filter wheel on one mount. Open <strong>Equipment</strong>, then the <strong>Imaging trains</strong> tab. Add items on the <a data-help="your-equipment" href="/help/your-equipment">Inventory</a> tab first.</p>
+
+<h2 id="slots">Slots</h2>
+<p>The builder has one choice per slot, and each shows only items of the right kind.</p>
+<ul>
+  <li><strong>Required:</strong> mount, optics and camera.</li>
+  <li><strong>Optional:</strong> corrector, filters (a wheel with a filter in each slot, or one fixed filter), guider with its guide camera, focuser, timing device and spectrograph.</li>
+  <li><strong>Default site:</strong> where you usually use this train. It supplies the seeing and sky brightness for the estimates below.</li>
+  <li><strong>Unattended:</strong> tick it if the train can run a night without you present (a scheduler, roof control and a safety monitor).</li>
+</ul>
+<p>A filter must match its wheel's size, and you can't use more wheel slots than the wheel has.</p>
+
+<h2 id="capabilities">The capability summary</h2>
+<p>As you choose, the <strong>Capabilities</strong> panel recomputes. The same numbers are stored with the train and are what request matching will read:</p>
+<ul>
+  <li><strong>Focal length and f-ratio:</strong> the optics' focal length times any corrector's factor, divided by the aperture.</li>
+  <li><strong>Image scale:</strong> arcseconds of sky per pixel, from the pixel size and the effective focal length.</li>
+  <li><strong>Field of view:</strong> the sky covered by the sensor, in arcminutes, width by height.</li>
+  <li><strong>Resolving power:</strong> the Dawes limit, 116 divided by the aperture in millimetres.</li>
+  <li><strong>Filters, colour, payload, automation, timing, speed and spectroscopy:</strong> collected from the items you chose.</li>
+</ul>
+
+<h2 id="sampling">Sampling</h2>
+<p>Sampling compares the image scale with your site's seeing. It counts how many pixels fit across a star's full width at half maximum.</p>
+<ul>
+  <li><strong>Under:</strong> fewer than 2 pixels. Stars are blocky and detail is lost.</li>
+  <li><strong>Good:</strong> 2 to 3.5 pixels.</li>
+  <li><strong>Over:</strong> more than 3.5 pixels. Fine, but you spread the light thinly; binning may help.</li>
+  <li><strong>Unknown:</strong> the train has no site, or the site has no seeing value.</li>
+</ul>
+<p>For a colour sensor the note says the effective sampling is about half, because only some pixels see each colour.</p>
+
+<h2 id="limiting-magnitude">The limiting-magnitude estimate</h2>
+<p>This is an <em>estimate</em> of the faintest star (in V magnitude) you could measure with a signal-to-noise ratio of 10 in a 60-second exposure. It assumes:</p>
+<ul>
+  <li>the aperture, less any central obstruction;</li>
+  <li>the camera's peak quantum efficiency and read noise;</li>
+  <li>the image scale and the site's seeing, measuring the star in a circle 1.5 times the FWHM across;</li>
+  <li>the site's sky brightness, from the SQM reading, or from the Bortle class if there is no reading.</li>
+</ul>
+<p>It ignores your filters, the Moon, airmass, tracking errors and focus. Treat it as a way to compare trains, not a promise. It shows <em>unknown</em> if the quantum efficiency, read noise or sky brightness is missing.</p>

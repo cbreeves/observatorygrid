@@ -5,6 +5,7 @@ import {
   BAYER_PATTERNS, CAMERA_COLOURS, CAMERA_KINDS, CORRECTOR_TYPES, FILTER_KINDS, FILTER_SIZES, GUIDER_TYPES, MOUNT_TYPES,
   OPTICS_DESIGNS, SHUTTERS, SPECTROGRAPH_TYPES, TIMING_CLASSES, TIMING_DEVICE_TYPES, type FieldErrors, type ItemKind,
 } from '../../../shared/equipment';
+import type { GlossaryKey } from '../help/glossary';
 
 export interface FieldDef {
   key: string;
@@ -17,6 +18,8 @@ export interface FieldDef {
   /** Only shown for some drafts (the Bayer pattern of colour sensors). */
   showIf?: (draft: Draft) => boolean;
   hint?: string;
+  /** A glossary term shown as an ⓘ tip after the label. */
+  tip?: GlossaryKey;
 }
 
 export type Draft = Record<string, string>;
@@ -38,6 +41,13 @@ const text = (key: string, label: string, group: string, required = false): Fiel
 const num = (key: string, label: string, group: string, unit?: string, required = false, hint?: string): FieldDef => ({ key, label, type: 'num', unit, group, required, hint });
 const pick = (key: string, label: string, options: readonly string[], group: string, required = false): FieldDef => ({ key, label, type: 'enum', options, group, required });
 const yesNo = (key: string, label: string, group: string, required = false, hint?: string): FieldDef => ({ key, label, type: 'bool', group, required, hint });
+
+/** Which glossary term explains each field (by key), so a term reads the same everywhere. */
+const TIPS: Record<string, GlossaryKey> = {
+  hwRevision: 'brand-model', apertureMm: 'aperture', focalLengthMm: 'focal-length', peakQePct: 'qe', readNoiseE: 'read-noise',
+  fullWellE: 'full-well', shutter: 'shutter', timing: 'timing-class', payloadKg: 'payload',
+};
+const withTip = (f: FieldDef): FieldDef => (TIPS[f.key] ? { ...f, tip: TIPS[f.key] } : f);
 
 export const IDENTITY: FieldDef[] = [
   text('name', 'Name', 'Identity', true),
@@ -120,7 +130,7 @@ const KIND_FIELDS: Record<ItemKind, FieldDef[]> = {
 };
 
 /** Every field of a kind's form, in order: Identity first. */
-export const fieldsFor = (kind: ItemKind): FieldDef[] => [...IDENTITY, ...KIND_FIELDS[kind], ...TAIL(true)];
+export const fieldsFor = (kind: ItemKind): FieldDef[] => [...IDENTITY, ...KIND_FIELDS[kind], ...TAIL(true)].map(withTip);
 
 /** The draft (strings, as typed) as the object the shared validation takes: empty values are left out. */
 export function draftToInput(kind: ItemKind, id: string, draft: Draft): Record<string, unknown> {
