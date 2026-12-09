@@ -2,7 +2,7 @@
 id: T-041
 title: Test deploy.py authz-bootstrap
 milestone: M7 Follow-ups
-status: todo
+status: done
 depends: []
 size: S
 model: sonnet
@@ -32,8 +32,8 @@ T-009 follow-up. Bootstrap wrote `tokensValidAfter` in milliseconds while the au
 - Running anything against AWS (CLAUDE.md rule 2).
 
 ## Acceptance criteria
-- [ ] The tests in Scope 2–3 exist and pass; reverting `tokensValidAfter` to milliseconds makes one fail (say so in the log).
-- [ ] `tools/ci.sh` passes.
+- [x] The tests in Scope 2–3 exist and pass; reverting `tokensValidAfter` to milliseconds makes one fail (say so in the log).
+- [x] `tools/ci.sh` passes.
 
 ## Verify
 ```bash
@@ -45,3 +45,9 @@ tools/ci.sh
 -
 
 ## Progress log
+
+### 2026-12-09
+- `tests/python/test_deploy_bootstrap.py` already ran the step against a fake `aws` executable (earlier tickets) and covered seeds, conditional puts, routes, no-MFA, unknown user, `--review`, `--dry-run` and idempotence. Added: `tokensValidAfter` is an integer within 5 s of `time.time()` (seconds), user added to group `admin`, audit put + `CONFIG/VERSION` bump in one transaction with `attribute_not_exists(pk)`, and missing stack output (api or identity) fails with no writes. The fake now fails a missing output instead of crashing.
+- No seam in `deploy.py` needed; it is unchanged.
+- Mutation check: changing `deploy.py` to `int(now.timestamp() * 1000)` makes `test_tokens_valid_after_is_epoch_seconds` fail (reverted).
+- Verify: `python3 -m unittest discover -s tests/python` → 76 tests OK (pytest is not in the venv, so the fallback ran). `tools/ci.sh` → CI OK.
