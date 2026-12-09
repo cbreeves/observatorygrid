@@ -1071,6 +1071,7 @@ Resources:
           FUNCTION_NAMES: !Sub >-
             {"auth":"${AuthFunction}","authorizer":"${AuthorizerFunction}",
             "profile":"${ProfileFunction}","admin":"${AdminFunction}",
+            "researcher":"${ResearcherFunction}",
             "usage-collect":"${UsageCollectFunction}"}
 
   # ---------------------------------------------------------------- HTTP API

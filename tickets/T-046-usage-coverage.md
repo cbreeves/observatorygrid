@@ -2,7 +2,7 @@
 id: T-046
 title: Usage counts and Lambda metrics cover the researcher feature
 milestone: M7 Follow-ups
-status: todo
+status: done
 depends: []
 size: S
 model: sonnet
@@ -26,8 +26,8 @@ Follow-ups from T-017, T-018 and T-021. `UsageReadFunction`'s `FUNCTION_NAMES` i
 - Counting any other new pages.
 
 ## Acceptance criteria
-- [ ] The Lambda section lists `researcher`; `/researcher` views are counted (tests).
-- [ ] `tools/ci.sh` passes.
+- [x] The Lambda section lists `researcher`; `/researcher` views are counted (tests).
+- [x] `tools/ci.sh` passes.
 
 ## Verify
 ```bash
@@ -40,3 +40,5 @@ tools/ci.sh
 -
 
 ## Progress log
+
+- 2026-12-09: Added `researcher` to `FUNCTION_NAMES` (api.yaml; no IAM change), `/researcher` to `USAGE_PAGES` and `BEACON_ROUTES`; removed it from `NOT_COUNTED` in `beacon.test.tsx`; added tests (beacon `/researcher` view, `pageParts('/researcher')`, `FUNCTION_NAMES` researcher in `test_local_generate.py`); `usage-counting.md` function list updated. Admins and the `usage-counting` flag behave as before. Verify: `npm --prefix api test` (338 pass), `npm --prefix site test` (142 pass), `tools/ci.sh` OK. No deviations.
