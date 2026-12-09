@@ -5,7 +5,7 @@
 #   local-infra/bootstrap.sh [--recreate]
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-VENV="$HERE/.venv"
+VENV="$(realpath -m "$HERE/.venv")"  # resolve the worktree symlink (see tools/bootstrap-venv.sh)
 REQ="$HERE/requirements.txt"
 "$HERE/../tools/bootstrap-venv.sh" >/dev/null
 if [ "${1:-}" = "--recreate" ]; then rm -rf "$VENV"; fi
