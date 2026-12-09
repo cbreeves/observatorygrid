@@ -7,6 +7,7 @@ export default defineConfig({
 	integrations: [
 		starlight({
 			title: 'ObservatoryGrid',
+			components: { PageTitle: './src/components/BlogPageTitle.astro' },
 			social: [{ icon: 'github', label: 'GitHub', href: 'https://github.com/cbreeves/observatorygrid' }],
 			sidebar: [
 				{
