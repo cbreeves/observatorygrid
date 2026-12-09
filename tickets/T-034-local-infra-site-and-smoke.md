@@ -2,7 +2,7 @@
 id: T-034
 title: Local site, mailbox, metrics and smoke test
 milestone: M5 Local infrastructure
-status: todo
+status: done
 depends: [T-033]
 size: M
 model: sonnet
@@ -39,10 +39,10 @@ Since this ticket was written, T-031's spike changed the design (§2.2 supersede
 6. Root `README.md`: a line pointing to `local-infra/`.
 
 ## Acceptance criteria
-- [ ] Site on :5173 talks to the local API; CSP headers present (`curl -I`).
-- [ ] `mail.sh` shows a decision email after the smoke test's approval.
-- [ ] `smoke.sh` passes on a fresh `reset.sh`.
-- [ ] `tools/ci.sh` passes.
+- [x] Site on :5173 talks to the local API; CSP headers present (`curl -I`).
+- [x] `mail.sh` shows a decision email after the smoke test's approval.
+- [x] `smoke.sh` passes on a fresh `reset.sh`.
+- [x] `tools/ci.sh` passes.
 
 ## Verify
 ```bash
@@ -51,6 +51,11 @@ tools/ci.sh
 ```
 
 ## Follow-ups
--
+- `smoke.sh` is not re-runnable on the same stack (the application submission fails the second time); a `--reuse` mode could use a fresh sign-up instead.
+- The site is served as a watched production build (`vite preview`), because the production CSP blocks the Vite dev server's inline refresh script and websocket; there is no hot reload. A local-only relaxed-CSP dev mode could be added if wanted.
+- Moto keeps no SES send time, so `mail.sh` shows no date.
 
 ## Progress log
+- 2026-12-09 (sonnet): Added `site/vite.local.config.ts` (build watch + `vite preview` on :5173, `/api` proxy to :3000, headers from `.generated/csp.json`, SPA fallback, mkcert HTTPS through `OG_LOCAL_HTTPS_CERT/KEY`); `up.sh` starts it, takes `--https` (stops with instructions if `mkcert` is missing) and runs `seed.py --metrics`; `generate.py` sets `SITE_ORIGIN` to https when `OG_LOCAL_HTTPS=1`. `mail.sh`/`mail.py`, `seed.py --metrics` (synthetic, deterministic, 7 days per minute, ~94k points), `smoke.sh`/`smoke.py` (28 checks incl. admin TOTP sign-in, refresh, /api/me, profile, admin 200/403, submit + approve + researcher permission + captured email, usage counters, Lambda metrics, flag off -> 404), `local-infra/README.md`, root README line, Python tests for the metrics.
+  Deviation: the site is not the Vite dev server (see Follow-ups): same headers, rebuilt on change, reload to see it. `--https` itself was not run (no `mkcert` here); only its missing-mkcert path is by design.
+  Verified: `local-infra/reset.sh` + `up.sh`, `curl -I http://localhost:5173/` shows the CSP and security headers; `local-infra/smoke.sh` -> 28 of 28 passed; `mail.sh` listed and showed the approval email; `local-infra/down.sh`. `tools/ci.sh` -> CI OK (76 Python tests).

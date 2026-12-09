@@ -4,6 +4,7 @@
 
     local-infra/.venv/bin/python local-infra/seed.py [--flags on|off] [--gen DIR]
     python3 local-infra/seed.py --dry-run [--flags on|off]     print the plan; no AWS SDK, no network
+    local-infra/.venv/bin/python local-infra/seed.py --metrics put 7 days of SYNTHETIC Lambda metrics (up.sh does)
 
 Creates, if missing: the DynamoDB tables (tables.json), the Cognito user pool and its confidential
 client, the client secret (Secrets Manager), the KMS keys and their aliases, the SES identity,
@@ -26,6 +27,7 @@ import hashlib
 import hmac
 import importlib.util
 import json
+import math
 import os
 import re
 import struct
@@ -295,6 +297,66 @@ def env_updates(env: dict, ids: dict) -> dict:
     return out
 
 
+# ------------------------------------------------------------------ synthetic Lambda metrics (--metrics)
+
+METRIC_DAYS = 7
+METRIC_BATCH = 1000  # MetricData entries per PutMetricData call
+# (relative traffic, mean duration in ms, error rate) per function logical id; others use DEFAULT_PROFILE.
+METRIC_PROFILES = {
+    "AuthorizerFunction": (1.0, 12.0, 0.002), "ProfileFunction": (0.3, 45.0, 0.004),
+    "AuthFunction": (0.12, 260.0, 0.01), "AdminFunction": (0.03, 120.0, 0.008),
+    "UsageCollectFunction": (0.4, 18.0, 0.001), "UsageReadFunction": (0.02, 90.0, 0.003),
+    "ResearcherFunction": (0.05, 70.0, 0.006),
+}
+DEFAULT_PROFILE = (0.05, 60.0, 0.005)
+
+
+def _unit(function: str, minute: int, salt: int) -> float:
+    """A deterministic pseudo-random number in [0, 1): the same data on every run."""
+    h = hashlib.sha256(f"{function}:{minute}:{salt}".encode()).digest()
+    return int.from_bytes(h[:4], "big") / 2**32
+
+
+def synthetic_metrics(functions: list[str], end: datetime, days: int = METRIC_DAYS) -> list[dict]:
+    """SYNTHETIC per-minute AWS/Lambda data for the Usage tab (nothing here was measured): invocations
+    follow a daily curve (busiest in the evening UTC), durations scatter around a per-function mean,
+    and a few minutes have errors. Minutes without invocations have no data points, as in CloudWatch."""
+    end = end.replace(second=0, microsecond=0)
+    start_minute = int(end.timestamp() // 60) - days * 24 * 60
+    out = []
+    for fn in sorted(functions):
+        weight, mean_ms, error_rate = METRIC_PROFILES.get(fn, DEFAULT_PROFILE)
+        dims = [{"Name": "FunctionName", "Value": fn}]
+        for i in range(days * 24 * 60):
+            minute = start_minute + i
+            hour = (minute // 60) % 24
+            curve = 0.55 + 0.45 * math.sin((hour - 14) / 24 * 2 * math.pi)  # peaks around 20:00 UTC
+            n = int(weight * 6 * curve * (0.3 + 1.4 * _unit(fn, minute, 1)) + _unit(fn, minute, 2))
+            if n <= 0:
+                continue
+            at = datetime.fromtimestamp(minute * 60, timezone.utc)
+            durations = [mean_ms * (0.5 + 1.2 * _unit(fn, minute, 10 + k)) for k in range(min(n, 5))]
+            errors = sum(1 for k in range(n) if _unit(fn, minute, 100 + k) < error_rate)
+            out.append({"MetricName": "Invocations", "Dimensions": dims, "Timestamp": at, "Value": float(n), "Unit": "Count"})
+            out.append({"MetricName": "Duration", "Dimensions": dims, "Timestamp": at, "Unit": "Milliseconds",
+                        "StatisticValues": {"SampleCount": float(len(durations)), "Sum": sum(durations),
+                                            "Minimum": min(durations), "Maximum": max(durations)}})
+            out.append({"MetricName": "Errors", "Dimensions": dims, "Timestamp": at, "Value": float(errors), "Unit": "Count"})
+    return out
+
+
+def metric_functions(env: dict) -> list[str]:
+    """Function names the Usage tab can ask for: every function (SAM local names a function by its
+    logical id, which is what usage-read reports for itself) and the names in FUNCTION_NAMES."""
+    names = set(env)
+    for variables in env.values():
+        try:
+            names.update(v for v in json.loads(variables.get("FUNCTION_NAMES", "{}")).values() if isinstance(v, str))
+        except (ValueError, AttributeError):
+            pass
+    return sorted(names)
+
+
 # ------------------------------------------------------------------ helpers
 
 
@@ -553,6 +615,18 @@ class Seeder:
             {"Put": {"TableName": table, "Item": i, "ConditionExpression": "attribute_not_exists(pk)"}} for i in items])
         self.note(f"{d['application']} application for {d['email']}")
 
+    def metrics(self) -> str:
+        """Put 7 days of synthetic Lambda metrics, unless they are there already (Moto starts empty)."""
+        import boto3  # noqa: PLC0415
+
+        cw = boto3.client("cloudwatch", endpoint_url=os.environ["AWS_ENDPOINT_URL_CLOUDWATCH"], region_name=guard.REGION)
+        if cw.list_metrics(Namespace="AWS/Lambda", MetricName="Invocations").get("Metrics"):
+            return "metrics already there"
+        data = synthetic_metrics(metric_functions(self.generated["env"]), datetime.now(timezone.utc))
+        for i in range(0, len(data), METRIC_BATCH):
+            cw.put_metric_data(Namespace="AWS/Lambda", MetricData=data[i:i + METRIC_BATCH])
+        return f"{len(data)} synthetic metric data points ({METRIC_DAYS} days, per minute)"
+
     def run(self) -> tuple[dict, list[dict], dict]:
         state_path = self.gen / "seed-state.json"
         state = json.loads(state_path.read_text()) if state_path.exists() else {}
@@ -591,6 +665,8 @@ def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--flags", choices=["on", "off"], default="on",
                         help="on: every declared flag on for everyone (default); off: no flag states (all off)")
+    parser.add_argument("--metrics", action="store_true",
+                        help="only put the SYNTHETIC Lambda metrics (7 days, per minute) for the Usage tab, if absent")
     parser.add_argument("--dry-run", action="store_true", help="print what would be created; no SDK, no network")
     parser.add_argument("--gen", type=Path, default=DEFAULT_GEN, help="the generated files (default: local-infra/.generated)")
     args = parser.parse_args(argv)
@@ -598,6 +674,11 @@ def main(argv: list[str]) -> int:
     try:
         generated = read_generated(args.gen)
         plan = build_plan(generated, declared_flags(), args.flags == "on", deploy.api_route_keys("/api/admin/"), at)
+        if args.dry_run and args.metrics:
+            names = metric_functions(generated["env"])
+            data = synthetic_metrics(names, datetime.now(timezone.utc))
+            print(f"would put {len(data)} synthetic metric data points for {', '.join(names)}")
+            return 0
         if args.dry_run:
             print(json.dumps(plan, indent=2))
             return 0
@@ -608,6 +689,9 @@ def main(argv: list[str]) -> int:
                 print(f"  - {p}", file=sys.stderr)
             return 1
         seeder = Seeder(plan, generated, args.gen, at)
+        if args.metrics:
+            print("seeded: " + seeder.metrics())
+            return 0
         _, users, state = seeder.run()
     except SeedError as err:
         print(f"seed.py: error: {err}", file=sys.stderr)
