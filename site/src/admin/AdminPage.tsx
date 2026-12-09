@@ -6,6 +6,7 @@ import AuditTab from './AuditTab';
 import PermissionsTab from './PermissionsTab';
 import RolesTab from './RolesTab';
 import RoutesTab from './RoutesTab';
+import UsageTab from './UsageTab';
 import UsersTab from './UsersTab';
 
 interface TabDef {
@@ -23,14 +24,21 @@ export const TABS: TabDef[] = [
   { id: 'users', label: 'Users', needs: 'admin', Component: UsersTab },
   { id: 'routes', label: 'Routes', needs: 'admin', Component: RoutesTab },
   { id: 'audit', label: 'Audit', needs: 'admin', Component: AuditTab },
+  { id: 'usage', label: 'Usage', needs: 'usage:read', Component: UsageTab },
 ];
 
 export default function AdminPage() {
   usePageTitle('Admin');
   const { has } = useAuth();
   const visible = TABS.filter((t) => has(t.needs));
-  const [chosen, setChosen] = useState<string | null>(null);
+  const [chosen, setChosen] = useState<string | null>(() => new URLSearchParams(window.location.search).get('tab'));
   const current = visible.find((t) => t.id === chosen) ?? visible[0];
+
+  /** The chosen tab is kept in the URL (`?tab=`), so a view can be bookmarked; the tab's own selections are dropped. */
+  const choose = (id: string) => {
+    setChosen(id);
+    window.history.replaceState(window.history.state, '', `${window.location.pathname}?tab=${id}${window.location.hash}`);
+  };
 
   const onKeyDown = (e: KeyboardEvent) => {
     const i = visible.findIndex((t) => t.id === current?.id);
@@ -38,7 +46,7 @@ export default function AdminPage() {
     if (!move || i < 0) return;
     e.preventDefault();
     const next = visible[(i + move + visible.length) % visible.length];
-    setChosen(next.id);
+    choose(next.id);
     document.getElementById(`admin-tab-${next.id}`)?.focus();
   };
 
@@ -59,7 +67,7 @@ export default function AdminPage() {
                 aria-selected={t.id === current.id}
                 aria-controls="admin-panel"
                 tabIndex={t.id === current.id ? 0 : -1}
-                onClick={() => setChosen(t.id)}
+                onClick={() => choose(t.id)}
               >
                 {t.label}
               </button>

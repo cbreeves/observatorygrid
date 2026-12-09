@@ -865,3 +865,72 @@ a:focus-visible {
   color: var(--heading);
   font-size: 1.2rem;
 }
+
+/* Admin: Usage tab */
+.usage-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+}
+
+.usage-section {
+  margin-bottom: 2.5rem;
+}
+
+.usage-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.75rem 1.25rem;
+  margin: 0.75rem 0 1rem;
+}
+
+.usage-notice {
+  padding: 0.5rem 0.75rem;
+  border-left: 3px solid var(--accent);
+  background: var(--code-bg);
+}
+
+.usage-chart {
+  max-width: 100%;
+  margin-bottom: 1.25rem;
+}
+
+.usage-chart .u-title {
+  color: var(--heading);
+  font-size: 1rem;
+}
+
+.usage-chart .u-legend {
+  color: var(--text);
+  text-align: left;
+}
+
+.usage-chart .u-legend .u-marker {
+  border-radius: 2px;
+}
+
+.usage-tables {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(22rem, 1fr));
+  gap: 1.5rem;
+}
+
+.admin-table caption {
+  color: var(--heading);
+  font-weight: 600;
+  text-align: left;
+  padding-bottom: 0.4rem;
+}
+
+.admin-table .num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.admin-table tfoot th,
+.admin-table tfoot td {
+  border-top: 2px solid var(--border);
+  font-weight: 600;
+}
