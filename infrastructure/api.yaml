@@ -77,9 +77,11 @@ Resources:
     UpdateReplacePolicy: Retain
     Metadata:
       com.aws.cloudformation.Context:
-        why: Encrypts the profile, auth, authz, applications and inbox tables at rest and the refresh tokens stored in sessions.
+        why: >-
+          Encrypts the profile, auth, authz, applications, equipment and inbox tables at rest, the refresh tokens
+          stored in sessions, and observers' site locations (docs/design/equipment.md §6).
         must:
-          - Outlive ProfileTable, AuthzTable, ApplicationsTable and InboxTable, which are retained and unreadable without this key.
+          - Outlive ProfileTable, AuthzTable, ApplicationsTable, EquipmentTable and InboxTable, which are retained and unreadable without this key.
     Properties:
       Description: ObservatoryGrid API data (DynamoDB tables and stored refresh tokens)
       EnableKeyRotation: true
@@ -432,6 +434,44 @@ Resources:
         RecoveryPeriodInDays: 30
       DeletionProtectionEnabled: true
 
+  EquipmentTable:
+    Type: AWS::DynamoDB::Table
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: >-
+          Observers' equipment (docs/design/equipment.md §7): under pk USER#<sub>,
+          inventory items (ITEM#<id>), imaging trains with their capability
+          summaries (TRAIN#<id>), sites (SITE#<id>, the exact location only as
+          KMS ciphertext) and the observer profile with the partition revision
+          (PROFILE). One Query loads an observer's everything.
+        must:
+          - Keep the key schema; changing it replaces the table.
+          - Hold nothing outside USER#<sub> items, so account erasure (a Query and DeleteItem per item) removes all of a user's data.
+          - Never hold a site location in the clear (EquipmentRole's SiteLocations statement).
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: pk
+          AttributeType: S
+        - AttributeName: sk
+          AttributeType: S
+      KeySchema:
+        - AttributeName: pk
+          KeyType: HASH
+        - AttributeName: sk
+          KeyType: RANGE
+      SSESpecification:
+        SSEEnabled: true
+        SSEType: KMS
+        KMSMasterKeyId: !Ref DataKey
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+        # The privacy policy promises deleted accounts leave backups within 30 days.
+        RecoveryPeriodInDays: 30
+      DeletionProtectionEnabled: true
+
   # ---------------------------------------------------------------- Logs
 
   AuthLogGroup:
@@ -480,6 +520,12 @@ Resources:
     Type: AWS::Logs::LogGroup
     Properties:
       LogGroupName: /observatorygrid/api/inbox
+      RetentionInDays: !Ref LogRetentionDays
+
+  EquipmentLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: /observatorygrid/api/equipment
       RetentionInDays: !Ref LogRetentionDays
 
   AccessLogGroup:
@@ -666,6 +712,16 @@ Resources:
                   # ForAllValues is true when the key is absent; Null requires it present.
                   'Null':
                     dynamodb:Attributes: 'false'
+              # Observers' equipment (docs/design/equipment.md §6): every item of
+              # the user's partition is deleted. No KMS rights for site locations:
+              # deleting the ciphertext needs none.
+              - Sid: ErasureEquipment
+                Effect: Allow
+                Action: [dynamodb:Query, dynamodb:DeleteItem]
+                Resource: !GetAtt EquipmentTable.Arn
+                Condition:
+                  ForAllValues:StringLike:
+                    dynamodb:LeadingKeys: ['USER#*']
               - Sid: UnsubscribeOnDeletion
                 Effect: Allow
                 Action: ses:DeleteContact
@@ -1017,6 +1073,70 @@ Resources:
                   StringEquals:
                     kms:ViaService: !Sub dynamodb.${AWS::Region}.amazonaws.com
 
+  EquipmentRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: { Service: lambda.amazonaws.com }
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals:
+                aws:SourceAccount: !Ref AWS::AccountId
+      Policies:
+        - PolicyName: equipment
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Sid: Logs
+                Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                Resource: !Sub ${EquipmentLogGroup.Arn}:*
+              # Observers' equipment (docs/design/equipment.md §7): USER#<sub>
+              # partitions only; the sub comes from the authorizer, in code. Query
+              # loads a partition; writes are one TransactWriteItems (Put, Update
+              # of the PROFILE revision, Delete). No Scan, no index.
+              - Sid: Equipment
+                Effect: Allow
+                Action:
+                  - dynamodb:Query
+                  - dynamodb:PutItem
+                  - dynamodb:UpdateItem
+                  - dynamodb:DeleteItem
+                Resource: !GetAtt EquipmentTable.Arn
+                Condition:
+                  ForAllValues:StringLike:
+                    dynamodb:LeadingKeys: ['USER#*']
+              - Sid: UsageCounters
+                Effect: Allow
+                Action: dynamodb:UpdateItem
+                Resource: !GetAtt UsageTable.Arn
+              - Sid: TableEncryptionViaDynamoDB
+                Effect: Allow
+                # The tables use the data key; DynamoDB uses it on the caller's behalf.
+                Action: [kms:Decrypt, kms:Encrypt, kms:GenerateDataKey, kms:DescribeKey]
+                Resource: !GetAtt DataKey.Arn
+                Condition:
+                  StringEquals:
+                    kms:ViaService: !Sub dynamodb.${AWS::Region}.amazonaws.com
+              # Exact site locations (§6): encrypted and decrypted with the data key
+              # only under the context { purpose: site-location, sub }, and no other
+              # context keys, so this cannot open refresh tokens.
+              - Sid: SiteLocations
+                Effect: Allow
+                Action: [kms:Encrypt, kms:Decrypt]
+                Resource: !GetAtt DataKey.Arn
+                Condition:
+                  StringEquals:
+                    kms:EncryptionContext:purpose: site-location
+                  ForAllValues:StringEquals:
+                    kms:EncryptionContextKeys: [purpose, sub]
+                  # ForAllValues is true when the key is absent; Null requires it present.
+                  'Null':
+                    kms:EncryptionContextKeys: 'false'
+
   UsageCollectRole:
     Type: AWS::IAM::Role
     Properties:
@@ -1223,6 +1343,7 @@ Resources:
           AUTHZ_TABLE: !Ref AuthzTable
           APPLICATIONS_TABLE: !Ref ApplicationsTable
           INBOX_TABLE: !Ref InboxTable
+          EQUIPMENT_TABLE: !Ref EquipmentTable
 
   AuthorizerFunction:
     Type: AWS::Lambda::Function
@@ -1322,6 +1443,26 @@ Resources:
           INBOX_REPLY_TO: !Ref InboxReplyTo
           INBOX_ISSUE_REPOSITORY: !Ref InboxIssueRepository
 
+  EquipmentFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      Description: Observers' equipment, imaging trains, sites (encrypted locations) and observer profile
+      Runtime: nodejs24.x
+      Architectures: [arm64]
+      Handler: index.handler
+      Code: ../api/dist/equipment
+      MemorySize: 256
+      Timeout: 10
+      Role: !GetAtt EquipmentRole.Arn
+      LoggingConfig:
+        LogGroup: !Ref EquipmentLogGroup
+        LogFormat: JSON
+      Environment:
+        Variables:
+          EQUIPMENT_TABLE: !Ref EquipmentTable
+          DATA_KEY_ID: !GetAtt DataKey.Arn
+          USAGE_TABLE: !Ref UsageTable
+
   UsageCollectFunction:
     Type: AWS::Lambda::Function
     Properties:
@@ -1389,7 +1530,8 @@ Resources:
           FUNCTION_NAMES: !Sub >-
             {"auth":"${AuthFunction}","authorizer":"${AuthorizerFunction}",
             "profile":"${ProfileFunction}","admin":"${AdminFunction}",
-            "researcher":"${ResearcherFunction}","inbox":"${InboxFunction}",
+            "researcher":"${ResearcherFunction}","equipment":"${EquipmentFunction}",
+            "inbox":"${InboxFunction}",
             "usage-collect":"${UsageCollectFunction}"}
 
   # ---------------------------------------------------------------- HTTP API
@@ -1513,6 +1655,15 @@ Resources:
       ApiId: !Ref HttpApi
       IntegrationType: AWS_PROXY
       IntegrationUri: !GetAtt InboxFunction.Arn
+      PayloadFormatVersion: '2.0'
+      TimeoutInMillis: 10000
+
+  EquipmentIntegration:
+    Type: AWS::ApiGatewayV2::Integration
+    Properties:
+      ApiId: !Ref HttpApi
+      IntegrationType: AWS_PROXY
+      IntegrationUri: !GetAtt EquipmentFunction.Arn
       PayloadFormatVersion: '2.0'
       TimeoutInMillis: 10000
 
@@ -2009,6 +2160,96 @@ Resources:
       AuthorizerId: !Ref JweAuthorizer
       Target: !Sub integrations/${InboxIntegration}
 
+  # Observers' equipment (docs/design/equipment.md §7): observer, in the route map and in code.
+  EquipmentGetRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: GET /api/equipment
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${EquipmentIntegration}
+  EquipmentItemCreateRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: POST /api/equipment/items/{id}
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${EquipmentIntegration}
+  EquipmentItemUpdateRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: PUT /api/equipment/items/{id}
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${EquipmentIntegration}
+  EquipmentItemDeleteRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: DELETE /api/equipment/items/{id}
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${EquipmentIntegration}
+  EquipmentTrainCreateRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: POST /api/equipment/trains/{id}
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${EquipmentIntegration}
+  EquipmentTrainUpdateRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: PUT /api/equipment/trains/{id}
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${EquipmentIntegration}
+  EquipmentTrainDeleteRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: DELETE /api/equipment/trains/{id}
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${EquipmentIntegration}
+  EquipmentSiteCreateRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: POST /api/equipment/sites/{id}
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${EquipmentIntegration}
+  EquipmentSiteUpdateRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: PUT /api/equipment/sites/{id}
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${EquipmentIntegration}
+  EquipmentSiteDeleteRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: DELETE /api/equipment/sites/{id}
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${EquipmentIntegration}
+  EquipmentProfileRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: PUT /api/equipment/profile
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${EquipmentIntegration}
+
   AdminInvokePermission:
     Type: AWS::Lambda::Permission
     Properties:
@@ -2049,6 +2290,15 @@ Resources:
     Type: AWS::Lambda::Permission
     Properties:
       FunctionName: !Ref InboxFunction
+      Action: lambda:InvokeFunction
+      Principal: apigateway.amazonaws.com
+      SourceAccount: !Ref AWS::AccountId
+      SourceArn: !Sub arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${HttpApi}/*
+
+  EquipmentInvokePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref EquipmentFunction
       Action: lambda:InvokeFunction
       Principal: apigateway.amazonaws.com
       SourceAccount: !Ref AWS::AccountId
@@ -2097,3 +2347,5 @@ Outputs:
     Value: !Ref ApplicationsTable
   InboxTableName:
     Value: !Ref InboxTable
+  EquipmentTableName:
+    Value: !Ref EquipmentTable

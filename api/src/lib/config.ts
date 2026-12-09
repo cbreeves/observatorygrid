@@ -24,6 +24,7 @@ export const config = {
   get emailFrom() { return required('EMAIL_FROM'); },
   get emailConfigurationSet() { return required('EMAIL_CONFIGURATION_SET'); },
   get applicationsTable() { return required('APPLICATIONS_TABLE'); },
+  get equipmentTable() { return required('EQUIPMENT_TABLE'); },
   get researcherNoticeVersion() { return required('RESEARCHER_NOTICE_VERSION'); },
   get inboxTable() { return required('INBOX_TABLE'); },
   /** Operations address for new-message notifications; empty: none are sent (contact-inbox.md §4). */

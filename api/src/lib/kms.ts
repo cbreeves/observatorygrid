@@ -58,3 +58,62 @@ export async function openSecret(ciphertext: string, recordId: string): Promise<
   );
   return Buffer.from(out.Plaintext!).toString('utf8');
 }
+
+// ------------------------------------------------------------ site locations (docs/design/equipment.md §6)
+
+/** The KMS client's `send`, or a stub in tests. */
+export interface KmsSender {
+  send(command: EncryptCommand | DecryptCommand): Promise<{ CiphertextBlob?: Uint8Array; Plaintext?: Uint8Array }>;
+}
+
+export const kmsClient: KmsSender = kms as unknown as KmsSender;
+
+export interface SiteLocation {
+  latitude: number;
+  longitude: number;
+}
+
+/** The encryption context of a site location. The equipment function's IAM allows the data key only with this purpose. */
+export const siteLocationContext = (sub: string) => ({ purpose: 'site-location', sub });
+
+/**
+ * Encrypts a site's exact location under the data key, bound to its owner. Errors carry only the KMS
+ * error's name, never the location.
+ */
+export async function sealSiteLocation(location: SiteLocation, sub: string, client: KmsSender = kmsClient, keyId = config.dataKeyId): Promise<string> {
+  const plaintext = JSON.stringify({ latitude: location.latitude, longitude: location.longitude });
+  let out: { CiphertextBlob?: Uint8Array };
+  try {
+    out = await client.send(new EncryptCommand({ KeyId: keyId, Plaintext: Buffer.from(plaintext, 'utf8'), EncryptionContext: siteLocationContext(sub) }));
+  } catch (err) {
+    throw new Error(`site location: encrypt failed (${errorName(err)})`);
+  }
+  if (!out.CiphertextBlob) throw new Error('site location: KMS returned no ciphertext');
+  return Buffer.from(out.CiphertextBlob).toString('base64');
+}
+
+/**
+ * Decrypts a site location sealed by sealSiteLocation for the same owner. Throws (with only the KMS
+ * error's name) if the ciphertext was made for someone else, was tampered with, or isn't a location.
+ */
+export async function openSiteLocation(ciphertext: string, sub: string, client: KmsSender = kmsClient, keyId = config.dataKeyId): Promise<SiteLocation> {
+  let out: { Plaintext?: Uint8Array };
+  try {
+    out = await client.send(new DecryptCommand({ KeyId: keyId, CiphertextBlob: Buffer.from(ciphertext, 'base64'), EncryptionContext: siteLocationContext(sub) }));
+  } catch (err) {
+    throw new Error(`site location: decrypt failed (${errorName(err)})`);
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(Buffer.from(out.Plaintext ?? new Uint8Array()).toString('utf8'));
+  } catch {
+    throw new Error('site location: not a location');
+  }
+  const { latitude, longitude } = (parsed ?? {}) as Record<string, unknown>;
+  if (typeof latitude !== 'number' || typeof longitude !== 'number' || !Number.isFinite(latitude) || !Number.isFinite(longitude)) {
+    throw new Error('site location: not a location');
+  }
+  return { latitude, longitude };
+}
+
+const errorName = (err: unknown) => (err instanceof Error && /^\w{1,64}$/.test(err.name) ? err.name : 'error');

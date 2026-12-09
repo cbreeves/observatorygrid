@@ -1477,7 +1477,7 @@ test('GET features lists every declared flag, off when nothing is stored, with i
   const r = await call('GET /api/admin/features');
   assert.equal(r.status, 200);
   assert.deepEqual(r.body.stale, []);
-  assert.deepEqual(r.body.flags.map((f: { name: string }) => f.name), ['contact', 'help', 'researchers', 'usage-counting']);
+  assert.deepEqual(r.body.flags.map((f: { name: string }) => f.name), ['contact', 'help', 'observers', 'researchers', 'usage-counting']);
   const flag = (name: string) => r.body.flags.find((f: { name: string }) => f.name === name);
   assert.deepEqual(flag('researchers'), {
     name: 'researchers',
@@ -1492,7 +1492,7 @@ test('GET features lists every declared flag, off when nothing is stored, with i
     everyoneBlockedReason: flag('researchers').everyoneBlockedReason,
   });
   assert.match(flag('researchers').everyoneBlockedReason, /Researcher Privacy Notice/);
-  for (const name of ['usage-counting', 'contact']) {
+  for (const name of ['usage-counting', 'contact', 'observers']) {
     assert.equal(flag(name).everyoneRequires, null, name);
     assert.equal(flag(name).everyoneAllowed, true, name);
     assert.equal(flag(name).everyoneBlockedReason, null, name);
@@ -1530,7 +1530,7 @@ test('GET features lists stored states of undeclared flags as stale', async () =
     { name: 'gone', state: 'roles', roles: ['observers'], updatedAt: null, updatedBy: null, stale: true },
     { name: 'old-beta', state: 'everyone', roles: [], updatedAt: '2026-11-01T00:00:00.000Z', updatedBy: ADMIN_SUB, stale: true },
   ]);
-  assert.deepEqual(r.body.flags.map((f: { name: string }) => f.name), ['contact', 'help', 'researchers', 'usage-counting']);
+  assert.deepEqual(r.body.flags.map((f: { name: string }) => f.name), ['contact', 'help', 'observers', 'researchers', 'usage-counting']);
 });
 
 test('PUT features/{name} sets roles, audited with a version bump that refreshes cached states', async () => {

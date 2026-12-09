@@ -71,6 +71,12 @@ REVIEW_ROUTES = ["GET /api/researcher-applications", "GET /api/researcher-applic
 INBOX_ROUTES = ["GET /api/admin/inbox", "GET /api/admin/inbox/count", "GET /api/admin/inbox/{id}",
                 "PUT /api/admin/inbox/{id}", "POST /api/admin/inbox/{id}/replies", "PUT /api/admin/inbox/{id}/issue"]
 
+EQUIPMENT_ROUTES = ["GET /api/equipment",
+                    "POST /api/equipment/items/{id}", "PUT /api/equipment/items/{id}", "DELETE /api/equipment/items/{id}",
+                    "POST /api/equipment/trains/{id}", "PUT /api/equipment/trains/{id}", "DELETE /api/equipment/trains/{id}",
+                    "POST /api/equipment/sites/{id}", "PUT /api/equipment/sites/{id}", "DELETE /api/equipment/sites/{id}",
+                    "PUT /api/equipment/profile"]
+
 USER = {"Username": "user-1", "Attributes": [{"Name": "sub", "Value": "sub-123"},
                                              {"Name": "email", "Value": "me@example.com"}]}
 MUTATING = {("cognito-idp", "create-group"), ("cognito-idp", "admin-add-user-to-group"),
@@ -134,6 +140,7 @@ class BootstrapTest(unittest.TestCase):
             ("ROUTE#POST /api/contact/me", "META"),
             *((f"ROUTE#{k}", "META") for k in RESEARCHER_ROUTES),
             *((f"ROUTE#{k}", "META") for k in REVIEW_ROUTES),
+            *((f"ROUTE#{k}", "META") for k in EQUIPMENT_ROUTES),
             *((f"ROUTE#{k}", "META") for k in admin_routes)})
         self.assertTrue(set(INBOX_ROUTES) <= set(admin_routes))
         for k in admin_routes:
@@ -152,6 +159,9 @@ class BootstrapTest(unittest.TestCase):
             self.assertEqual(puts[(f"ROUTE#{route}", "META")]["permissions"], {"SS": ["authenticated"]}, route)
         for route in REVIEW_ROUTES:
             self.assertEqual(puts[(f"ROUTE#{route}", "META")]["permissions"], {"SS": ["researchers:review"]}, route)
+        # Equipment routes need observer (the default grant), so admins (excluded) are refused.
+        for route in EQUIPMENT_ROUTES:
+            self.assertEqual(puts[(f"ROUTE#{route}", "META")]["permissions"], {"SS": ["observer"]}, route)
         for key in [("ROLE#researcher", "PERM#researcher"), ("ROLE#admin", "PERM#researchers:review")]:
             self.assertEqual(puts[key]["grantedBy"], {"S": "bootstrap"}, key)
         for perm in ("researcher", "researchers:review"):
@@ -265,6 +275,12 @@ class BootstrapTest(unittest.TestCase):
         self.assertEqual(deploy.Deployer.api_routes(None, "/api/admin/inbox"), sorted(INBOX_ROUTES))
         self.assertEqual(deploy.Deployer.api_routes(None, "/api/contact"), ["POST /api/contact", "POST /api/contact/me"])
         self.assertEqual(deploy.BOOTSTRAP_CONTACT_ROUTES, ["POST /api/contact/me"])
+
+    def test_equipment_routes_are_the_equipment_routes_of_api_yaml(self):
+        sys.path.insert(0, str(DEPLOY.parent))
+        import deploy  # noqa: E402
+        self.assertEqual(sorted(deploy.BOOTSTRAP_EQUIPMENT_ROUTES), sorted(EQUIPMENT_ROUTES))
+        self.assertEqual(deploy.Deployer.api_routes(None, "/api/equipment"), sorted(EQUIPMENT_ROUTES))
 
     def test_existing_group_is_not_recreated(self):
         _, calls = self.run_step(group_exists=True)
@@ -388,8 +404,8 @@ class UseCountsTest(unittest.TestCase):
             # The researcher role's grant and the admin role's exclusion.
             "PERM#researcher": 2,
             "PERM#researchers:review": 1 + len(self.deploy.BOOTSTRAP_REVIEW_ROUTES),
-            # The default grant and the admin role's exclusion.
-            "PERM#observer": 2,
+            # The default grant, the admin role's exclusion and the equipment routes.
+            "PERM#observer": 2 + len(self.deploy.BOOTSTRAP_EQUIPMENT_ROUTES),
             "PERM#inbox:manage": 1 + len(self.deploy.BOOTSTRAP_INBOX_ROUTES),
         })
         self.assertTrue(all("uses" not in i for i in items if not i["pk"]["S"].startswith("PERM#")))

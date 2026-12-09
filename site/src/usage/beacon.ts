@@ -13,6 +13,7 @@ export const BEACON_ROUTES = [
   '/signin',
   '/profile',
   '/researcher',
+  '/equipment',
   '/terms',
   '/privacy',
   '/privacy/researchers',

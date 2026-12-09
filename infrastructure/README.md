@@ -9,7 +9,7 @@ CloudFormation templates for ObservatoryGrid:
 | `email.yaml` | `us-east-2` | SES domain identity (Easy DKIM, `mail.` MAIL FROM), TLS-only configuration set with bounce/complaint suppression, and an opt-in-only contact list for updates. |
 | `identity.yaml` | `us-east-2` | Cognito user pool (email sign-in, mail through SES), optional Google/Facebook/Apple federation, and a confidential app client whose secret is kept in Secrets Manager. |
 | `artifacts.yaml` | `us-east-2` | Private bucket for packaged Lambda code. |
-| `api.yaml` | `us-east-2` | HTTP API, auth/profile/authorizer/usage-collect/admin/researcher Lambdas, KMS keys (RSA for JWE, symmetric for data), and DynamoDB tables for profiles, sessions, authorization data, usage counts and researcher applications. The admin Lambda serves `/api/admin/*` (permissions, roles, users, route requirements, audit; `docs/design/authorization.md` §9; feature flag states, `docs/design/feature-flags.md` §6, using `ResearcherNoticeVersion` for the `researchers` flag's `everyone` precondition). The researcher Lambda serves `/api/researcher/*` (applications; `docs/design/researcher-applications.md` §5); the parameter `ResearcherNoticeVersion` (default `2026-12-09`, the approved notice) is the Researcher Privacy Notice version applications must have accepted (and, while it ends in `-draft`, the admin API refuses to turn `researchers` on for everyone). The inbox Lambda serves the contact form (`POST /api/contact`, public, and `POST /api/contact/me`) and the admin Inbox (`/api/admin/inbox*`, permission `inbox:manage`), storing messages in `InboxTable` (`docs/design/contact-inbox.md` §4, §5); parameters `InboxNotifyAddress` (operations address told about new messages; empty: none), `InboxReplyTo` (Reply-To of acknowledgements and replies; empty: replies are refused) and `InboxIssueRepository` (default `cbreeves/observatorygrid`, the repository issue links must point to). |
+| `api.yaml` | `us-east-2` | HTTP API, auth/profile/authorizer/usage-collect/admin/researcher/equipment/inbox Lambdas, KMS keys (RSA for JWE, symmetric for data), and DynamoDB tables for profiles, sessions, authorization data, usage counts, researcher applications, observers' equipment and contact messages. The admin Lambda serves `/api/admin/*` (permissions, roles, users, route requirements, audit; `docs/design/authorization.md` §9; feature flag states, `docs/design/feature-flags.md` §6, using `ResearcherNoticeVersion` for the `researchers` flag's `everyone` precondition). The researcher Lambda serves `/api/researcher/*` (applications; `docs/design/researcher-applications.md` §5); the parameter `ResearcherNoticeVersion` (default `2026-12-09`, the approved notice) is the Researcher Privacy Notice version applications must have accepted (and, while it ends in `-draft`, the admin API refuses to turn `researchers` on for everyone). The equipment Lambda serves `/api/equipment` (observers' inventory, imaging trains, sites and observer profile in `EquipmentTable`, behind the `observers` flag and the `observer` permission; site locations are encrypted with the data key under the context `purpose: site-location`; `docs/design/equipment.md` §6, §7). The inbox Lambda serves the contact form (`POST /api/contact`, public, and `POST /api/contact/me`) and the admin Inbox (`/api/admin/inbox*`, permission `inbox:manage`), storing messages in `InboxTable` (`docs/design/contact-inbox.md` §4, §5); parameters `InboxNotifyAddress` (operations address told about new messages; empty: none), `InboxReplyTo` (Reply-To of acknowledgements and replies; empty: replies are refused) and `InboxIssueRepository` (default `cbreeves/observatorygrid`, the repository issue links must point to). |
 | `deploy.py` | | Runs the deployment steps below. |
 
 `deploy.py` runs every deployment step below. It uses only the Python standard
@@ -236,10 +236,13 @@ and says what to do. It reads the table name from the API stack's
    ("Observer: records equipment and can be matched to requests"), the default
    grant `DEFAULTS / PERM#observer` (every signed-in user is an observer), and
    the exclusions `ROLE#admin / EXCL#observer` and `ROLE#admin / EXCL#researcher`
-   (admins are neither observers nor researchers; `docs/design/equipment.md` §2);
-   and `POST /api/contact/me` → `authenticated`, and `PERM#inbox:manage`
-   with the role grant `admin → inbox:manage`, and the six Inbox routes
-   `GET /api/admin/inbox`, `GET /api/admin/inbox/count`,
+   (admins are neither observers nor researchers; `docs/design/equipment.md` §2),
+   and the eleven equipment routes `GET /api/equipment`, `POST`, `PUT` and
+   `DELETE` on `/api/equipment/items/{id}`, `/api/equipment/trains/{id}` and
+   `/api/equipment/sites/{id}`, and `PUT /api/equipment/profile` → `observer`
+   (`docs/design/equipment.md` §7); and `POST /api/contact/me` → `authenticated`,
+   and `PERM#inbox:manage` with the role grant `admin → inbox:manage`, and the
+   six Inbox routes `GET /api/admin/inbox`, `GET /api/admin/inbox/count`,
    `GET /api/admin/inbox/{id}`, `PUT /api/admin/inbox/{id}`,
    `POST /api/admin/inbox/{id}/replies` and `PUT /api/admin/inbox/{id}/issue`
    → `inbox:manage` instead of `admin` (the authorizer adds `admin` and MFA to

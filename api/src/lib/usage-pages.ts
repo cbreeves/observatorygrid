@@ -13,6 +13,7 @@ export const USAGE_PAGES: readonly UsagePage[] = [
   { pattern: '/signin' },
   { pattern: '/profile' },
   { pattern: '/researcher' },
+  { pattern: '/equipment' },
   { pattern: '/terms' },
   { pattern: '/privacy' },
   { pattern: '/privacy/researchers' },

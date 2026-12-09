@@ -43,6 +43,10 @@ export const FLAGS = {
     description: 'Contact form and admin Inbox: /api/contact, the Inbox routes, /contact and the Inbox tab',
     removeWith: 'T-114',
   },
+  observers: {
+    description: 'Observers and equipment: /api/equipment and /equipment',
+    removeWith: 'T-061',
+  },
 } as const satisfies Record<string, FlagDeclaration>;
 
 export type FlagName = keyof typeof FLAGS;

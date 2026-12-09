@@ -287,6 +287,7 @@ function erasureDeps(): ErasureDeps {
       profile: config.profileTable,
       authz: config.authzTable,
       applications: config.applicationsTable,
+      equipment: config.equipmentTable,
       inbox: config.inboxTable,
     },
   };
