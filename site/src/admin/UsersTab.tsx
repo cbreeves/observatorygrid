@@ -12,10 +12,15 @@ interface UserRef {
 }
 interface UserDetail extends UserRef {
   roles: string[];
+  /** Cognito's `<pool id>_<Provider>` groups: shown read-only, never edited. */
+  providerGroups?: string[];
   directPermissions: string[];
   effectivePermissions: string[];
   mfa: { enabled: boolean; methods: string[] };
 }
+
+/** "us-east-1_AbC123_Facebook" -> "Facebook" (a pool id is `<region>_<id>`). */
+const providerName = (group: string) => group.replace(/^[^_]+_[^_]+_/, '');
 
 const label = (u: UserRef) => u.name || u.email || 'This user';
 
@@ -143,6 +148,12 @@ function UserDetailView({ sub, roles, permissions, me, onChanged }: { sub: strin
           <dd>{user.status ?? '—'}{user.enabled ? '' : ' (disabled)'}</dd>
           <dt>Two-factor</dt>
           <dd>{user.mfa.enabled ? `On (${user.mfa.methods.join(', ')})` : 'Off'}</dd>
+          {user.providerGroups && user.providerGroups.length > 0 && (
+            <>
+              <dt>Sign-in</dt>
+              <dd>{user.providerGroups.map((g) => `Signs in with ${providerName(g)}`).join(', ')}</dd>
+            </>
+          )}
         </dl>
       </header>
       {notice && <p role="status">{notice}</p>}

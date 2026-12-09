@@ -414,8 +414,24 @@ async function retirePermission(a: Admin, principal: Principal, event: APIGatewa
 
 // ------------------------------------------------------------ roles
 
+/**
+ * Cognito puts every federated user in a group named `<user pool id>_<Provider>`.
+ * Those are not roles: never listed, edited or removed here. Returns the provider
+ * name, or undefined for an ordinary role.
+ */
+export function providerOf(poolId: string, group: string): string | undefined {
+  const prefix = `${poolId}_`;
+  return group.startsWith(prefix) && group.length > prefix.length ? group.slice(prefix.length) : undefined;
+}
+
+function refuseProviderGroup(a: Admin, name: string): void {
+  if (providerOf(a.deps.userPoolId, name) !== undefined) {
+    throw new HttpError(400, 'provider_group', `"${name}" is a sign-in provider group managed by Cognito, not a role.`);
+  }
+}
+
 async function listRoles(a: Admin): Promise<Result> {
-  const groups = await a.groups();
+  const groups = (await a.groups()).filter((g) => providerOf(a.deps.userPoolId, g.name) === undefined);
   const roles = await Promise.all(
     groups.map(async (g) => ({ ...g, permissions: await a.roleGrants(g.name), protected: g.name === ADMIN })),
   );
@@ -425,6 +441,7 @@ async function listRoles(a: Admin): Promise<Result> {
 async function createRole(a: Admin, principal: Principal, body: Record<string, unknown>): Promise<Result> {
   const name = body.name;
   if (typeof name !== 'string' || !ROLE_NAME.test(name)) bad('invalid_name', 'Role names are 1 to 128 letters, digits, ".", "_" or "-".');
+  refuseProviderGroup(a, name);
   const desc = description(body);
   const { cognito, userPoolId, store } = a.deps;
   // Cognito holds the role; the audit entry records it once it exists, or the group is deleted again.
@@ -442,6 +459,7 @@ async function createRole(a: Admin, principal: Principal, body: Record<string, u
 
 async function describeRole(a: Admin, principal: Principal, event: APIGatewayProxyEventV2, body: Record<string, unknown>): Promise<Result> {
   const role = roleName(event);
+  refuseProviderGroup(a, role);
   const desc = description(body);
   const current = await a.requireGroup(role);
   const { cognito, userPoolId, store } = a.deps;
@@ -472,6 +490,7 @@ async function describeRole(a: Admin, principal: Principal, event: APIGatewayPro
 
 async function deleteRole(a: Admin, principal: Principal, event: APIGatewayProxyEventV2): Promise<Result> {
   const role = roleName(event);
+  refuseProviderGroup(a, role);
   if (role === ADMIN) throw new HttpError(409, 'protected', `The "${ADMIN}" role cannot be deleted.`);
   const current = await a.requireGroup(role);
   if (await a.hasMembers(role)) {
@@ -492,6 +511,7 @@ async function deleteRole(a: Admin, principal: Principal, event: APIGatewayProxy
 
 async function setRolePermissions(a: Admin, principal: Principal, event: APIGatewayProxyEventV2, body: Record<string, unknown>): Promise<Result> {
   const role = roleName(event);
+  refuseProviderGroup(a, role);
   const wanted = permissionList(body, 'grant');
   if (role === ADMIN && !wanted.includes(ADMIN)) {
     throw new HttpError(409, 'admin_floor', `The "${ADMIN}" role must keep the "${ADMIN}" permission.`);
@@ -673,6 +693,14 @@ function roleList(body: Record<string, unknown>): string[] {
   return [...names].sort();
 }
 
+/** A user's Cognito groups split into roles and provider groups. */
+function splitGroups(poolId: string, groups: string[]): { roles: string[]; providerGroups: string[] } {
+  return {
+    roles: groups.filter((g) => providerOf(poolId, g) === undefined),
+    providerGroups: groups.filter((g) => providerOf(poolId, g) !== undefined),
+  };
+}
+
 class Users {
   readonly #a: Admin;
   constructor(a: Admin) {
@@ -766,11 +794,13 @@ async function searchUsers(a: Admin, event: APIGatewayProxyEventV2): Promise<Res
 async function userDetail(a: Admin, event: APIGatewayProxyEventV2): Promise<Result> {
   const u = new Users(a);
   const user = await u.require(subParam(event));
-  const [roles, direct, mfa] = await Promise.all([u.groups(user.username), u.directGrants(user.sub), u.mfa(user.username)]);
+  const [groups, direct, mfa] = await Promise.all([u.groups(user.username), u.directGrants(user.sub), u.mfa(user.username)]);
+  const { roles, providerGroups } = splitGroups(a.deps.userPoolId, groups);
   const roleGrants = new Map(await Promise.all(roles.map(async (r) => [r, new Set(await a.roleGrants(r))] as const)));
   return json(200, {
     ...publicUser(user),
     roles,
+    providerGroups,
     directPermissions: direct,
     effectivePermissions: [...effectivePermissions(direct, roles, roleGrants)].sort(),
     mfa,
@@ -779,10 +809,16 @@ async function userDetail(a: Admin, event: APIGatewayProxyEventV2): Promise<Resu
 
 async function setUserRoles(a: Admin, principal: Principal, event: APIGatewayProxyEventV2, body: Record<string, unknown>): Promise<Result> {
   const sub = subParam(event);
-  const wanted = roleList(body);
+  const requested = roleList(body);
   const u = new Users(a);
   const user = await u.require(sub);
-  const current = await u.groups(user.username);
+  const { roles: current, providerGroups } = splitGroups(a.deps.userPoolId, await u.groups(user.username));
+  // Provider groups in the request are ignored when the user already has them
+  // (a client sending back what it read); adding one is refused. They are never removed.
+  const wanted = requested.filter((r) => providerOf(a.deps.userPoolId, r) === undefined);
+  for (const r of requested) {
+    if (providerOf(a.deps.userPoolId, r) !== undefined && !providerGroups.includes(r)) refuseProviderGroup(a, r);
+  }
   const added = wanted.filter((r) => !current.includes(r));
   const removed = current.filter((r) => !wanted.includes(r));
   if (added.length === 0 && removed.length === 0) return json(200, { sub, roles: current });
