@@ -8,7 +8,16 @@ import {
   type FieldErrors,
 } from '../../../shared/researcher-application';
 import { RESEARCHER_NOTICE } from '../legal/researcherNotice';
-import { CheckField, Field, FieldGroup, Group, Stack } from '../ui';
+import { CheckField, ErrorNote, ErrorSummary, Field, FieldGroup, Group, Stack, type ErrorSummaryItem } from '../ui';
+
+/** The fields in form order, with the names the error summary shows. */
+const SUMMARY_FIELDS: [keyof FieldErrors, string][] = [
+  ['institutionKind', 'Kind of institution'], ['institution', 'Institution or organisation'], ['country', 'Country'],
+  ['department', 'Department, group or project'], ['institutionWebsite', 'Institution website'], ['position', 'Position'],
+  ['title', 'Title'], ['orcid', 'ORCID iD'], ['supervisor', 'Supervisor or PI'], ['links', 'Links to your work'],
+  ['researchAreas', 'Research areas'], ['nearTermGoals', 'Near-term goals'], ['longTermGoals', 'Long-term goals'],
+  ['observationKinds', 'Kinds of observations'], ['notesForReviewers', 'Notes for reviewers'],
+];
 
 const MESSAGES: Record<string, string> = {
   required: 'This is required.',
@@ -127,11 +136,17 @@ export default function ApplicationForm(p: Props) {
     p.onSubmit({ noticeVersion: RESEARCHER_NOTICE.version, confirmAccurate: true });
   };
 
+  const summary: ErrorSummaryItem[] = SUMMARY_FIELDS.filter(([k]) => errors[k]).map(([k, label]) => ({
+    id: id(k), label, message: errorMessage(k, errors[k]!),
+  }));
+  if (checkErr) summary.push({ id: id('accept'), label: 'Accept and submit', message: checkErr });
+
   const linkErr = errors.links && errorMessage('links', errors.links);
 
   return (
     <form className="application-form" onSubmit={submit} noValidate>
       <Stack gap={5}>
+        <ErrorSummary items={summary} />
         <p className="legend" role="note">
           <Eye /> <strong>= shown to observers matched to your requests; never listed publicly.</strong>
         </p>
@@ -209,7 +224,7 @@ export default function ApplicationForm(p: Props) {
             <input type="checkbox" checked={accurate} onChange={(e) => setAccurate(e.target.checked)} />
           </CheckField>
           {checkErr && <p className="error" role="alert">{checkErr}</p>}
-          {p.error && <p className="error" role="alert">{p.error}</p>}
+          {p.error && !checkErr && <ErrorNote>{p.error}</ErrorNote>}
         </Group>
       </Stack>
     </form>

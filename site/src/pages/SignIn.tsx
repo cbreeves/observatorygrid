@@ -5,7 +5,7 @@ import { usePageTitle } from '../usePageTitle';
 import { ApiError, apiFetch } from '../auth/api';
 import LegalNotice from '../components/LegalNotice';
 import SocialButtons from '../components/SocialButtons';
-import { Field, Group, Stack } from '../ui';
+import { ErrorNote, Field, Group, Stack } from '../ui';
 
 type Mode = 'signin' | 'forgot' | 'reset' | 'mfa';
 
@@ -131,7 +131,7 @@ export default function SignIn() {
                 onChange={(e) => setCode(e.target.value)}
               />
             </Field>
-            {error && <p className="error" role="alert">{error}</p>}
+            {error && <ErrorNote>{error}</ErrorNote>}
           </Group>
         </form>
       )}
@@ -157,7 +157,7 @@ export default function SignIn() {
               <Field id="signin-password" label="Password">
                 <input required type="password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} />
               </Field>
-              {error && <p className="error" role="alert">{error}</p>}
+              {error && <ErrorNote>{error}</ErrorNote>}
             </Group>
           </form>
         </Stack>
@@ -176,7 +176,7 @@ export default function SignIn() {
             <Field id="forgot-email" label="Email">
               <input required type="email" autoComplete="email" value={email} onChange={(e) => setEmail(e.target.value)} />
             </Field>
-            {error && <p className="error" role="alert">{error}</p>}
+            {error && <ErrorNote>{error}</ErrorNote>}
           </Group>
         </form>
       )}
@@ -191,7 +191,7 @@ export default function SignIn() {
             <Field id="reset-password" label="New password" hint="At least 12 characters, with upper- and lowercase letters and a number.">
               <input required type="password" minLength={12} autoComplete="new-password" value={password} onChange={(e) => setPassword(e.target.value)} />
             </Field>
-            {error && <p className="error" role="alert">{error}</p>}
+            {error && <ErrorNote>{error}</ErrorNote>}
           </Group>
         </form>
       )}

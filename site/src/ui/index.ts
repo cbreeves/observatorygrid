@@ -11,3 +11,5 @@ export { Dialog, focusableIn } from './Dialog';
 export type { DialogProps } from './Dialog';
 export { Tabs, tabDomId } from './Tabs';
 export type { TabItem } from './Tabs';
+export { ErrorNote, ErrorSummary } from './ErrorNote';
+export type { ErrorSummaryItem } from './ErrorNote';

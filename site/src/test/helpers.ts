@@ -41,14 +41,16 @@ export async function expectTabOrder(container: HTMLElement, names: (string | Re
   expect(seen, 'tab order').toEqual(expected);
 }
 
-/** Runs axe-core's WCAG A/AA rules on `container`; fails listing each violation. Colour contrast needs a real browser, so it is skipped. */
-export async function expectNoAxeViolations(container: HTMLElement): Promise<void> {
+/** Runs axe-core's WCAG A/AA rules on `container`; fails listing each violation (except rule ids in `known`). Colour contrast needs a real browser, so it is skipped. */
+export async function expectNoAxeViolations(container: HTMLElement, known: string[] = []): Promise<void> {
   const results = await axe.run(container, {
     runOnly: { type: 'tag', values: ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'best-practice'] },
     rules: { 'color-contrast': { enabled: false }, region: { enabled: false } },
   });
-  const report = results.violations
+  // `known`: rule ids that are accepted for this one container, each with a reason at the call site.
+  const violations = results.violations.filter((v) => !known.includes(v.id));
+  const report = violations
     .map((v) => `${v.id}: ${v.help}\n${v.nodes.map((n) => `  ${n.html}`).join('\n')}`)
     .join('\n');
-  expect(results.violations, report).toEqual([]);
+  expect(violations, report).toEqual([]);
 }

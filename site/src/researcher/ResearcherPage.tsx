@@ -2,7 +2,7 @@
 import { useEffect, useState } from 'react';
 import { Link, Navigate } from 'react-router';
 import { ApiError } from '../auth/api';
-import { Group, PageHeader, Stack } from '../ui';
+import { ErrorNote, Group, PageHeader, Stack } from '../ui';
 import { useAuth } from '../auth/AuthContext';
 import { usePageTitle } from '../usePageTitle';
 import ApplicationForm from './ApplicationForm';
@@ -116,7 +116,7 @@ export default function ResearcherPage() {
       <Stack className="page researcher-page" gap={4}>
         <PageHeader title="Researcher status" />
         <Group actions={<button className="button" type="button" onClick={() => void load()}>Try again</button>}>
-          <p className="error" role="alert">{loadError}</p>
+          <ErrorNote>{loadError}</ErrorNote>
         </Group>
       </Stack>
     );
@@ -219,7 +219,7 @@ export default function ResearcherPage() {
       >
         <p>Submitted on {when(current.submittedAt)}; we'll email you when it has been reviewed.</p>
         <ReadOnlyCopy form={current.form} />
-        {error && <p className="error" role="alert">{error}</p>}
+        {error && <ErrorNote>{error}</ErrorNote>}
         {confirmWithdraw && (
           <div role="group" aria-label="Confirm withdrawal">
             <p>Withdraw this application? You can submit a new one afterwards.</p>
