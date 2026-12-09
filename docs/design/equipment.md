@@ -1,6 +1,6 @@
 # Observers and their equipment
 
-Status: **approved** (2026-12-09), except the Privacy Policy text in §8, which T-059 approves. Tickets T-055–T-061.
+Status: **approved** (2026-12-09), except the policy text in §8, which T-059 approves. Tickets T-055–T-061. Extended the same day with what request matching needs (`docs/design/science-requests.md`): camera timing and speed, timing devices, spectrographs, mount tracking and portability, unattended trains, MPC codes, and an observer profile.
 
 ## 1. Goal
 
@@ -49,12 +49,14 @@ All in metric units. Every item has `id`, `kind`, `name` (required, ≤ 80), opt
 | --- | --- |
 | `optics` (OTA or lens) | **design** (`refractor`, `newtonian`, `sct`, `rc`, `maksutov`, `astrograph`, `camera-lens`, `other`), **apertureMm**, **focalLengthMm**, `obstructionPct`. Focal ratio is computed. |
 | `corrector` | **type** (`reducer`, `flattener`, `reducer-flattener`, `barlow`, `coma-corrector`), **factor** (e.g. 0.8, 1.0, 2.0), `backFocusMm` |
-| `camera` | **cameraKind** (`astro`, `dslr`, `mirrorless`, `planetary`), **colour** (`mono`, `osc`), `bayer` (`RGGB`, `BGGR`, `GRBG`, `GBRG`, required when `osc`), **pixelUm**, **widthPx**, **heightPx**, `cooled` (Δ °C below ambient), `bitDepth`, `readNoiseE`, `fullWellE`, `peakQePct`. Sensor size is computed. |
+| `camera` | **cameraKind** (`astro`, `dslr`, `mirrorless`, `planetary`), **colour** (`mono`, `osc`), `bayer` (`RGGB`, `BGGR`, `GRBG`, `GBRG`, required when `osc`), **pixelUm**, **widthPx**, **heightPx**, `cooled` (Δ °C below ambient), `bitDepth`, `readNoiseE`, `fullWellE`, `peakQePct`. Speed and timing: `shutter` (`rolling`, `global`), `minExposureS`, `maxFps` (full frame), `maxFpsRoi`, `video` (records SER/AVI), `timing` (`none`, `pc-ntp`, `pc-gps-pps`, `gps-frames`: frames timestamped by an on-board GPS) with `timingAccuracyMs`. Sensor size is computed. |
 | `filter` | **filterKind** (`L`, `R`, `G`, `B`, `Ha`, `OIII`, `SII`, `dual-band`, `tri-band`, `uv-ir-cut`, `light-pollution`, `johnson-U/B/V/R/I`, `sloan-u/g/r/i/z`, `other`), `centreNm`, `bandwidthNm`, **size** (`1.25in`, `2in`, `31mm`, `36mm`, `50mm`, `other`) |
 | `filter-wheel` | **slots** (1–12), **size** (as filter) |
-| `mount` | **mountType** (`geq`, `fork`, `alt-az`, `harmonic`, `tracker`), **payloadKg**, `goto`, `guidedRmsArcsec` |
+| `mount` | **mountType** (`geq`, `fork`, `alt-az`, `harmonic`, `tracker`), **payloadKg**, `goto`, `guidedRmsArcsec`, `nonSidereal` (can track comets and asteroids at their own rate), `portable` |
 | `guider` | **guiderType** (`guide-scope`, `oag`); `apertureMm`, `focalLengthMm` (guide scope) |
 | `focuser` | **motorised**, `rotator` |
+| `timing-device` | **deviceType** (`video-time-inserter`, `gps-pps-receiver`, `ntp-server`), **accuracyMs** |
+| `spectrograph` | **specType** (`slitless-grating`, `slit`, `echelle`, `fibre`), **resolvingPower** (R), **minNm**, **maxNm**, `linesPerMm` |
 
 Validation (in `shared/`, used by both the API and the form): numbers positive and within plausible bounds (for example aperture 10–2000 mm, focal length 10–20000 mm, pixel 1–30 µm, 100–20000 px per side, factor 0.3–5), `bayer` required only for `osc`.
 
@@ -71,7 +73,11 @@ A train has `id`, `name`, and slots that refer to items **by id**:
 | filters | either `filter-wheel` plus `wheelSlots` (slot number → `filter` id), or one fixed `filter`, or none | optional |
 | guiding | `guider` plus a guide `camera` | optional |
 | focuser | `focuser` | optional |
+| timing | `timing-device` | optional (a camera with `timing: gps-frames` counts as its own timing source) |
+| spectrograph | `spectrograph` | optional |
 | site | a site id | optional (the default site for this train) |
+
+A train also has `unattended` (true when it can run a night without the observer present: scheduler, roof control, safety monitor).
 
 The API refuses a train that refers to a missing item or an item of the wrong kind, a filter whose size differs from its wheel's, or more wheel slots than the wheel has.
 
@@ -89,13 +95,21 @@ The API refuses a train that refers to a missing item or an item of the wrong ki
 | filters | the filter kinds available (all wheel slots, or the fixed filter); `none` for an unfiltered train |
 | colour | `mono` or `osc` (from the camera) |
 | payload | the sum of `weightKg` of every item except the mount; `ok` ≤ 70% of the mount's payloadKg, `caution` 70–100%, `over` > 100%, `unknown` if any weight is missing |
-| automation | `autofocus` (motorised focuser), `rotator`, `guided` (a guider present), `goto` (mount) |
+| automation | `autofocus` (motorised focuser), `rotator`, `guided` (a guider present), `goto` (mount), `nonSidereal` (mount), `unattended` (train), `portable` (mount) |
+| timing | the best of the camera's timing and the timing device: class (`none` < `pc-ntp` < `pc-gps-pps` < `gps-frames`) and accuracy in ms; `unknown` if the camera's timing isn't entered |
+| speed | camera `minExposureS`, `maxFps`, `maxFpsRoi`, `shutter`, `video` (each `unknown` if not entered) |
+| spectroscopy | from the spectrograph: R and wavelength range; `none` without one |
+| limiting magnitude (estimate) | V magnitude reaching SNR 10 in 60 s, from aperture and obstruction, camera QE and read noise, pixel scale, the site's sky brightness (SQM, or Bortle converted with the table in `shared/`) and seeing (aperture photometry radius = 1.5 × FWHM). Constants are documented in code and tested on a worked example. Labelled *estimate*; `unknown` if QE, read noise or sky brightness are missing. |
 
 The summary is recomputed whenever the train or any item it uses changes, in the same transaction. Matching (later) reads only summaries.
 
 ## 5. Sites
 
-`id`, **name**, **location** (exact latitude and longitude, kept private: §6), `elevationM`, sky quality (`bortle` 1–9 or `sqm` 16–22.5), `seeingArcsec` (typical FWHM), `horizonMinAltDeg` (0–60; optionally a per-direction horizon of 8 or 16 compass points), **timeZone** (IANA name).
+`id`, **name**, **location** (exact latitude and longitude, kept private: §6), `permanent` (a fixed observatory, as opposed to a temporary or travel site), `mpcCode` (Minor Planet Center observatory code, 3 characters), `elevationM`, sky quality (`bortle` 1–9 or `sqm` 16–22.5), `seeingArcsec` (typical FWHM), `horizonMinAltDeg` (0–60; optionally a per-direction horizon of 8 or 16 compass points), **timeZone** (IANA name).
+
+## 5.1 Observer profile
+
+One per observer: `aavsoCode` (AAVSO observer code), `programs` (programs they take part in, e.g. ExoClock, AAVSO, IOTA, MPC; a fixed list plus other), `travelKm` (how far they'll travel for an event such as an occultation; 0 = only from their sites), `availability` (weekdays they usually observe, and blackout date ranges), and `notifications` (reserved for the later notification feature; stored, unused for now).
 
 ## 6. Privacy and security
 
@@ -106,26 +120,34 @@ The summary is recomputed whenever the train or any item it uses changes, in the
 
 ## 7. API, storage and UI
 
-- **Table** `EquipmentTable`: `pk = USER#<sub>`, `sk = ITEM#<id>` | `TRAIN#<id>` | `SITE#<id>`, encrypted at rest with the data key, point-in-time recovery like the other tables. One `Query` loads an observer's everything. Limits: 200 items, 50 trains, 10 sites.
+- **Table** `EquipmentTable`: `pk = USER#<sub>`, `sk = ITEM#<id>` | `TRAIN#<id>` | `SITE#<id>` | `PROFILE`, encrypted at rest with the data key, point-in-time recovery like the other tables. One `Query` loads an observer's everything. Limits: 200 items, 50 trains, 10 sites.
 - **Function** `EquipmentFunction`, routes under `/api/equipment`, all `auth: 'observer'`, `flag: 'observers'`:
   - `GET /api/equipment`: items, trains with summaries, and sites with decrypted locations;
-  - `POST`/`PUT`/`DELETE /api/equipment/items/{id}`, `/trains/{id}`, `/sites/{id}`.
+  - `POST`/`PUT`/`DELETE /api/equipment/items/{id}`, `/trains/{id}`, `/sites/{id}`; `PUT /api/equipment/profile`.
   - Deleting an item a train uses, or a site a train uses, is refused with 409 listing the trains.
   - Editing an item recomputes the summaries of every train using it (one `TransactWriteItems`, at most 100 items).
 - **Flag** `observers` (declared in `api/src/lib/flags.ts`, `removeWith: 'T-061'`). Bootstrap seeds the routes' requirement (`observer`).
-- **UI** `/equipment`, a left-nav item **Equipment** (`access: { feature: 'observers', permission: 'observer' }`), built from the `site/src/ui` primitives (`docs/design/ui.md`), with three tabs:
+- **UI** `/equipment`, a left-nav item **Equipment** (`access: { feature: 'observers', permission: 'observer' }`), built from the `site/src/ui` primitives (`docs/design/ui.md`), with four tabs (Inventory, Imaging trains, Sites, **Profile**: the §5.1 fields):
   - **Inventory:** a compact table grouped by kind; add or edit in a label-left form showing only the chosen kind's fields; units shown beside the controls.
   - **Imaging trains:** a list of trains with their key numbers (focal length, f/, "/px, FOV, filters, sampling badge). The builder has one select per slot, filtered by kind, beside a live capability panel that recomputes as you choose, using the same `shared/` math as the API.
   - **Sites:** name, location (latitude and longitude inputs), sky, seeing, horizon, time zone.
 - **Usage:** `/equipment` is counted like other app pages (page pattern only).
 
-## 8. Privacy Policy addition (proposed; T-059 approves)
+## 8. Privacy Policy and Terms additions (proposed; T-059 approves)
 
 In "What we collect":
 
 > **Equipment and observing sites**, if you add them. Your equipment list, imaging trains, and observing sites, including their exact location. Used to show you your setup's capabilities and, when research requests arrive, to match you with requests your equipment and sky suit. Only you can see them; site locations are stored encrypted. Deleted with your account.
 
-The policy's effective date is bumped.
+And, for science requests (`docs/design/science-requests.md` §8):
+
+> **Request commitments**, if you commit to a researcher's request. The researcher who published it sees your display name, the capability summary of the equipment you chose (for example focal length, image scale and filters), and your site's location rounded to about 1° (roughly 100 km). Your exact location and your equipment list are never shared. Withdrawing a commitment removes it from their view; deleting your account removes all your commitments.
+
+In the Terms, a section **Science requests and your data**:
+
+> Each request states its credit policy (co-authorship, acknowledgement, or none) and its data terms: who may use and publish the observations you deliver. By committing to a request you agree to those terms for the data you deliver to it. ObservatoryGrid isn't a party to that agreement and doesn't receive or host your observations; you deliver them where the request says.
+
+The effective dates of both documents are bumped.
 
 ## 9. Not in this plan
 

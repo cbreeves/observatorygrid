@@ -106,6 +106,13 @@ M8 Observers      docs/design/equipment.md
                   T-056 shared/ equipment schemas + optics math ─┴─► T-057 Equipment API, table, encrypted sites (opus) ─► T-058 Equipment UI
                   T-059 Approve Privacy addition (human) ─► T-060 Apply it
                   T-055+T-058+T-060 ─► T-061 Deploy observers + equipment (human)
+M9 Requests       docs/design/science-requests.md
+                  T-056 ─► T-062 shared/requests: templates, requirement registry, visibility (opus)
+                  T-062+T-055 ─► T-063 Requests API: storage, lifecycle, moderation, expiry (opus) ─► T-067 Admin Requests tab
+                  T-063+T-057 ─► T-064 Search, commitments, researcher-details endpoint (opus)
+                  T-064 ─► T-065 Researcher UI: My requests + wizard
+                  T-064+T-058 ─► T-066 Observer UI: Find requests, checklist, commit
+                  T-065+T-066+T-067+T-060+T-061 ─► T-068 Deploy requests (human)
 ```
 The scheduler waits for every running ticket, including ones it did not launch, and only one scheduler runs at a time; a second `parallel` exits, since the running one picks up newly committed tickets by itself.
 

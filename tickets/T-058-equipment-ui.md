@@ -18,11 +18,13 @@ Design: `docs/design/equipment.md` §7 (UI) and §4.1 (what the panel shows); `d
 
 ## Scope
 1. **Navigation:** left-nav item **Equipment** → `/equipment`, `access: { feature: 'observers', permission: 'observer' }` in `site/src/features/nav.ts`; the route is gated the same way (not found otherwise).
-2. **Inventory tab:** a compact table grouped by kind (name, brand/model, key numbers); **Add item** picks a kind, then a label-left form with only that kind's fields, units beside the controls, errors from the shared validation; edit and delete (in-use delete shows the API's list of trains).
+2. **Inventory tab** (all ten kinds in §3, including timing devices and spectrographs; camera fields grouped as Sensor, Speed and timing, Noise and QE): a compact table grouped by kind (name, brand/model, key numbers); **Add item** picks a kind, then a label-left form with only that kind's fields, units beside the controls, errors from the shared validation; edit and delete (in-use delete shows the API's list of trains).
 3. **Imaging trains tab:** a list of trains with focal length, f/, "/px, FOV, filters and a sampling badge; the builder has one select per slot (filtered by kind; the wheel's slots each pick a filter of the wheel's size) beside a **capability panel** that updates live, showing every §4.1 value and the payload and sampling states with their reasons.
-4. **Sites tab:** name, latitude and longitude, elevation, Bortle or SQM, seeing, horizon (minimum altitude; optional per-direction), time zone (a searchable select of IANA names). A note under the location: "Only you can see this. It's stored encrypted."
-5. **Usage:** add `/equipment` to `BEACON_ROUTES` and `api/src/lib/usage-pages.ts` (page pattern only).
-6. **Tests:** nav item hidden with the flag off or without `observer`; each kind's form shows only its fields and the shared errors; the builder filters by kind and the panel matches `computeCapabilities` for a fixture; in-use delete shows the trains; sites form round-trips.
+4. **Sites tab:** name, latitude and longitude, permanent or temporary, MPC code, elevation, Bortle or SQM, seeing, horizon (minimum altitude; optional per-direction), time zone (a searchable select of IANA names). A note under the location: "Only you can see this. It's stored encrypted."
+5. **Profile tab** (§5.1): AAVSO code, programs, travel distance, availability (weekdays, blackout ranges). Optional fields show a short note on what they're used for ("Some occultation requests need you to travel to the path").
+6. **Unknowns are visible:** the train list and panel show `unknown` values ("timing: not entered") with a link to the field, since request matching treats unknown as not satisfied (`science-requests.md` §5).
+7. **Usage:** add `/equipment` to `BEACON_ROUTES` and `api/src/lib/usage-pages.ts` (page pattern only).
+8. **Tests:** nav item hidden with the flag off or without `observer`; each kind's form shows only its fields and the shared errors; the builder filters by kind and the panel matches `computeCapabilities` for a fixture; in-use delete shows the trains; sites form round-trips.
 
 ## Out of scope
 - Request matching and any researcher-facing view.
