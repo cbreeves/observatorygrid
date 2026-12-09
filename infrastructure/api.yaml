@@ -706,6 +706,16 @@ Resources:
                     dynamodb:LeadingKeys: ['AUDIT#*']
                   ForAllValues:StringEquals:
                     dynamodb:Attributes: [pk, sk, at, actorSub, action, target, targetSub, before, after]
+              # Decision emails (§7): only the domain identity and the shared
+              # configuration set.
+              - Sid: DecisionEmail
+                Effect: Allow
+                Action: ses:SendEmail
+                Resource:
+                  - !ImportValue observatorygrid-email-identity-arn
+                  - !Sub
+                    - arn:${AWS::Partition}:ses:${AWS::Region}:${AWS::AccountId}:configuration-set/${Set}
+                    - Set: !ImportValue observatorygrid-email-configuration-set
               - Sid: UsageCounters
                 Effect: Allow
                 Action: dynamodb:UpdateItem
@@ -990,6 +1000,9 @@ Resources:
           RESEARCHER_NOTICE_VERSION: !Ref ResearcherNoticeVersion
           USER_POOL_ID: !ImportValue observatorygrid-user-pool-id
           AUTHZ_TABLE: !Ref AuthzTable
+          SITE_ORIGIN: !Sub https://${DomainName}
+          EMAIL_FROM: !ImportValue observatorygrid-email-from
+          EMAIL_CONFIGURATION_SET: !ImportValue observatorygrid-email-configuration-set
 
   UsageCollectFunction:
     Type: AWS::Lambda::Function

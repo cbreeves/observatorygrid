@@ -5,6 +5,7 @@
 // and in code. Item layout: lib/applications.ts.
 import { randomUUID } from 'node:crypto';
 import { CognitoIdentityProviderClient } from '@aws-sdk/client-cognito-identity-provider';
+import { SESv2Client } from '@aws-sdk/client-sesv2';
 import { GetCommand, TransactWriteCommand } from '@aws-sdk/lib-dynamodb';
 import {
   type ApplicationItem,
@@ -345,6 +346,12 @@ function productionDeps(): ResearcherDeps {
     userPoolId: config.userPoolId,
     authzTable: config.authzTable,
     store: new AuthzStore({ db: ddb, table: config.authzTable }),
+    mailer: {
+      client: new SESv2Client({}) as unknown as Sender,
+      from: config.emailFrom,
+      configurationSet: config.emailConfigurationSet,
+      siteOrigin: config.siteOrigin,
+    },
   };
   return production;
 }
