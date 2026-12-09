@@ -103,6 +103,23 @@ class SchedulerTest(unittest.TestCase):
                     self.assertTrue(again)
 
 
+class LinkSharedTest(unittest.TestCase):
+    def test_links_missing_tool_dirs_into_an_existing_worktree(self):
+        with tempfile.TemporaryDirectory() as d:
+            root, wt = Path(d) / "main", Path(d) / "wt"
+            (root / "tools" / "bin").mkdir(parents=True)
+            (wt / "tools").mkdir(parents=True)
+            (wt / "tools" / ".venv").mkdir()  # already there (a real dir): left alone
+            with mock.patch.object(tk, "ROOT", root), \
+                    mock.patch.object(tk, "SHARED_IGNORED", ["tools/.venv", "tools/bin", "absent/dir"]):
+                tk.link_shared(wt)
+                tk.link_shared(wt)  # idempotent
+            self.assertTrue((wt / "tools" / "bin").is_symlink())
+            self.assertEqual((wt / "tools" / "bin").resolve(), (root / "tools" / "bin").resolve())
+            self.assertFalse((wt / "tools" / ".venv").is_symlink())
+            self.assertFalse((wt / "absent").exists())
+
+
 class RenderTest(unittest.TestCase):
     def test_tool_use_and_result_lines(self):
         line = '{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Bash","input":{"description":"Run the gate"}}]}}'

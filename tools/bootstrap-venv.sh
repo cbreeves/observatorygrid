@@ -4,7 +4,9 @@
 #   tools/bootstrap-venv.sh [--recreate]
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-VENV="$ROOT/tools/.venv"
+# Resolve symlinks: in a ticket worktree tools/.venv links to the main tree's venv, and pip writes
+# the path it was run with into every console script, which must not be the (temporary) worktree.
+VENV="$(realpath -m "$ROOT/tools/.venv")"
 REQ="$ROOT/tools/python-requirements.txt"
 if [ "${1:-}" = "--recreate" ]; then rm -rf "$VENV"; fi
 if [ ! -x "$VENV/bin/python" ]; then python3 -m venv "$VENV"; fi

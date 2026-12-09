@@ -192,12 +192,18 @@ def ensure_worktree(tid):
             git("worktree", "add", str(wt), branch, check=True)
         else:
             git("worktree", "add", "-b", branch, str(wt), "HEAD", check=True)
-        for rel in SHARED_IGNORED:
-            src, dst = ROOT / rel, wt / rel
-            if src.exists() and not dst.exists():
-                dst.parent.mkdir(parents=True, exist_ok=True)
-                dst.symlink_to(src)
+    link_shared(wt)
     return wt, branch
+
+
+def link_shared(wt):
+    """Symlink the main tree's gitignored tool directories into a worktree, where missing. Also called
+    before each CI run, so a worktree created before a tool was installed (e.g. tools/bin) still gets it."""
+    for rel in SHARED_IGNORED:
+        src, dst = ROOT / rel, wt / rel
+        if src.exists() and not dst.exists() and not dst.is_symlink():
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            dst.symlink_to(src)
 
 
 def remove_worktree(tid, branch):
@@ -274,6 +280,7 @@ CI_TIMEOUT = 90 * 60
 
 def run_ci(tid, wt):
     """tools/ci.sh in the worktree; output saved next to the run logs. Returns (ok, log path)."""
+    link_shared(wt)
     log = new_log(tid, "-ci").with_suffix(".log")
     with open(log, "w") as lf:
         try:
