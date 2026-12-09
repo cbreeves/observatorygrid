@@ -95,7 +95,9 @@ export default function RolesTab() {
       ? 'The admin role can never be deleted.'
       : withMembers.includes(r.name)
         ? 'This role still has members. Remove them from it first.'
-        : null;
+        : r.memberCount > 0
+          ? `This role has ${r.memberCount} member${r.memberCount === 1 ? '' : 's'}. Remove them from it first.`
+          : null;
 
   return (
     <section aria-labelledby="roles-h">
@@ -170,6 +172,9 @@ export default function RolesTab() {
                     }
                   >
                     <p>{r.description || <span className="muted">No description.</span>}</p>
+                    <p>
+                      Members: {r.memberCount}
+                    </p>
                     <p>
                       Permissions: {r.permissions.length ? names(r.permissions) : <span className="muted">none</span>}
                     </p>

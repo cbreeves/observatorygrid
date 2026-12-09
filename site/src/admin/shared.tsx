@@ -244,4 +244,5 @@ export interface RoleInfo {
   description: string;
   permissions: string[];
   protected: boolean;
+  memberCount: number;
 }
