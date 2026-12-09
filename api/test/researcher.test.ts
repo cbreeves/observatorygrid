@@ -5,6 +5,7 @@ import { GetCommand, QueryCommand, TransactWriteCommand } from '@aws-sdk/lib-dyn
 import type { DocClient } from '../src/lib/authz.ts';
 import { setUsageWriter } from '../src/lib/usage.ts';
 import { createHandler, OPEN_SK, type ResearcherDeps } from '../src/handlers/researcher.ts';
+import { validateApplication } from '../../shared/researcher-application.ts';
 
 type Item = Record<string, unknown>;
 
@@ -312,6 +313,23 @@ test('an invalid form is refused with every field\'s error', async () => {
   assert.equal(res.body.error, 'invalid_application');
   assert.deepEqual(res.body.fields, { orcid: 'invalid', links: 'invalid', nearTermGoals: 'too_short' });
   assert.equal(db.transactions, 0);
+});
+
+test('the API refuses and normalizes forms with the shared rules (shared/researcher-application.ts)', async () => {
+  // The same input through the handler and through the shared validator gives the same answer.
+  const bad = submission({ institutionKind: 'club', country: 'XX', links: ['https://a.example', 'https://a.example'] });
+  const expected = validateApplication(bad);
+  assert.equal(expected.ok, false);
+  const refused = await post(bad);
+  assert.equal(refused.status, 400);
+  assert.deepEqual(refused.body.fields, expected.ok ? undefined : expected.errors);
+
+  const good = submission({ orcid: ' 0000-0002-1694-233x ', department: '  ' });
+  const normalized = validateApplication(good);
+  assert.equal(normalized.ok, true);
+  const accepted = await post(good);
+  assert.equal(accepted.status, 201);
+  assert.deepEqual((accepted.body.current as Item).form, normalized.ok ? normalized.form : undefined);
 });
 
 test('a user already in researcher cannot apply', async () => {

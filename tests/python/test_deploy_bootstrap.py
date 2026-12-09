@@ -53,6 +53,7 @@ RESEARCHER_ROUTES = ["GET /api/researcher/application", "POST /api/researcher/ap
                      "PUT /api/researcher/application", "POST /api/researcher/application/withdraw"]
 REVIEW_ROUTES = ["GET /api/researcher-applications", "GET /api/researcher-applications/{id}",
                  "POST /api/researcher-applications/{id}/decision",
+                 "POST /api/researcher-applications/{id}/email-preview",
                  "PUT /api/researcher-applications/{id}/resubmission"]
 
 USER = {"Username": "user-1", "Attributes": [{"Name": "sub", "Value": "sub-123"},

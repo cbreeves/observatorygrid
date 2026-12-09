@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-import type { ApplicationForm } from './rules';
+import type { ApplicationForm } from '../../../shared/researcher-application';
 
 /** The form as typed: every value a string or a list of strings. Lives in component state only. */
 export interface Draft {

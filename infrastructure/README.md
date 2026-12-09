@@ -217,9 +217,10 @@ and says what to do. It reads the table name from the API stack's
    `PERM#researchers:review` with the role grant `admin → researchers:review`,
    and the four applicant routes `GET`, `POST` and `PUT /api/researcher/application`
    and `POST /api/researcher/application/withdraw` → `authenticated`, and the
-   four review routes `GET /api/researcher-applications`,
+   five review routes `GET /api/researcher-applications`,
    `GET /api/researcher-applications/{id}`,
-   `POST /api/researcher-applications/{id}/decision` and
+   `POST /api/researcher-applications/{id}/decision`,
+   `POST /api/researcher-applications/{id}/email-preview` and
    `PUT /api/researcher-applications/{id}/resubmission` → `researchers:review`
    (`docs/design/researcher-applications.md` §4, §5);
 3. adds the user to `admin`, sets their `tokensValidAfter` to now, writes an

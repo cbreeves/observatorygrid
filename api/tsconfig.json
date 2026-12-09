@@ -12,5 +12,5 @@
     "noEmit": true,
     "skipLibCheck": true
   },
-  "include": ["src", "test", "build.mjs"]
+  "include": ["src", "test", "build.mjs", "../shared"]
 }

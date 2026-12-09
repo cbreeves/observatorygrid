@@ -6,7 +6,7 @@ import type { Draft } from './formState';
 import {
   INSTITUTION_KINDS, LIMITS, OBSERVATION_KINDS, POSITIONS, RESEARCH_AREAS, validateApplication,
   type FieldErrors,
-} from './rules';
+} from '../../../shared/researcher-application';
 import { RESEARCHER_NOTICE } from '../legal/researcherNotice';
 import { CheckField, Field, FieldGroup, Group, Stack } from '../ui';
 

@@ -3,18 +3,19 @@
 import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import { ApiError } from '../auth/api';
 import { useAuth } from '../auth/AuthContext';
-import { INSTITUTION_KINDS, OBSERVATION_KINDS, POSITIONS, RESEARCH_AREAS, type ApplicationForm } from '../researcher/rules';
+import { INSTITUTION_KINDS, OBSERVATION_KINDS, POSITIONS, RESEARCH_AREAS, type ApplicationForm } from '../../../shared/researcher-application';
 import { CheckField, Field, FieldGroup, Group, Stack, Toolbar } from '../ui';
 import { announceDecision } from '../components/PendingCount';
 import {
   DEFAULT_DAYS,
+  PREVIEW_DELAY_MS,
   dateText,
-  emailPreview,
   isObserverField,
   storedTermsText,
   termsText,
   waiting,
   type Detail,
+  type EmailPreview,
   type QueuePage,
   type ResubmissionChoice,
   type Status,
@@ -135,9 +136,38 @@ function Decisions({ app }: { app: Summary }) {
 
 type Choice = 'approve' | 'reject';
 
-function DecisionPanel({ detail, origin, onDone, onConflict, send }: {
+/**
+ * The email the drafted decision would send, rendered by the API (researcher-email.ts), so the site keeps
+ * no copy of its wording. Asked for PREVIEW_DELAY_MS after the last change to the draft; a reply to an
+ * older draft is dropped.
+ */
+function useEmailPreview(id: string, draft: Record<string, unknown>, send: (method: string, path: string, body: unknown) => Promise<unknown>) {
+  const [preview, setPreview] = useState<EmailPreview | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const key = JSON.stringify(draft);
+  useEffect(() => {
+    let current = true;
+    const timer = setTimeout(() => {
+      send('POST', `/researcher-applications/${encodeURIComponent(id)}/email-preview`, JSON.parse(key))
+        .then((p) => {
+          if (!current) return;
+          setPreview(p as EmailPreview);
+          setError(null);
+        })
+        .catch((err: unknown) => {
+          if (current) setError(errorText(err));
+        });
+    }, PREVIEW_DELAY_MS);
+    return () => {
+      current = false;
+      clearTimeout(timer);
+    };
+  }, [id, key, send]);
+  return { preview, error };
+}
+
+function DecisionPanel({ detail, onDone, onConflict, send }: {
   detail: Detail;
-  origin: string;
   onDone(): void;
   onConflict(message: string): void;
   send(method: string, path: string, body: unknown): Promise<unknown>;
@@ -190,7 +220,17 @@ function DecisionPanel({ detail, origin, onDone, onConflict, send }: {
     });
   };
 
-  const email = emailPreview({ decision: choice, name: who === 'The applicant' ? '' : who, origin, choice: resub, days: daysOk ? days : DEFAULT_DAYS, message, now });
+  // While the days field is out of range the preview uses the default; the button is disabled anyway.
+  const draft =
+    choice === 'approve'
+      ? { decision: 'approve' }
+      : {
+          decision: 'reject',
+          resubmission: resub,
+          ...(resub === 'after_days' ? { days: daysOk ? days : DEFAULT_DAYS } : {}),
+          ...(message.trim() ? { message } : {}),
+        };
+  const { preview: email, error: previewError } = useEmailPreview(app.id, draft, send);
 
   return (
     <form
@@ -228,8 +268,16 @@ function DecisionPanel({ detail, origin, onDone, onConflict, send }: {
         </Field>
         <details className="review-preview">
           <summary>Preview of the email to the applicant</summary>
-          <p className="hint">Subject: {email.subject}</p>
-          <pre className="review-email">{email.text}</pre>
+          {previewError ? (
+            <ErrorNote error={previewError} />
+          ) : email ? (
+            <>
+              <p className="hint">Subject: {email.subject}</p>
+              <pre className="review-email">{email.text}</pre>
+            </>
+          ) : (
+            <p className="muted">Loading the preview…</p>
+          )}
         </details>
       </Group>
       {dialog}
@@ -369,7 +417,6 @@ function DetailView({ id, onChanged }: { id: string; onChanged(): void }) {
   const app = detail.application;
   const sinceRejection = detail.changedSinceLastRejection;
   const account = detail.account;
-  const origin = window.location.origin;
 
   return (
     <Stack gap={5} className="review-detail">
@@ -452,7 +499,7 @@ function DetailView({ id, onChanged }: { id: string; onChanged(): void }) {
       {app.mine ? (
         <p className="muted">This is your own application, so someone else has to decide it.</p>
       ) : app.status === 'pending' ? (
-        <DecisionPanel detail={detail} origin={origin} send={send} onDone={changed} onConflict={conflict} />
+        <DecisionPanel detail={detail} send={send} onDone={changed} onConflict={conflict} />
       ) : app.status === 'rejected' ? (
         <ChangeTerms detail={detail} send={send} onDone={changed} onConflict={conflict} />
       ) : null}

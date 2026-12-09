@@ -299,6 +299,7 @@ const queue = (query?: Record<string, string>, opts: CallOpts = {}) => call('GET
 const detail = (id: string, opts: CallOpts = {}) => call('GET /api/researcher-applications/{id}', undefined, { ...opts, id });
 const decide = (id: string, body: unknown, opts: CallOpts = {}) => call('POST /api/researcher-applications/{id}/decision', body, { ...opts, id });
 const terms = (id: string, body: unknown, opts: CallOpts = {}) => call('PUT /api/researcher-applications/{id}/resubmission', body, { ...opts, id });
+const preview = (id: string, body: unknown, opts: CallOpts = {}) => call('POST /api/researcher-applications/{id}/email-preview', body, { ...opts, id });
 
 const NEAR = 'Time-series photometry of short-period eclipsing binaries to refine their ephemerides, with a 0.4 m telescope.';
 
@@ -367,6 +368,7 @@ test('every review route requires researchers:review in code, even for an admin'
     await detail('app-1', without),
     await decide('app-1', { decision: 'approve', version: 1 }, without),
     await terms('app-1', { resubmission: 'edit' }, without),
+    await preview('app-1', { decision: 'approve' }, without),
   ];
   for (const res of responses) {
     assert.equal(res.status, 403, res.raw);
@@ -977,6 +979,101 @@ test('email: no email is sent when the decision fails', async () => {
   cognito.fail = 'AdminAddUserToGroup';
   await decide('app-1', { decision: 'approve', version: 1 });
   assert.equal(sent.length, 0);
+});
+
+// ------------------------------------------------------------ email preview (T-051)
+
+/** Commands that read; the preview must issue nothing else. */
+const READS = /^(get|query:.*|cognito:AdminGetUser|cognito:AdminListGroupsForUser)$/;
+
+test('email preview: each decision type renders the email that decision sends, word for word', async () => {
+  const drafts: Item[] = [
+    { decision: 'approve' },
+    { decision: 'reject', resubmission: 'edit', message: '  Please add your ORCID iD.\r\nThanks.  ' },
+    { decision: 'reject', resubmission: 'edit' },
+    { decision: 'reject', resubmission: 'after_days', days: 10 },
+    { decision: 'reject', resubmission: 'after_days' },
+    { decision: 'reject', resubmission: 'banned', message: 'Not a research use.' },
+  ];
+  for (const [i, draft] of drafts.entries()) {
+    db.apps = [];
+    pending();
+    const res = await preview('app-1', draft);
+    assert.equal(res.status, 200, res.raw);
+    assert.deepEqual(Object.keys(res.body).sort(), ['subject', 'text']);
+    const decided = await decide('app-1', { ...draft, version: 1 });
+    assert.equal(decided.body.emailSent, true, decided.raw);
+    assert.deepEqual(res.body, { subject: mail(i).subject, text: mail(i).text }, JSON.stringify(draft));
+  }
+  assert.ok(String((await preview('app-1', { decision: 'reject', resubmission: 'after_days', days: 10 })).body.text).includes('You can apply again from 2026-12-19:'));
+});
+
+test('email preview: no side effects (nothing written, sent, counted, audited or logged)', async () => {
+  const app = pending();
+  const before = structuredClone(db.apps);
+  for (const draft of [{ decision: 'approve', note: 'SECRET-NOTE', version: 1 }, { decision: 'reject', resubmission: 'banned', message: 'M' }]) {
+    const res = await preview('app-1', draft);
+    assert.equal(res.status, 200, res.raw);
+    assert.ok(!res.raw.includes('SECRET-NOTE'));
+  }
+  assert.deepEqual(db.apps, before);
+  assert.equal(appItem(app).status, 'pending');
+  assert.deepEqual(db.authz, []);
+  assert.deepEqual(sent, []);
+  // The middleware counts every request (api#<route>#2xx); no researcher event is counted.
+  assert.deepEqual(usage.filter((u) => !u.startsWith('api#')), []);
+  assert.deepEqual(errors, []);
+  assert.deepEqual(cognito.calls.filter((c) => !/^Admin(Get|ListGroupsFor)User$/.test(c.name)), []);
+  assert.ok(db.log.every((c) => READS.test(c)), db.log.join());
+});
+
+test('email preview: the applicant\'s name from their profile, else as stored, else none', async () => {
+  pending();
+  assert.ok(String((await preview('app-1', { decision: 'approve' })).body.text).startsWith('Hello Ada Lovelace,\n'));
+  db.profiles = [{ sub: APPLICANT, givenName: 'Augusta', email: 'ada@example.test' }];
+  assert.ok(String((await preview('app-1', { decision: 'approve' })).body.text).startsWith('Hello Augusta,\n'));
+  db.profiles = [{ sub: APPLICANT, email: 'ada@example.test' }];
+  assert.ok(String((await preview('app-1', { decision: 'approve' })).body.text).startsWith('Hello,\n'));
+  db.profiles = [];
+  assert.ok(String((await preview('app-1', { decision: 'approve' })).body.text).startsWith('Hello Ada Lovelace,\n'));
+});
+
+test('email preview: the researchers flag off is 404; without researchers:review it is 403', async () => {
+  pending();
+  const off = await preview('app-1', { decision: 'approve' }, { features: '' });
+  assert.equal(off.status, 404, off.raw);
+  assert.equal(off.body.error, 'not_found');
+  const forbidden = await preview('app-1', { decision: 'approve' }, { permissions: ['authenticated', 'admin'] });
+  assert.equal(forbidden.status, 403, forbidden.raw);
+  assert.deepEqual(db.log, []);
+});
+
+test('email preview: an unknown id is 404, a malformed one 400', async () => {
+  pending();
+  const unknown = await preview('no-such-app', { decision: 'approve' });
+  assert.equal(unknown.status, 404, unknown.raw);
+  assert.equal(unknown.body.error, 'not_found');
+  const malformed = await preview('../app-1', { decision: 'approve' });
+  assert.equal(malformed.status, 400, malformed.raw);
+  assert.equal(malformed.body.error, 'invalid_id');
+});
+
+test('email preview: the draft is validated as a decision is', async () => {
+  pending();
+  const cases: [Item, string][] = [
+    [{}, 'invalid_decision'],
+    [{ decision: 'maybe' }, 'invalid_decision'],
+    [{ decision: 'reject' }, 'invalid_resubmission'],
+    [{ decision: 'reject', resubmission: 'after_days', days: 0 }, 'invalid_days'],
+    [{ decision: 'reject', resubmission: 'edit', days: 3 }, 'invalid_days'],
+    [{ decision: 'reject', resubmission: 'edit', message: 'x'.repeat(MAX_MESSAGE + 1) }, 'invalid_message'],
+    [{ decision: 'approve', message: 'Welcome' }, 'invalid_message'],
+  ];
+  for (const [body, error] of cases) {
+    const res = await preview('app-1', body);
+    assert.equal(res.status, 400, `${JSON.stringify(body)}: ${res.raw}`);
+    assert.equal(res.body.error, error, JSON.stringify(body));
+  }
 });
 
 // ------------------------------------------------------------ audited or undone (authorization.md §12)

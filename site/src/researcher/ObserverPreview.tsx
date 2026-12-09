@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import type { ReactNode } from 'react';
-import { INSTITUTION_KINDS, OBSERVATION_KINDS, POSITIONS, RESEARCH_AREAS, type ApplicationForm } from './rules';
+import { INSTITUTION_KINDS, OBSERVATION_KINDS, POSITIONS, RESEARCH_AREAS, type ApplicationForm } from '../../../shared/researcher-application';
 import { countryName } from './countries';
 import { OBSERVER_VISIBLE_FIELDS } from '../legal/researcherNotice';
 

@@ -80,6 +80,7 @@ BOOTSTRAP_RESEARCHER_ROUTES = ["GET /api/researcher/application", "POST /api/res
 # Researcher applications, review routes (same design, §4, §5): their own permission, granted to admin.
 BOOTSTRAP_REVIEW_ROUTES = ["GET /api/researcher-applications", "GET /api/researcher-applications/{id}",
                            "POST /api/researcher-applications/{id}/decision",
+                           "POST /api/researcher-applications/{id}/email-preview",
                            "PUT /api/researcher-applications/{id}/resubmission"]
 # Cognito groups (roles) the bootstrap creates, with their descriptions.
 BOOTSTRAP_GROUPS = {
