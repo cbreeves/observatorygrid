@@ -2,7 +2,7 @@
 id: T-039
 title: Shell, researcher views, Usage tab and reading pages onto the UI primitives
 milestone: M6 UI density
-status: todo
+status: done
 depends: [T-036]
 size: M
 model: sonnet
@@ -31,10 +31,10 @@ Design: `docs/design/ui.md` §3 (reading pages: 15px, 1.6), §4, §5 and the `/d
 - Narrow-screen layouts (desktop only, `docs/design/ui.md` §3).
 
 ## Acceptance criteria
-- [ ] Shell, `/researcher` views, Usage tab and reading pages use the tokens and primitives as in Scope 1–4.
-- [ ] Reading pages use 15px/1.6; app screens 14px.
-- [ ] `lint:css` passes; tests in Scope 6 pass.
-- [ ] `tools/ci.sh` passes.
+- [x] Shell, `/researcher` views, Usage tab and reading pages use the tokens and primitives as in Scope 1–4.
+- [x] Reading pages use 15px/1.6; app screens 14px.
+- [x] `lint:css` passes; tests in Scope 6 pass.
+- [x] `tools/ci.sh` passes.
 
 ## Verify
 ```bash
@@ -47,3 +47,7 @@ tools/ci.sh
 -
 
 ## Progress log
+- 2026-12-09: Shell: header, account area and footer are `Cluster`s, left-nav list is a `Stack`, nav items are `--row-h` tall, topbar/sidebar on the 48px/14rem tokens, compact footer; narrow-screen media queries deleted. `/researcher` views use `PageHeader`/`Stack`/`Group` (withdraw and retry actions in the group footer); `readonly-copy` and the observer preview are compact label/value grids; `ResearcherStatusLine` is a `Group`. Usage tab: `Stack` of `Group`s, window/bucket/refresh controls in `Toolbar`s, tables use the `.table` primitive (the section headings are now the Groups' h2 rather than h3). Reading pages (`.post`, `.legal`, `.landing`, not found): 15px/1.6, max width 72ch, paragraph/list/heading spacing on tokens, headings on the scale, compact tables. Removed unused `.usage-bar/-section/-controls`, `.topnav`/`.account` flex rules.
+  - Tests: added `site/src/components/shell.test.tsx` (nav in Cluster/Stack) and a Usage Toolbar/Group test in `usage.test.tsx`. No existing test was changed.
+  - Verify: `npm --prefix site run lint:css` pass; `npm --prefix site test` 159 passed; `tools/ci.sh` CI OK.
+  - Deviation: `.page` max-width left at 34rem (forms, T-037's area); only reading pages widened.

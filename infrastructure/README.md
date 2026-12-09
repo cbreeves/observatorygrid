@@ -277,7 +277,10 @@ not count down).
   authorization data is seeded, every protected route, `/api/profile`
   included, is denied. The authorizer result is not cached by default
   (`AuthorizerCacheSeconds=0`). Raising it also requires adding
-  `$context.routeKey` to the authorizer's identity sources.
+  `$context.routeKey` to the authorizer's identity sources. A feature-flag or
+  route-requirement change takes that cache TTL plus about 10 s (each function
+  instance re-checks the configuration version at most every 10 s) to reach a
+  signed-in caller.
 - State-changing auth routes require an `x-og-request` header and a matching
   `Origin`, on top of `SameSite=Lax`.
 - Two-factor authentication is optional TOTP (authenticator apps) for

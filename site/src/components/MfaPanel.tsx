@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from 'react';
 import QRCode from 'qrcode';
 import { ApiError, apiFetch, type Profile } from '../auth/api';
+import { Field, Group } from '../ui';
 
 type Step = 'idle' | 'enroll' | 'disable';
 
@@ -27,13 +28,12 @@ export default function MfaPanel({ profile, onChange }: { profile: Profile; onCh
 
   if (profile.provider !== 'Cognito') {
     return (
-      <section className="panel">
-        <h2>Two-factor authentication</h2>
+      <Group title="Two-factor authentication">
         <p>
           You sign in with {profile.provider === 'SignInWithApple' ? 'Apple' : profile.provider}, so two-factor
           authentication is managed in that account&rsquo;s security settings.
         </p>
-      </section>
+      </Group>
     );
   }
 
@@ -87,40 +87,24 @@ export default function MfaPanel({ profile, onChange }: { profile: Profile; onCh
     });
   };
 
-  return (
-    <section className="panel">
-      <h2>Two-factor authentication</h2>
-
-      {step === 'idle' && (
-        <>
-          <p>
-            {profile.mfaEnabled
-              ? 'On. Signing in with your password also needs a code from your authenticator app.'
-              : 'Off. Add a code from an authenticator app (such as 1Password, Google Authenticator, or Authy) to every sign-in.'}
-          </p>
-          {notice && <p className="info" role="status">{notice}</p>}
-          {error && <p className="error" role="alert">{error}</p>}
-          {profile.mfaEnabled ? (
-            <button className="button button-quiet" type="button" disabled={busy} onClick={() => { setCode(''); setStep('disable'); }}>
-              Turn off
-            </button>
-          ) : (
-            <button className="button" type="button" disabled={busy} onClick={startEnroll}>
-              {busy ? 'Starting…' : 'Set up authenticator app'}
-            </button>
-          )}
-        </>
-      )}
-
-      {step === 'enroll' && enrollment && (
-        <form className="form" onSubmit={confirmEnroll}>
+  if (step === 'enroll' && enrollment) {
+    return (
+      <form onSubmit={confirmEnroll}>
+        <Group
+          title="Two-factor authentication"
+          actions={
+            <>
+              <button className="button" type="submit" disabled={busy}>{busy ? 'Verifying…' : 'Turn on'}</button>
+              <button className="button button-quiet" type="button" onClick={reset}>Cancel</button>
+            </>
+          }
+        >
           <p>1. Scan this QR code with your authenticator app.</p>
           <img className="qr" src={enrollment.qr} alt="QR code for your authenticator app" width={192} height={192} />
-          <p className="hint">
+          <p className="field-hint">
             Can&rsquo;t scan it? Enter this key instead: <code className="secret">{grouped(enrollment.secret)}</code>
           </p>
-          <label>
-            2. Enter the 6-digit code the app shows
+          <Field id="mfa-enroll-code" label="2. Enter the 6-digit code the app shows">
             <input
               required
               autoFocus
@@ -131,24 +115,30 @@ export default function MfaPanel({ profile, onChange }: { profile: Profile; onCh
               value={code}
               onChange={(e) => setCode(e.target.value)}
             />
-          </label>
+          </Field>
           {error && <p className="error" role="alert">{error}</p>}
-          <div className="actions">
-            <button className="button" type="submit" disabled={busy}>{busy ? 'Verifying…' : 'Turn on'}</button>
-            <button className="button button-quiet" type="button" onClick={reset}>Cancel</button>
-          </div>
-        </form>
-      )}
+        </Group>
+      </form>
+    );
+  }
 
-      {step === 'disable' && (
-        <form className="form" onSubmit={confirmDisable}>
+  if (step === 'disable') {
+    return (
+      <form onSubmit={confirmDisable}>
+        <Group
+          title="Two-factor authentication"
+          actions={
+            <>
+              <button className="button" type="submit" disabled={busy}>{busy ? 'Turning off…' : 'Turn off'}</button>
+              <button className="button button-quiet" type="button" onClick={reset}>Cancel</button>
+            </>
+          }
+        >
           <p>To turn off two-factor authentication, confirm your password and a current code.</p>
-          <label>
-            Password
+          <Field id="mfa-disable-password" label="Password">
             <input required type="password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} />
-          </label>
-          <label>
-            Authentication code
+          </Field>
+          <Field id="mfa-disable-code" label="Authentication code">
             <input
               required
               inputMode="numeric"
@@ -158,14 +148,35 @@ export default function MfaPanel({ profile, onChange }: { profile: Profile; onCh
               value={code}
               onChange={(e) => setCode(e.target.value)}
             />
-          </label>
+          </Field>
           {error && <p className="error" role="alert">{error}</p>}
-          <div className="actions">
-            <button className="button" type="submit" disabled={busy}>{busy ? 'Turning off…' : 'Turn off'}</button>
-            <button className="button button-quiet" type="button" onClick={reset}>Cancel</button>
-          </div>
-        </form>
-      )}
-    </section>
+        </Group>
+      </form>
+    );
+  }
+
+  return (
+    <Group
+      title="Two-factor authentication"
+      actions={
+        profile.mfaEnabled ? (
+          <button className="button button-quiet" type="button" disabled={busy} onClick={() => { setCode(''); setStep('disable'); }}>
+            Turn off
+          </button>
+        ) : (
+          <button className="button" type="button" disabled={busy} onClick={startEnroll}>
+            {busy ? 'Starting…' : 'Set up authenticator app'}
+          </button>
+        )
+      }
+    >
+      <p>
+        {profile.mfaEnabled
+          ? 'On. Signing in with your password also needs a code from your authenticator app.'
+          : 'Off. Add a code from an authenticator app (such as 1Password, Google Authenticator, or Authy) to every sign-in.'}
+      </p>
+      {notice && <p className="info" role="status">{notice}</p>}
+      {error && <p className="error" role="alert">{error}</p>}
+    </Group>
   );
 }

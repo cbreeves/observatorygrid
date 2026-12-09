@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import { useState } from 'react';
 import { useAuth } from '../auth/AuthContext';
+import { CheckField, FieldGroup, Group, Stack } from '../ui';
 import { CheckList, Code, ErrorNote, useAdmin, useConfirm, useLoad, type RoleInfo } from './shared';
 
 type FlagState = 'off' | 'roles' | 'everyone';
@@ -107,90 +108,95 @@ export default function FeaturesTab() {
 
   return (
     <section aria-labelledby="features-h">
-      <h2 id="features-h">Features</h2>
-      <p className="muted">Turn a feature off, on for chosen roles (a beta), or on for everyone. Changes take effect within about 10 seconds.</p>
-      <ErrorNote error={data.error} />
-      {notice && <p role="status">{notice}</p>}
-      {data.loading && !data.data && <p className="muted">Loading…</p>}
-      {data.data && (
-        <>
-          <ul className="admin-cards">
-            {data.data.flags.map((f) => {
-              const d = draftOf(f);
-              const unchanged = d.state === f.state && (d.state !== 'roles' || d.roles.join(' ') === f.roles.join(' '));
-              const invalid = d.state === 'roles' && d.roles.length === 0;
-              const blocked = !f.everyoneAllowed ? (f.everyoneBlockedReason ?? 'Not allowed yet.') : null;
-              return (
-                <li key={f.name} className="panel" aria-label={f.name}>
-                  <h3>
-                    <Code>{f.name}</Code>
-                  </h3>
-                  <p>{f.description}</p>
-                  <p>
-                    Current state: <strong>{describe(f.state, f.roles)}</strong>
-                  </p>
-                  <p className="hint">
-                    {lastChange(f)}. Removed with ticket <Code>{f.removeWith}</Code>.
-                  </p>
-                  <fieldset className="admin-checks">
-                    <legend>State of {f.name}</legend>
-                    {(['off', 'roles', 'everyone'] as const).map((s) => (
-                      <label key={s} className="checkbox">
-                        <input
-                          type="radio"
-                          name={`state-${f.name}`}
-                          checked={d.state === s}
-                          disabled={s === 'everyone' && !f.everyoneAllowed}
-                          onChange={() => setDraft(f, { state: s })}
+      <Stack gap={5}>
+        <h2 id="features-h">Features</h2>
+        <p className="muted">Turn a feature off, on for chosen roles (a beta), or on for everyone. </p>
+        <p className="muted">Changes reach everyone within about 10 seconds.</p>
+        <ErrorNote error={data.error} />
+        {notice && <p role="status">{notice}</p>}
+        {data.loading && !data.data && <p className="muted">Loading…</p>}
+        {data.data && (
+          <>
+            <Stack as="ul" gap={5} className="admin-cards">
+              {data.data.flags.map((f) => {
+                const d = draftOf(f);
+                const unchanged = d.state === f.state && (d.state !== 'roles' || d.roles.join(' ') === f.roles.join(' '));
+                const invalid = d.state === 'roles' && d.roles.length === 0;
+                const blocked = !f.everyoneAllowed ? (f.everyoneBlockedReason ?? 'Not allowed yet.') : null;
+                return (
+                  <li key={f.name} aria-label={f.name}>
+                    <Group
+                      title={<Code>{f.name}</Code>}
+                      actions={
+                        <>
+                          <button className="button" type="button" disabled={unchanged || invalid} onClick={() => review(f)} aria-label={`Review change to ${f.name}`}>
+                            Review change…
+                          </button>
+                          {invalid && <span className="hint">Choose at least one role.</span>}
+                        </>
+                      }
+                    >
+                      <p>{f.description}</p>
+                      <p>
+                        Current state: <strong>{describe(f.state, f.roles)}</strong>
+                      </p>
+                      <p className="hint">
+                        {lastChange(f)}. Removed with ticket <Code>{f.removeWith}</Code>.
+                      </p>
+                      <FieldGroup legend={`State of ${f.name}`} id={`state-${f.name}`} hint={blocked && `Everyone is unavailable: ${blocked}`}>
+                        {(['off', 'roles', 'everyone'] as const).map((s) => (
+                          <CheckField key={s} label={s === 'off' ? 'Off' : s === 'roles' ? 'Chosen roles' : 'Everyone'}>
+                            <input
+                              type="radio"
+                              name={`state-${f.name}`}
+                              checked={d.state === s}
+                              disabled={s === 'everyone' && !f.everyoneAllowed}
+                              onChange={() => setDraft(f, { state: s })}
+                            />
+                          </CheckField>
+                        ))}
+                      </FieldGroup>
+                      {d.state === 'roles' && (
+                        <CheckList
+                          legend={`Roles for ${f.name}`}
+                          options={data.data!.roles.map((r) => ({ name: r.name }))}
+                          selected={d.roles}
+                          onChange={(roles) => setDraft(f, { roles })}
                         />
-                        <span>{s === 'off' ? 'Off' : s === 'roles' ? 'Chosen roles' : 'Everyone'}</span>
-                      </label>
-                    ))}
-                    {blocked && <span className="hint">Everyone is unavailable: {blocked}</span>}
-                  </fieldset>
-                  {d.state === 'roles' && (
-                    <CheckList
-                      legend={`Roles for ${f.name}`}
-                      options={data.data!.roles.map((r) => ({ name: r.name }))}
-                      selected={d.roles}
-                      onChange={(roles) => setDraft(f, { roles })}
-                    />
-                  )}
-                  <div className="actions">
-                    <button className="button" type="button" disabled={unchanged || invalid} onClick={() => review(f)} aria-label={`Review change to ${f.name}`}>
-                      Review change…
-                    </button>
-                    {invalid && <span className="hint">Choose at least one role.</span>}
-                  </div>
-                </li>
-              );
-            })}
-          </ul>
-          {data.data.stale.length > 0 && (
-            <>
-              <h3>Stale states</h3>
-              <p className="muted">These flags are no longer declared in code. Their stored state has no effect.</p>
-              <ul className="admin-cards">
-                {data.data.stale.map((s) => (
-                  <li key={s.name} className="panel" aria-label={`stale ${s.name}`}>
-                    <h4>
-                      <Code>{s.name}</Code>
-                    </h4>
-                    <p>
-                      {describe(s.state, s.roles)}. <span className="hint">{lastChange(s)}.</span>
-                    </p>
-                    <button className="button button-quiet" type="button" onClick={() => removeStale(s)} aria-label={`Delete ${s.name}`}>
-                      Delete
-                    </button>
+                      )}
+                    </Group>
                   </li>
-                ))}
-              </ul>
-            </>
-          )}
-        </>
-      )}
+                );
+              })}
+            </Stack>
+            {data.data.stale.length > 0 && (
+              <Stack gap={3}>
+                <h3>Stale states</h3>
+                <p className="muted">These flags are no longer declared in code. Their stored state has no effect.</p>
+                <Stack as="ul" gap={5} className="admin-cards">
+                  {data.data.stale.map((s) => (
+                    <li key={s.name} aria-label={`stale ${s.name}`}>
+                      <Group
+                        title={<Code>{s.name}</Code>}
+                        actions={
+                          <button className="button button-secondary" type="button" onClick={() => removeStale(s)} aria-label={`Delete ${s.name}`}>
+                            Delete
+                          </button>
+                        }
+                      >
+                        <p>
+                          {describe(s.state, s.roles)}. <span className="hint">{lastChange(s)}.</span>
+                        </p>
+                      </Group>
+                    </li>
+                  ))}
+                </Stack>
+              </Stack>
+            )}
+          </>
+        )}
+      </Stack>
       {dialog}
     </section>
   );
 }
-

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import { NavLink } from 'react-router';
-import { Cluster } from '../ui';
+import { Cluster, Stack } from '../ui';
 import { useAccessState } from './access';
 import { visibleItems, type NavItem, type NavPlace } from './nav';
 
@@ -28,13 +28,13 @@ export function LeftNav() {
   if (items.length === 0) return null;
   return (
     <nav className="leftnav" aria-label="App">
-      <ul>
+      <Stack as="ul" gap={1}>
         {items.map((i) => (
           <li key={i.id}>
             <NavLink to={i.to} className={active}>{i.label}</NavLink>
           </li>
         ))}
-      </ul>
+      </Stack>
     </nav>
   );
 }

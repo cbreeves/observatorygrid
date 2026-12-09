@@ -6,6 +6,7 @@ import { ApiError, apiFetch } from '../auth/api';
 import CommsNotice from '../components/CommsNotice';
 import LegalNotice from '../components/LegalNotice';
 import SocialButtons from '../components/SocialButtons';
+import { Field, Group, Stack } from '../ui';
 
 type Step = 'details' | 'confirm';
 
@@ -77,54 +78,53 @@ export default function Register() {
       <h1>Create your account</h1>
 
       {step === 'details' ? (
-        <>
+        <Stack gap={4}>
           <SocialButtons />
-          <form className="form" onSubmit={submitDetails} noValidate={false}>
-            <div className="row">
-              <label>
-                First name
+          <form onSubmit={submitDetails} noValidate={false}>
+            <Group actions={<button className="button" type="submit" disabled={busy}>{busy ? 'Creating account…' : 'Create account'}</button>}>
+              <Field id="register-given-name" label="First name">
                 <input required maxLength={100} autoComplete="given-name" value={form.givenName} onChange={update('givenName')} />
-              </label>
-              <label>
-                Last name
+              </Field>
+              <Field id="register-family-name" label="Last name">
                 <input required maxLength={100} autoComplete="family-name" value={form.familyName} onChange={update('familyName')} />
-              </label>
-            </div>
-            <label>
-              Email
-              <input required type="email" maxLength={254} autoComplete="email" value={form.email} onChange={update('email')} />
-            </label>
-            <label>
-              Password
-              <input
-                required
-                type="password"
-                minLength={12}
-                maxLength={256}
-                autoComplete="new-password"
-                value={form.password}
-                onChange={update('password')}
-                aria-describedby="password-hint"
-              />
-              <span id="password-hint" className="hint">At least 12 characters, with upper- and lowercase letters and a number.</span>
-            </label>
-            {error && <p className="error" role="alert">{error}</p>}
-            <button className="button" type="submit" disabled={busy}>{busy ? 'Creating account…' : 'Create account'}</button>
+              </Field>
+              <Field id="register-email" label="Email">
+                <input required type="email" maxLength={254} autoComplete="email" value={form.email} onChange={update('email')} />
+              </Field>
+              <Field id="register-password" label="Password" hint="At least 12 characters, with upper- and lowercase letters and a number.">
+                <input
+                  required
+                  type="password"
+                  minLength={12}
+                  maxLength={256}
+                  autoComplete="new-password"
+                  value={form.password}
+                  onChange={update('password')}
+                />
+              </Field>
+              {error && <p className="error" role="alert">{error}</p>}
+            </Group>
           </form>
-        </>
+        </Stack>
       ) : (
-        <form className="form" onSubmit={submitCode}>
-          <p>
-            We sent a verification code to {destination ?? form.email}. Enter it below to finish registering.
-          </p>
-          <label>
-            Verification code
-            <input required inputMode="numeric" autoComplete="one-time-code" maxLength={16} value={code} onChange={(e) => setCode(e.target.value)} />
-          </label>
-          {error && <p className="error" role="alert">{error}</p>}
-          {info && <p className="info" role="status">{info}</p>}
-          <button className="button" type="submit" disabled={busy}>{busy ? 'Confirming…' : 'Confirm and sign in'}</button>
-          <button className="link-button" type="button" onClick={resend} disabled={busy}>Send a new code</button>
+        <form onSubmit={submitCode}>
+          <Group
+            actions={
+              <>
+                <button className="button" type="submit" disabled={busy}>{busy ? 'Confirming…' : 'Confirm and sign in'}</button>
+                <button className="link-button" type="button" onClick={resend} disabled={busy}>Send a new code</button>
+              </>
+            }
+          >
+            <p>
+              We sent a verification code to {destination ?? form.email}. Enter it below to finish registering.
+            </p>
+            <Field id="register-code" label="Verification code">
+              <input required inputMode="numeric" autoComplete="one-time-code" maxLength={16} value={code} onChange={(e) => setCode(e.target.value)} />
+            </Field>
+            {error && <p className="error" role="alert">{error}</p>}
+            {info && <p className="info" role="status">{info}</p>}
+          </Group>
         </form>
       )}
 

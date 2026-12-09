@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import { useState, type FormEvent } from 'react';
 import { ApiError } from '../auth/api';
+import { Cluster, Field, Group, Stack, Toolbar } from '../ui';
 import { CheckList, Code, ErrorNote, GuardedButton, diff, names, useAdmin, useConfirm, useLoad, type PermissionInfo, type RoleInfo } from './shared';
 
 export default function RolesTab() {
@@ -94,86 +95,96 @@ export default function RolesTab() {
       ? 'The admin role can never be deleted.'
       : withMembers.includes(r.name)
         ? 'This role still has members. Remove them from it first.'
-        : null;
+        : r.memberCount > 0
+          ? `This role has ${r.memberCount} member${r.memberCount === 1 ? '' : 's'}. Remove them from it first.`
+          : null;
 
   return (
     <section aria-labelledby="roles-h">
-      <h2 id="roles-h">Roles</h2>
-      <ErrorNote error={data.error} />
-      {data.loading && !data.data && <p className="muted">Loading…</p>}
-      {data.data && (
-        <ul className="admin-cards">
-          {data.data.roles.map((r) => (
-            <li key={r.name} className="panel">
-              <h3>
-                <Code>{r.name}</Code>
-              </h3>
-              {editing?.name === r.name ? (
-                <form
-                  className="form"
-                  onSubmit={(e) => {
-                    e.preventDefault();
-                    save(r);
-                  }}
-                >
-                  <label>
-                    Description of {r.name}
-                    <input value={draftDescription} onChange={(e) => setDraftDescription(e.target.value)} maxLength={500} />
-                  </label>
-                  <CheckList
-                    legend={`Permissions of ${r.name}`}
-                    options={data.data!.permissions}
-                    selected={draftPermissions}
-                    onChange={setDraftPermissions}
-                    locked={r.name === 'admin' ? { admin: 'the admin role must keep it' } : {}}
-                  />
-                  <div className="actions">
-                    <button className="button" type="submit" disabled={!draftDescription.trim()}>
-                      Review changes…
-                    </button>
-                    <button className="button button-quiet" type="button" onClick={() => setEditing(null)}>
-                      Cancel
-                    </button>
-                  </div>
-                </form>
-              ) : (
-                <>
-                  <p>{r.description || <span className="muted">No description.</span>}</p>
-                  <p>
-                    Permissions: {r.permissions.length ? names(r.permissions) : <span className="muted">none</span>}
-                  </p>
-                  <div className="admin-row-actions">
-                    <button className="button button-quiet" type="button" onClick={() => startEdit(r)} aria-label={`Edit ${r.name}`}>
-                      Edit
-                    </button>
-                    <GuardedButton reason={deleteReason(r)} onClick={() => remove(r)} aria-label={`Delete ${r.name}`}>
-                      Delete
-                    </GuardedButton>
-                  </div>
-                </>
-              )}
-            </li>
-          ))}
-        </ul>
-      )}
-
-      <form className="form admin-create" onSubmit={create}>
-        <h3>Create a role</h3>
-        <label>
-          Name
-          <input value={name} onChange={(e) => setName(e.target.value)} maxLength={128} autoComplete="off" />
-          <span className="hint">Letters, digits, “.”, “_” or “-”.</span>
-        </label>
-        <label>
-          Description
-          <input value={description} onChange={(e) => setDescription(e.target.value)} maxLength={500} />
-        </label>
-        <div className="actions">
-          <button className="button" type="submit" disabled={!name.trim() || !description.trim()}>
-            Create…
-          </button>
-        </div>
-      </form>
+      <Stack gap={5}>
+        <h2 id="roles-h">Roles</h2>
+        <form onSubmit={create} aria-label="Create a role">
+          <Toolbar>
+            <label className="toolbar-field">
+              Name
+              <input className="control" value={name} onChange={(e) => setName(e.target.value)} maxLength={128} autoComplete="off" />
+            </label>
+            <label className="toolbar-field">
+              Description
+              <input className="control" value={description} onChange={(e) => setDescription(e.target.value)} maxLength={500} />
+            </label>
+            <button className="button" type="submit" disabled={!name.trim() || !description.trim()}>
+              Create…
+            </button>
+            <span className="hint">Letters, digits, “.”, “_” or “-”.</span>
+          </Toolbar>
+        </form>
+        <ErrorNote error={data.error} />
+        {data.loading && !data.data && <p className="muted">Loading…</p>}
+        {data.data && (
+          <Stack as="ul" gap={5} className="admin-cards">
+            {data.data.roles.map((r) => (
+              <li key={r.name}>
+                {editing?.name === r.name ? (
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      save(r);
+                    }}
+                  >
+                    <Group
+                      title={<Code>{r.name}</Code>}
+                      actions={
+                        <>
+                          <button className="button" type="submit" disabled={!draftDescription.trim()}>
+                            Review changes…
+                          </button>
+                          <button className="button button-secondary" type="button" onClick={() => setEditing(null)}>
+                            Cancel
+                          </button>
+                        </>
+                      }
+                    >
+                      <Field label="Description" id={`role-desc-${r.name}`}>
+                        <input value={draftDescription} onChange={(e) => setDraftDescription(e.target.value)} maxLength={500} aria-label={`Description of ${r.name}`} />
+                      </Field>
+                      <CheckList
+                        legend={`Permissions of ${r.name}`}
+                        options={data.data!.permissions}
+                        selected={draftPermissions}
+                        onChange={setDraftPermissions}
+                        locked={r.name === 'admin' ? { admin: 'the admin role must keep it' } : {}}
+                      />
+                    </Group>
+                  </form>
+                ) : (
+                  <Group
+                    title={<Code>{r.name}</Code>}
+                    actions={
+                      <Cluster gap={2}>
+                        <button className="button button-secondary" type="button" onClick={() => startEdit(r)} aria-label={`Edit ${r.name}`}>
+                          Edit
+                        </button>
+                        <GuardedButton className="button button-secondary" reason={deleteReason(r)} onClick={() => remove(r)} aria-label={`Delete ${r.name}`}>
+                          Delete
+                        </GuardedButton>
+                      </Cluster>
+                    }
+                  >
+                    <p>{r.description || <span className="muted">No description.</span>}</p>
+                    <p>
+                      Members: {r.memberCount}
+                    </p>
+                    <p>
+                      Permissions: {r.permissions.length ? names(r.permissions) : <span className="muted">none</span>}
+                    </p>
+                  </Group>
+                )}
+              </li>
+            ))}
+          </Stack>
+        )}
+      </Stack>
       {dialog}
     </section>
   );

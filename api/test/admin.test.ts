@@ -183,6 +183,7 @@ class FakeCognito implements Sender {
   groups = new Map<string, { description: string; members: string[] }>();
   /** Username -> user. */
   users = new Map<string, FakeUser>();
+  memberPageSize = 60;
   calls: string[] = [];
   inputs: Item[] = [];
   fail: Record<string, string> = {};
@@ -281,9 +282,15 @@ class FakeCognito implements Sender {
         return {};
       case 'ListUsersInGroupCommand':
         if (!group) throw awsError('ResourceNotFoundException');
-        return {
-          Users: group.members.slice(0, (input.Limit as number) ?? 60).map((u) => ({ Username: u, Attributes: this.attributes(u) })),
-        };
+        {
+          // Pages of at most `pageSize` members, so the NextToken loop is exercised.
+          const size = Math.min((input.Limit as number) ?? 60, this.memberPageSize);
+          const i = input.NextToken ? Number(input.NextToken) : 0;
+          return {
+            Users: group.members.slice(i, i + size).map((u) => this.cognitoUser(u)),
+            NextToken: i + size < group.members.length ? String(i + size) : undefined,
+          };
+        }
       default:
         throw new Error(`unexpected Cognito command ${name}`);
     }
@@ -701,10 +708,19 @@ test('GET roles lists Cognito groups (all pages) with their permissions', async 
   const r = await call('GET /api/admin/roles');
   assert.equal(r.status, 200);
   assert.deepEqual(r.body.roles, [
-    { name: 'admin', description: 'Administrators', permissions: ['admin'], protected: true },
-    { name: 'empty', description: 'Nobody yet', permissions: [], protected: false },
-    { name: 'observers', description: 'Observers', permissions: ['observations:submit'], protected: false },
+    { name: 'admin', description: 'Administrators', permissions: ['admin'], protected: true, memberCount: 1 },
+    { name: 'empty', description: 'Nobody yet', permissions: [], protected: false, memberCount: 0 },
+    { name: 'observers', description: 'Observers', permissions: ['observations:submit'], protected: false, memberCount: 1 },
   ]);
+});
+
+test('GET roles counts members across pages of ListUsersInGroup', async () => {
+  cognito.groups.get('observers')!.members.push('u2-name', 'google_u4');
+  cognito.memberPageSize = 2;
+  const r = await call('GET /api/admin/roles');
+  const counts = Object.fromEntries(r.body.roles.map((x: { name: string; memberCount: number }) => [x.name, x.memberCount]));
+  assert.deepEqual(counts, { admin: 1, empty: 0, observers: 3 });
+  assert.ok(cognito.calls.filter((c) => c === 'ListUsersInGroupCommand').length >= 4); // admin, empty, and two pages of observers
 });
 
 test('POST roles creates a Cognito group with a description, and audits it', async () => {
@@ -1111,6 +1127,29 @@ test('GET audit refuses a bad month, limit or cursor', async () => {
   assert.equal(r.body.error, 'invalid_cursor');
 });
 
+test('GET audit returns a people map: each sub once, null for unknown, nothing for pseudonyms', async () => {
+  const put = (i: number, actorSub: string, targetSub?: string) =>
+    table.put({ pk: 'AUDIT#2026-11', sk: `2026-11-0${i}T00:00:00.000Z#id${i}`, at: `2026-11-0${i}`, actorSub, action: 'x', target: 't', ...(targetSub ? { targetSub } : {}) });
+  put(1, ADMIN_SUB, 'u2');
+  put(2, ADMIN_SUB, 'gone-sub');
+  put(3, 'deleted-user-1234', 'deleted-user-5678');
+  put(4, 'u3', 'u2');
+  table.pageSize = 100;
+  cognito.calls.length = 0;
+  cognito.inputs.length = 0;
+  const r = await call('GET /api/admin/audit', { query: { month: '2026-11' } });
+  assert.equal(r.status, 200);
+  assert.deepEqual(r.body.people, {
+    [ADMIN_SUB]: { name: 'Root', email: 'root@example.test' },
+    u2: { name: 'Ada', email: 'ada@example.test' },
+    u3: { name: null, email: 'adam@example.test' },
+    'gone-sub': null,
+  });
+  // One lookup per distinct real sub; pseudonyms are never looked up.
+  assert.equal(cognito.calls.length, 4);
+  assert.ok(cognito.inputs.every((i) => !String(i.Filter).includes('deleted-user-')));
+});
+
 // ------------------------------------------------------------ users
 
 const NOW_SECONDS = Math.floor(NOW / 1000);
@@ -1157,6 +1196,7 @@ test('GET users/{sub} returns groups, direct and effective permissions, and MFA 
     status: 'CONFIRMED',
     enabled: true,
     roles: ['observers'],
+    providerGroups: [],
     directPermissions: ['observations:submit'],
     effectivePermissions: ['authenticated', 'observations:submit', 'telescopes:manage'],
     mfa: { enabled: false, methods: [], preferred: null },
@@ -1813,4 +1853,135 @@ test('POST users/{sub}/signout: if completing the entry fails, the sign-out stay
   assert.equal(entry.status, 'pending');
   assert.equal(entry.action, 'user.signout');
   assertLoggedWithout('still pending', 'bea@example.test', 'google_u4');
+});
+
+
+// ------------------------------------------------------------ provider groups (T-042)
+
+const FB = 'pool_Facebook';
+
+test('GET roles leaves out Cognito provider groups', async () => {
+  cognito.groups.set(FB, { description: 'Facebook', members: ['u3-name'] });
+  cognito.groups.set('pool_Google', { description: 'Google', members: [] });
+  const r = await call('GET /api/admin/roles');
+  assert.equal(r.status, 200);
+  assert.deepEqual((r.body.roles as { name: string }[]).map((x) => x.name), ['admin', 'empty', 'observers']);
+});
+
+test('GET users/{sub} returns provider groups separately from roles', async () => {
+  cognito.groups.set(FB, { description: 'Facebook', members: ['u3-name'] });
+  const r = await call('GET /api/admin/users/{sub}', { path: { sub: 'u3' } });
+  assert.equal(r.status, 200);
+  assert.deepEqual(r.body.roles, ['observers']);
+  assert.deepEqual(r.body.providerGroups, [FB]);
+});
+
+test('PUT users/{sub}/roles never removes a provider group, and leaves it out of the audit', async () => {
+  cognito.groups.set(FB, { description: 'Facebook', members: ['u3-name'] });
+  cognito.groups.set('researchers', { description: 'Research', members: [] });
+  // Omitting the provider group (as a UI that does not show it would) must not drop it.
+  const r = await call('PUT /api/admin/users/{sub}/roles', { path: { sub: 'u3' }, body: { roles: ['researchers'] } });
+  assert.equal(r.status, 200);
+  assert.deepEqual(r.body, { sub: 'u3', roles: ['researchers'] });
+  assert.deepEqual(cognito.groupsOf('u3-name'), [FB, 'researchers']);
+  assert.ok(!cognito.calls.some((c, i) => c === 'AdminRemoveUserFromGroupCommand' && cognito.inputs[i].GroupName === FB));
+  const entry = lastAudit();
+  assert.deepEqual(entry.before, { roles: ['observers'] });
+  assert.deepEqual(entry.after, { roles: ['researchers'] });
+});
+
+test('PUT users/{sub}/roles ignores a provider group the user already has, and refuses adding one', async () => {
+  cognito.groups.set(FB, { description: 'Facebook', members: ['u3-name'] });
+  cognito.groups.set('pool_Google', { description: 'Google', members: [] });
+  const same = await call('PUT /api/admin/users/{sub}/roles', { path: { sub: 'u3' }, body: { roles: ['observers', FB] } });
+  assert.equal(same.status, 200);
+  assert.deepEqual(same.body, { sub: 'u3', roles: ['observers'] });
+  const add = await call('PUT /api/admin/users/{sub}/roles', { path: { sub: 'u3' }, body: { roles: ['observers', 'pool_Google'] } });
+  assert.equal(add.status, 400);
+  assert.equal(add.body.error, 'provider_group');
+  assert.deepEqual(cognito.groupsOf('u3-name'), ['observers', FB]);
+});
+
+test('role create, describe, delete and permissions refuse provider-group names', async () => {
+  cognito.groups.set(FB, { description: 'Facebook', members: [] });
+  const before = cognito.calls.length;
+  const results = [
+    await call('POST /api/admin/roles', { body: { name: 'pool_Apple', description: 'x' } }),
+    await call('PATCH /api/admin/roles/{role}', { path: { role: FB }, body: { description: 'x' } }),
+    await call('DELETE /api/admin/roles/{role}', { path: { role: FB } }),
+    await call('PUT /api/admin/roles/{role}/permissions', { path: { role: FB }, body: { grant: [] } }),
+  ];
+  for (const r of results) {
+    assert.equal(r.status, 400);
+    assert.equal(r.body.error, 'provider_group');
+  }
+  assert.equal(cognito.calls.length, before);
+  assert.ok(cognito.groups.has(FB));
+  assert.equal(cognito.groups.has('pool_Apple'), false);
+});
+
+
+// ------------------------------------------------------------ social-only accounts can't be admins (T-047)
+
+const SOCIAL_MESSAGE = "bea@example.test signs in with Google only and can't set up two-factor authentication, which admin requires.";
+
+test('PUT users/{sub}/roles refuses the admin role for a social-only user', async () => {
+  const r = await call('PUT /api/admin/users/{sub}/roles', { path: { sub: 'u4' }, body: { roles: ['admin'] } });
+  assert.equal(r.status, 409);
+  assert.equal(r.body.error, 'social_only_admin');
+  assert.equal(r.body.message, SOCIAL_MESSAGE);
+  assert.deepEqual(cognito.groupsOf('google_u4'), []);
+  assertNoChange();
+});
+
+test('PUT users/{sub}/roles refuses a role whose grants include admin, naming the provider group', async () => {
+  cognito.groups.set('pool_Facebook', { description: 'Facebook', members: ['google_u4'] });
+  cognito.groups.set('ops', { description: 'Operations', members: [] });
+  table.put({ pk: 'ROLE#ops', sk: 'PERM#admin' });
+  const r = await call('PUT /api/admin/users/{sub}/roles', { path: { sub: 'u4' }, body: { roles: ['ops'] } });
+  assert.equal(r.status, 409);
+  assert.equal(r.body.error, 'social_only_admin');
+  assert.match(String(r.body.message), /signs in with Facebook only/);
+  assert.deepEqual(cognito.groupsOf('google_u4'), ['pool_Facebook']);
+  assertNoChange();
+});
+
+test('PUT users/{sub}/roles still allows a social-only user a role without admin, and a password user admin', async () => {
+  const ok = await call('PUT /api/admin/users/{sub}/roles', { path: { sub: 'u4' }, body: { roles: ['observers'] } });
+  assert.equal(ok.status, 200);
+  const admin = await call('PUT /api/admin/users/{sub}/roles', { path: { sub: 'u2' }, body: { roles: ['admin'] } });
+  assert.equal(admin.status, 200);
+});
+
+test('PUT users/{sub}/permissions refuses a direct admin grant for a social-only user, but not other grants', async () => {
+  const r = await call('PUT /api/admin/users/{sub}/permissions', { path: { sub: 'u4' }, body: { permissions: ['admin'] } });
+  assert.equal(r.status, 409);
+  assert.equal(r.body.error, 'social_only_admin');
+  assert.equal(r.body.message, SOCIAL_MESSAGE);
+  assertNoChange();
+  const ok = await call('PUT /api/admin/users/{sub}/permissions', { path: { sub: 'u4' }, body: { permissions: ['observations:submit'] } });
+  assert.equal(ok.status, 200);
+});
+
+test('PUT users/{sub}/permissions still allows a direct admin grant for a user who can enrol MFA', async () => {
+  const r = await call('PUT /api/admin/users/{sub}/permissions', { path: { sub: 'u2' }, body: { permissions: ['admin', 'observations:submit'] } });
+  assert.equal(r.status, 200);
+});
+
+test('PUT roles/{role}/permissions refuses adding admin to a role with social-only members, listing them by email', async () => {
+  cognito.groups.get('observers')!.members.push('google_u4');
+  const r = await call('PUT /api/admin/roles/{role}/permissions', { path: { role: 'observers' }, body: { permissions: ['admin', 'observations:submit'] } });
+  assert.equal(r.status, 409);
+  assert.equal(r.body.error, 'social_only_admin');
+  assert.match(String(r.body.message), /bea@example\.test/);
+  assert.doesNotMatch(String(r.body.message), /adam@example\.test/);
+  assertNoChange();
+});
+
+test('PUT roles/{role}/permissions allows adding admin to a role whose members can all enrol MFA, and other grants to a social role', async () => {
+  const ok = await call('PUT /api/admin/roles/{role}/permissions', { path: { role: 'observers' }, body: { permissions: ['admin', 'observations:submit'] } });
+  assert.equal(ok.status, 200);
+  cognito.groups.get('empty')!.members.push('google_u4');
+  const other = await call('PUT /api/admin/roles/{role}/permissions', { path: { role: 'empty' }, body: { permissions: ['telescopes:manage'] } });
+  assert.equal(other.status, 200);
 });

@@ -14,30 +14,7 @@
 }
 
 .admin-tabs {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--space-1);
-  margin-bottom: var(--space-5);
-  border-bottom: 1px solid var(--border);
-}
-
-.admin-tabs [role='tab'] {
-  height: var(--row-h);
-  padding: 0 var(--space-3);
-  border: 1px solid transparent;
-  border-bottom: none;
-  border-radius: var(--radius) var(--radius) 0 0;
-  background: none;
-  color: var(--text);
-  font: inherit;
-  font-size: var(--font-sm);
-  cursor: pointer;
-}
-
-.admin-tabs [role='tab'][aria-selected='true'] {
-  border-color: var(--border);
-  background: var(--selected-bg);
-  color: #fff;
+  margin-bottom: var(--space-4);
 }
 
 .admin-tabs [role='tab']:focus-visible,
@@ -51,6 +28,27 @@
   cursor: not-allowed;
 }
 
+.admin :is(h2, h3, h4, p, ul, ol, dl) {
+  margin: 0;
+}
+
+.admin h2:not(.group-title, .dialog-title) {
+  font-size: var(--font-xl);
+}
+
+.admin h3,
+.admin h4 {
+  font-size: var(--font-lg);
+}
+
+.toolbar-field {
+  display: inline-flex;
+  gap: var(--space-2);
+  align-items: center;
+  font-size: var(--font-sm);
+}
+
+/* The Usage tab's tables. */
 .admin-table {
   width: 100%;
   border-collapse: collapse;
@@ -90,60 +88,23 @@
   list-style: none;
 }
 
-.admin-cards > li {
-  margin-bottom: var(--space-4);
-}
-
-.admin-unmapped {
-  border-color: var(--danger);
-}
-
 .admin-flag {
   color: var(--danger);
   font-size: var(--font-xs);
   text-transform: uppercase;
 }
 
-.admin-row-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--space-2) var(--space-4);
-  align-items: flex-start;
-}
-
 .guarded {
   display: inline-flex;
-  flex-direction: column;
-  gap: var(--space-1);
-  max-width: 14rem;
-}
-
-.admin-create,
-.admin-search {
-  max-width: 34rem;
-  margin: var(--space-5) 0;
-}
-
-.admin-checks {
-  display: grid;
-  gap: var(--space-1);
-  padding: var(--space-3);
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-}
-
-.admin-checks legend {
-  padding: 0 var(--space-1);
-  color: var(--heading);
-  font-weight: 600;
-}
-
-.admin .checkbox {
-  display: flex;
-  flex-direction: row;
-  align-items: baseline;
   gap: var(--space-2);
-  font-weight: 400;
+  align-items: center;
+  max-width: 24rem;
+}
+
+.admin-user-head {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
 }
 
 .admin-dl {
@@ -160,57 +121,19 @@
   padding-left: var(--space-5);
 }
 
-.admin-audit li {
-  margin-bottom: var(--space-2);
+.admin-audit li + li {
+  margin-top: var(--space-2);
 }
 
 .admin-audit pre {
   overflow-x: auto;
 }
 
-.admin-backdrop {
-  position: fixed;
-  inset: 0;
-  z-index: 50;
-  display: flex;
-  justify-content: center;
-  align-items: center;
-  padding: var(--space-4);
-  background: rgb(0 0 0 / 60%);
-}
-
-.admin-dialog {
-  width: 100%;
-  max-width: 32rem;
-  max-height: 90vh;
-  overflow-y: auto;
-  padding: var(--space-4) var(--space-5);
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  background: var(--sidebar-bg);
-}
-
-.admin-dialog h2 {
-  margin-top: 0;
-  color: var(--heading);
-  font-size: var(--font-xl);
+.admin-effects {
+  padding-left: var(--space-5);
 }
 
 /* ------------------------------------------------------------ Researchers tab */
-
-.review-form fieldset {
-  margin: 0 0 var(--space-4);
-  padding: var(--space-2) var(--space-3);
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-}
-
-.review-form textarea {
-  display: block;
-  width: 100%;
-  min-height: 5rem;
-  font: inherit;
-}
 
 .review-days {
   width: 5rem;
