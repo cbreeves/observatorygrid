@@ -1,7 +1,7 @@
 import { test, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import type { APIGatewayProxyEventV2 } from 'aws-lambda';
-import { AdminAddUserToGroupCommand, AdminGetUserCommand, AdminListGroupsForUserCommand } from '@aws-sdk/client-cognito-identity-provider';
+import { AdminAddUserToGroupCommand, AdminGetUserCommand, AdminListGroupsForUserCommand, AdminRemoveUserFromGroupCommand } from '@aws-sdk/client-cognito-identity-provider';
 import { GetCommand, QueryCommand, TransactWriteCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb';
 import { AuthzStore, type DocClient } from '../src/lib/authz.ts';
 import { setUsageWriter } from '../src/lib/usage.ts';
@@ -183,7 +183,12 @@ class FakeCognito {
     if (this.missing) throw awsError('UserNotFoundException');
     const username = String(input.Username);
     if (cmd instanceof AdminAddUserToGroupCommand) {
-      this.groups.set(username, [...(this.groups.get(username) ?? []), String(input.GroupName)]);
+      const groups = this.groups.get(username) ?? [];
+      if (!groups.includes(String(input.GroupName))) this.groups.set(username, [...groups, String(input.GroupName)]);
+      return {};
+    }
+    if (cmd instanceof AdminRemoveUserFromGroupCommand) {
+      this.groups.set(username, (this.groups.get(username) ?? []).filter((g) => g !== input.GroupName));
       return {};
     }
     if (cmd instanceof AdminGetUserCommand) {
@@ -214,6 +219,7 @@ let clock: number;
 let errors: unknown[][];
 let sent: { input: Item }[];
 let sendFails: boolean;
+let waits: number[];
 const originalError = console.error;
 
 beforeEach(() => {
@@ -223,6 +229,7 @@ beforeEach(() => {
   errors = [];
   sent = [];
   sendFails = false;
+  waits = [];
   clock = Date.parse(NOW);
   process.env.USAGE_TABLE = 'usage';
   setUsageWriter(async ({ sk, n }) => {
@@ -248,6 +255,7 @@ function deps(): ResearcherDeps {
     userPoolId: 'pool',
     authzTable: 'authz',
     store: new AuthzStore({ db: db.client, table: 'authz', clock: () => clock }),
+    wait: async (ms) => void waits.push(ms),
     mailer: {
       client: {
         send: async (cmd: unknown) => {
@@ -538,7 +546,7 @@ test('approve: Cognito group, then tokensValidAfter, then the decision with its 
   // The order of the steps.
   const steps = db.log.filter((s) => ['cognito:AdminAddUserToGroup', 'update', 'transact'].includes(s));
   assert.deepEqual(steps, ['cognito:AdminAddUserToGroup', 'update', 'transact']);
-  assert.deepEqual(cognito.calls[0], { name: 'AdminAddUserToGroup', input: { UserPoolId: 'pool', Username: 'ada-username', GroupName: 'researcher' } });
+  assert.deepEqual(cognito.calls.find((c) => c.name === 'AdminAddUserToGroup'), { name: 'AdminAddUserToGroup', input: { UserPoolId: 'pool', Username: 'ada-username', GroupName: 'researcher' } });
   assert.deepEqual(db.find(PK, 'META', 'authz'), { pk: PK, sk: 'META', tokensValidAfter: Math.floor(Date.parse(NOW) / 1000) });
 
   const item = appItem(app);
@@ -736,8 +744,26 @@ test('the applicant resubmitting while the reviewer decides: the decision is ref
   assert.deepEqual(decisionItems(app), []);
 });
 
-test('an approval that loses to a rejection after the role was added says so, and is logged', async () => {
+test('an approval that loses to a rejection after the role was added removes the role again', async () => {
   const app = pending();
+  db.beforeTransact = () => {
+    db.beforeTransact = undefined;
+    Object.assign(appItem(app), { status: 'rejected', statusKey: 'rejected', resubmission: { option: 'edit' } });
+    db.apps = db.apps.filter((i) => i.sk !== OPEN_SK);
+  };
+  const res = await decide('app-1', { decision: 'approve', version: 1 });
+  assert.equal(res.status, 409, res.raw);
+  assert.equal(res.body.error, 'conflict');
+  assert.deepEqual(cognito.groups.get('ada-username'), []);
+  assert.equal(appItem(app).status, 'rejected');
+  assert.deepEqual(auditEntries(), []);
+  assert.deepEqual(waits, [], 'a lost race is not retried');
+  assert.ok(!usage.includes('event#researcher.approved'));
+});
+
+test('an approval that loses to a rejection, and whose role cannot be removed again, says so and is logged', async () => {
+  const app = pending();
+  cognito.fail = 'AdminRemoveUserFromGroup';
   db.beforeTransact = () => {
     db.beforeTransact = undefined;
     Object.assign(appItem(app), { status: 'rejected', statusKey: 'rejected', resubmission: { option: 'edit' } });
@@ -951,4 +977,86 @@ test('email: no email is sent when the decision fails', async () => {
   cognito.fail = 'AdminAddUserToGroup';
   await decide('app-1', { decision: 'approve', version: 1 });
   assert.equal(sent.length, 0);
+});
+
+// ------------------------------------------------------------ audited or undone (authorization.md §12)
+
+/** Makes the next `times` decision transactions fail with a non-conflict error. */
+function failTransactions(times: number) {
+  let left = times;
+  db.beforeTransact = () => {
+    if (left-- > 0) throw awsError('ProvisionedThroughputExceededException');
+  };
+}
+
+const RETRIES = [500, 1500];
+
+test('approve: a decision write that fails once is retried, and recorded once', async () => {
+  const app = pending();
+  failTransactions(1);
+  const res = await decide('app-1', { decision: 'approve', version: 1 });
+  assert.equal(res.status, 200, res.raw);
+  assert.equal(appItem(app).status, 'approved');
+  assert.equal(auditEntries().length, 1);
+  assert.deepEqual(waits, [500]);
+  assert.deepEqual(cognito.groups.get('ada-username'), ['researcher']);
+});
+
+test('approve: a decision write that keeps failing removes the role again (not_applied)', async () => {
+  const app = pending();
+  failTransactions(3);
+  const res = await decide('app-1', { decision: 'approve', version: 1 });
+  assert.equal(res.status, 500, res.raw);
+  assert.equal(res.body.error, 'not_applied');
+  assert.match(String(res.body.message), /Nothing changed/);
+  assert.deepEqual(cognito.groups.get('ada-username'), []);
+  assert.equal(appItem(app).status, 'pending');
+  assert.deepEqual(auditEntries(), []);
+  assert.deepEqual(waits, RETRIES);
+  assert.ok(!usage.includes('event#researcher.approved'));
+  assert.deepEqual(sent, [], 'no decision email');
+});
+
+test('approve: a tokensValidAfter write that keeps failing removes the role again (not_applied)', async () => {
+  const app = pending();
+  const real = db.send.bind(db);
+  db.send = async (cmd: unknown) => {
+    if (cmd instanceof UpdateCommand) throw awsError('ProvisionedThroughputExceededException');
+    return real(cmd);
+  };
+  const res = await decide('app-1', { decision: 'approve', version: 1 });
+  assert.equal(res.status, 500, res.raw);
+  assert.equal(res.body.error, 'not_applied');
+  assert.deepEqual(cognito.groups.get('ada-username'), []);
+  assert.equal(appItem(app).status, 'pending');
+  assert.ok(!db.log.includes('transact'), 'no decision without tokensValidAfter');
+  assert.deepEqual(waits, RETRIES);
+});
+
+test('approve: if removing the role again fails, it is logged and reported (partially_applied)', async () => {
+  const app = pending();
+  failTransactions(3);
+  cognito.fail = 'AdminRemoveUserFromGroup';
+  const res = await decide('app-1', { decision: 'approve', version: 1 });
+  assert.equal(res.status, 500, res.raw);
+  assert.equal(res.body.error, 'partially_applied');
+  assert.match(String(res.body.message), /Users tab/);
+  assert.deepEqual(cognito.groups.get('ada-username'), ['researcher']);
+  assert.equal(appItem(app).status, 'pending');
+  assert.deepEqual(auditEntries(), []);
+  const logged = JSON.stringify(errors);
+  assert.ok(logged.includes('not undone') && logged.includes(APPLICANT), 'logged with the sub');
+  assert.ok(!logged.includes('ada-username') && !logged.includes('ada@example.test'), 'no username or email logged');
+});
+
+test('approve: an applicant who already held the role keeps it when the decision cannot be recorded', async () => {
+  const app = pending();
+  cognito.groups.set('ada-username', ['researcher']);
+  failTransactions(3);
+  const res = await decide('app-1', { decision: 'approve', version: 1 });
+  assert.equal(res.status, 500, res.raw);
+  assert.equal(res.body.error, 'not_applied');
+  assert.deepEqual(cognito.groups.get('ada-username'), ['researcher']);
+  assert.ok(!cognito.calls.some((c) => c.name === 'AdminAddUserToGroup' || c.name === 'AdminRemoveUserFromGroup'));
+  assert.equal(appItem(app).status, 'pending');
 });

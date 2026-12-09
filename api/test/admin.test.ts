@@ -87,16 +87,20 @@ class FakeTable {
 
   transact(ops: Item[]) {
     assert.ok(ops.length <= 100);
-    const check = (key: Item, condition: unknown) => {
+    const check = (key: Item, condition: unknown, body: Item) => {
       if (!condition) return;
-      const exists = this.find(key.pk, key.sk) !== undefined;
-      if (condition === 'attribute_exists(pk)' ? !exists : condition === 'attribute_not_exists(pk)' ? exists : true) {
-        throw awsError('TransactionCanceledException');
-      }
+      const item = this.find(key.pk, key.sk);
+      const exists = item !== undefined;
+      // "#name = :value", as completeAudit uses it.
+      const eq = /^(#\w+) = (:\w+)$/.exec(String(condition));
+      const holds = eq
+        ? item?.[(body.ExpressionAttributeNames as Record<string, string>)[eq[1]]] === (body.ExpressionAttributeValues as Item)[eq[2]]
+        : condition === 'attribute_exists(pk)' ? exists : condition === 'attribute_not_exists(pk)' ? !exists : false;
+      if (!holds) throw awsError('TransactionCanceledException');
     };
     for (const op of ops) {
       const [kind, body] = Object.entries(op)[0] as [string, Item];
-      check(kind === 'Put' ? (body.Item as Item) : (body.Key as Item), body.ConditionExpression);
+      check(kind === 'Put' ? (body.Item as Item) : (body.Key as Item), body.ConditionExpression, body);
     }
     for (const op of ops) {
       const [kind, body] = Object.entries(op)[0] as [string, Item];
@@ -280,13 +284,17 @@ let apigw: FakeApiGateway;
 let handler: ReturnType<typeof createHandler>;
 let sessionsDeleted: string[];
 let env: Record<string, string | undefined>;
+let waits: number[];
+let errors: unknown[][];
 
 const realLog = console.log;
 const realError = console.error;
 
 beforeEach(() => {
   console.log = () => {};
-  console.error = () => {};
+  errors = [];
+  console.error = (...args: unknown[]) => void errors.push(args);
+  waits = [];
   table = new FakeTable();
   cognito = new FakeCognito();
   apigw = new FakeApiGateway();
@@ -307,6 +315,7 @@ beforeEach(() => {
     // Each call (here and in the store) moves a millisecond on, so audit entries are ordered.
     clock: () => clock++,
     env,
+    wait: async (ms) => void waits.push(ms),
   };
   handler = createHandler(() => deps);
 
@@ -1088,7 +1097,7 @@ test('POST users/{sub}/revoke sets tokensValidAfter to now, with an audit entry'
   assert.deepEqual(sessionsDeleted, []);
 });
 
-test('POST users/{sub}/signout signs out of Cognito, deletes every session and ends current tokens', async () => {
+test('POST users/{sub}/signout audits first (pending), signs out of Cognito, deletes every session, ends current tokens, completes the entry', async () => {
   const r = await call('POST /api/admin/users/{sub}/signout', { path: { sub: 'u4' } });
   assert.equal(r.status, 200);
   assert.deepEqual(r.body, { sub: 'u4', signedOut: true });
@@ -1096,9 +1105,20 @@ test('POST users/{sub}/signout signs out of Cognito, deletes every session and e
   assert.equal(cognito.inputs[cognito.calls.indexOf('AdminUserGlobalSignOutCommand')].Username, 'google_u4');
   assert.deepEqual(sessionsDeleted, ['u4']);
   assert.equal(tokensValidAfter('u4'), NOW_SECONDS);
-  const entry = lastAudit();
+  // Two transactions: the pending entry, then its completion with tokensValidAfter.
+  assert.equal(table.transactions.length, 2);
+  const [first, second] = table.transactions;
+  const put = first.find((op) => op.Put)!.Put as Item;
+  assert.equal((put.Item as Item).status, 'pending', 'written as pending before the sign-out');
+  assert.ok(second.some((op) => ((op.Update as Item | undefined)?.Key as Item | undefined)?.pk === 'USER#u4'), 'tokensValidAfter with the completion');
+  const [entry] = table.audit();
+  assert.equal(table.audit().length, 1);
   assert.equal(entry.action, 'user.signout');
   assert.equal(entry.targetSub, 'u4');
+  assert.equal(entry.actorSub, ADMIN_SUB);
+  assert.equal(entry.status, 'done');
+  assert.equal(table.version, 7);
+  assert.equal((await call('GET /api/admin/audit')).body.entries[0].status, 'done');
 });
 
 test('POST users/{sub}/signout refuses signing yourself out through the admin API', async () => {
@@ -1110,12 +1130,15 @@ test('POST users/{sub}/signout refuses signing yourself out through the admin AP
   assertNoChange();
 });
 
-test('POST users/{sub}/signout: a Cognito failure stops before the sessions are deleted', async () => {
+test('POST users/{sub}/signout: a Cognito failure stops before the sessions are deleted, and the entry says it failed', async () => {
   cognito.fail.AdminUserGlobalSignOutCommand = 'TooManyRequestsException';
   const r = await call('POST /api/admin/users/{sub}/signout', { path: { sub: 'u4' } });
   assert.equal(r.status, 500);
   assert.deepEqual(sessionsDeleted, []);
-  assertNoChange();
+  assert.equal(tokensValidAfter('u4'), undefined);
+  const [entry] = table.audit();
+  assert.equal(table.audit().length, 1);
+  assert.equal(entry.status, 'failed');
 });
 
 test('user changes appear in the audit log with their target sub', async () => {
@@ -1336,4 +1359,183 @@ test('flag changes appear in the audit log', async () => {
   assert.equal(r.body.entries[0].action, 'flag.set');
   assert.equal(r.body.entries[0].target, 'FLAG#usage-counting');
   assert.deepEqual(r.body.entries[0].after, { state: 'everyone', roles: [] });
+});
+
+// ------------------------------------------------------------ audited or undone (authorization.md §12)
+
+/** Makes the next `times` audited transactions fail; `then` runs at the first failure. */
+function failAuditedWrites(times: number, then?: () => void) {
+  const real = table.send.bind(table);
+  let left = times;
+  table.send = async (cmd: unknown) => {
+    if (cmd instanceof TransactWriteCommand && left > 0) {
+      left--;
+      then?.();
+      then = undefined;
+      throw awsError('ProvisionedThroughputExceededException');
+    }
+    return real(cmd);
+  };
+}
+
+const RETRIES = [500, 1500];
+
+function assertLoggedWithout(text: string, ...secrets: string[]) {
+  const logged = JSON.stringify(errors);
+  assert.ok(logged.includes(text), `logged: ${text}`);
+  for (const secret of secrets) assert.ok(!logged.includes(secret), `not logged: ${secret}`);
+}
+
+test('POST roles: an audit write that fails once is retried, and the role is recorded once', async () => {
+  failAuditedWrites(1);
+  const r = await call('POST /api/admin/roles', { body: { name: 'researchers', description: 'Research staff' } });
+  assert.equal(r.status, 201);
+  assert.ok(cognito.groups.has('researchers'));
+  assert.equal(table.audit().length, 1);
+  assert.equal(lastAudit().action, 'role.create');
+  assert.deepEqual(waits, [500]);
+});
+
+test('POST roles: an audit write that keeps failing deletes the group again (not_applied)', async () => {
+  failAuditedWrites(3);
+  const r = await call('POST /api/admin/roles', { body: { name: 'researchers', description: 'Research staff' } });
+  assert.equal(r.status, 500);
+  assert.equal(r.body.error, 'not_applied');
+  assert.match(String(r.body.message), /Nothing changed/);
+  assert.equal(cognito.groups.has('researchers'), false);
+  assert.ok(cognito.calls.includes('DeleteGroupCommand'));
+  assert.deepEqual(waits, RETRIES);
+  assertNoChange();
+});
+
+test('POST roles: if deleting the group again fails too, it is logged and reported (partially_applied)', async () => {
+  failAuditedWrites(3);
+  cognito.fail.DeleteGroupCommand = 'TooManyRequestsException';
+  const r = await call('POST /api/admin/roles', { body: { name: 'researchers', description: 'Research staff' } });
+  assert.equal(r.status, 500);
+  assert.equal(r.body.error, 'partially_applied');
+  assert.match(String(r.body.message), /"researchers".*delete it/);
+  assert.ok(cognito.groups.has('researchers'));
+  assertLoggedWithout('not undone', 'root@example.test');
+  assertNoChange();
+});
+
+test('PATCH roles/{role}: an audit write that fails once is retried, and recorded once', async () => {
+  failAuditedWrites(1);
+  const r = await call('PATCH /api/admin/roles/{role}', { path: { role: 'observers' }, body: { description: 'Amateur observers' } });
+  assert.equal(r.status, 200);
+  assert.equal(cognito.groups.get('observers')!.description, 'Amateur observers');
+  assert.equal(table.audit().length, 1);
+  assert.equal(lastAudit().action, 'role.describe');
+});
+
+test('PATCH roles/{role}: an audit write that keeps failing restores the description (not_applied)', async () => {
+  failAuditedWrites(3);
+  const r = await call('PATCH /api/admin/roles/{role}', { path: { role: 'observers' }, body: { description: 'Amateur observers' } });
+  assert.equal(r.status, 500);
+  assert.equal(r.body.error, 'not_applied');
+  assert.equal(cognito.groups.get('observers')!.description, 'Observers');
+  assert.equal(cognito.calls.filter((c) => c === 'UpdateGroupCommand').length, 2);
+  assertNoChange();
+});
+
+test('PATCH roles/{role}: if restoring the description fails, it is logged and reported (partially_applied)', async () => {
+  failAuditedWrites(3, () => {
+    cognito.fail.UpdateGroupCommand = 'TooManyRequestsException';
+  });
+  const r = await call('PATCH /api/admin/roles/{role}', { path: { role: 'observers' }, body: { description: 'Amateur observers' } });
+  assert.equal(r.status, 500);
+  assert.equal(r.body.error, 'partially_applied');
+  assert.match(String(r.body.message), /back to: "Observers"/);
+  assert.equal(cognito.groups.get('observers')!.description, 'Amateur observers');
+  assertLoggedWithout('not undone');
+  assertNoChange();
+});
+
+test('PUT users/{sub}/roles: an audit write that fails once is retried, and recorded once', async () => {
+  failAuditedWrites(1);
+  const r = await call('PUT /api/admin/users/{sub}/roles', { path: { sub: 'u3' }, body: { roles: ['empty'] } });
+  assert.equal(r.status, 200);
+  assert.deepEqual(cognito.groupsOf('u3-name'), ['empty']);
+  assert.equal(table.audit().length, 1);
+  assert.equal(lastAudit().action, 'user.roles.set');
+  assert.equal(tokensValidAfter('u3'), NOW_SECONDS);
+});
+
+test('PUT users/{sub}/roles: an audit write that keeps failing restores the groups (not_applied)', async () => {
+  failAuditedWrites(3);
+  const r = await call('PUT /api/admin/users/{sub}/roles', { path: { sub: 'u3' }, body: { roles: ['empty', 'admin'] } });
+  assert.equal(r.status, 500);
+  assert.equal(r.body.error, 'not_applied');
+  assert.deepEqual(cognito.groupsOf('u3-name'), ['observers']);
+  // Added roles are removed before removed ones are added back: less access first.
+  const undo = cognito.calls.slice(-3);
+  assert.deepEqual(undo, ['AdminRemoveUserFromGroupCommand', 'AdminRemoveUserFromGroupCommand', 'AdminAddUserToGroupCommand']);
+  assert.equal(tokensValidAfter('u3'), undefined);
+  assertNoChange();
+});
+
+test('PUT users/{sub}/roles: a partial Cognito failure whose audit write fails is undone too', async () => {
+  cognito.groups.set('researchers', { description: 'Research', members: [] });
+  cognito.failGroup = { command: 'AdminAddUserToGroupCommand', group: 'researchers', error: 'TooManyRequestsException' };
+  failAuditedWrites(3);
+  const r = await call('PUT /api/admin/users/{sub}/roles', { path: { sub: 'u3' }, body: { roles: ['empty', 'researchers'] } });
+  assert.equal(r.status, 500);
+  assert.equal(r.body.error, 'not_applied');
+  assert.deepEqual(cognito.groupsOf('u3-name'), ['observers']);
+  assertNoChange();
+});
+
+test('PUT users/{sub}/roles: if the undo fails, every step is still tried, then logged and reported (partially_applied)', async () => {
+  failAuditedWrites(3, () => {
+    cognito.fail.AdminAddUserToGroupCommand = 'TooManyRequestsException';
+  });
+  const r = await call('PUT /api/admin/users/{sub}/roles', { path: { sub: 'u3' }, body: { roles: ['empty'] } });
+  assert.equal(r.status, 500);
+  assert.equal(r.body.error, 'partially_applied');
+  assert.match(String(r.body.message), /roles of user u3 back to: observers/);
+  // "empty" was removed again; adding "observers" back failed.
+  assert.deepEqual(cognito.groupsOf('u3-name'), []);
+  assertLoggedWithout('add back to observers', 'adam@example.test', 'u3-name');
+  assertNoChange();
+});
+
+test('POST users/{sub}/signout: a pending entry that fails once is retried; one entry, completed', async () => {
+  failAuditedWrites(1);
+  const r = await call('POST /api/admin/users/{sub}/signout', { path: { sub: 'u4' } });
+  assert.equal(r.status, 200);
+  assert.equal(table.audit().length, 1);
+  assert.equal(table.audit()[0].status, 'done');
+  assert.deepEqual(waits, [500]);
+});
+
+test('POST users/{sub}/signout: if the pending entry cannot be written, nobody is signed out (not_applied)', async () => {
+  failAuditedWrites(3);
+  const r = await call('POST /api/admin/users/{sub}/signout', { path: { sub: 'u4' } });
+  assert.equal(r.status, 500);
+  assert.equal(r.body.error, 'not_applied');
+  assert.ok(!cognito.calls.includes('AdminUserGlobalSignOutCommand'));
+  assert.equal(cognito.users.get('google_u4')!.signedOut, undefined);
+  assert.deepEqual(sessionsDeleted, []);
+  assert.deepEqual(waits, RETRIES);
+  assertNoChange();
+});
+
+test('POST users/{sub}/signout: if completing the entry fails, the sign-out stays recorded as pending (partially_applied)', async () => {
+  const real = table.send.bind(table);
+  let transactions = 0;
+  table.send = async (cmd: unknown) => {
+    if (cmd instanceof TransactWriteCommand && ++transactions > 1) throw awsError('ProvisionedThroughputExceededException');
+    return real(cmd);
+  };
+  const r = await call('POST /api/admin/users/{sub}/signout', { path: { sub: 'u4' } });
+  assert.equal(r.status, 500);
+  assert.equal(r.body.error, 'partially_applied');
+  assert.match(String(r.body.message), /Sign out user u4 again/);
+  assert.equal(cognito.users.get('google_u4')!.signedOut, true);
+  const [entry] = table.audit();
+  assert.equal(table.audit().length, 1);
+  assert.equal(entry.status, 'pending');
+  assert.equal(entry.action, 'user.signout');
+  assertLoggedWithout('still pending', 'bea@example.test', 'google_u4');
 });

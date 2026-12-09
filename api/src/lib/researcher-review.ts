@@ -11,7 +11,10 @@
 // - Nobody decides, or changes the terms of, their own application, even an admin.
 // - Approval: Cognito AdminAddUserToGroup('researcher'), then tokensValidAfter
 //   (authorization.md §4.1), then the decision with its audit entry through
-//   writeWithAudit. If Cognito fails, nothing is recorded.
+//   writeWithAudit. If Cognito fails, nothing is recorded. If the writes after
+//   it fail (after retries) or lose a race, the role is removed again unless the
+//   applicant held it before or the application is approved anyway
+//   (authorization.md §12).
 // - Every decision and resubmission change is audited (action researcher.*,
 //   target APPLICATION#<id>, targetSub the applicant, so account erasure finds it).
 import type { APIGatewayProxyEventV2 } from 'aws-lambda';
@@ -19,6 +22,7 @@ import {
   AdminAddUserToGroupCommand,
   AdminGetUserCommand,
   AdminListGroupsForUserCommand,
+  AdminRemoveUserFromGroupCommand,
 } from '@aws-sdk/client-cognito-identity-provider';
 import { GetCommand, QueryCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb';
 import {
@@ -31,6 +35,7 @@ import {
   RESEARCHERS_REVIEW,
   type UserRecords,
 } from './applications.ts';
+import { auditOrUndo, retried, type Sleep } from './audit-guard.ts';
 import type { AuthzStore, DocClient, TransactItem } from './authz.ts';
 import { HttpError, json, type Result } from './http.ts';
 import type { Principal, Routes } from './middleware.ts';
@@ -55,6 +60,8 @@ export interface ReviewDeps {
   store: Pick<AuthzStore, 'writeWithAudit'>;
   /** Decision emails (SES). */
   mailer: Mailer;
+  /** Waits between retries of the approval's writes; setTimeout in production. */
+  wait: Sleep;
 }
 
 // ------------------------------------------------------------ limits
@@ -365,20 +372,27 @@ interface CognitoUser {
 }
 
 /** Account age, email verified, MFA, sign-in method and researcher role, from Cognito; null if the user is gone. */
+/** The user's Cognito groups (every page). */
+async function groupsOf(deps: ReviewDeps, username: string): Promise<string[]> {
+  const groups: string[] = [];
+  let token: string | undefined;
+  do {
+    const out = (await deps.cognito.send(
+      new AdminListGroupsForUserCommand({ UserPoolId: deps.userPoolId, Username: username, Limit: 60, NextToken: token }),
+    )) as { Groups?: { GroupName?: string }[]; NextToken?: string };
+    for (const g of out.Groups ?? []) if (g.GroupName) groups.push(g.GroupName);
+    token = out.NextToken;
+  } while (token);
+  return groups;
+}
+
 async function accountFacts(deps: ReviewDeps, app: ApplicationItem) {
   const username = app.username ?? app.sub;
   let user: CognitoUser;
-  let groups: string[] = [];
+  let groups: string[];
   try {
     user = (await deps.cognito.send(new AdminGetUserCommand({ UserPoolId: deps.userPoolId, Username: username }))) as CognitoUser;
-    let token: string | undefined;
-    do {
-      const out = (await deps.cognito.send(
-        new AdminListGroupsForUserCommand({ UserPoolId: deps.userPoolId, Username: username, Limit: 60, NextToken: token }),
-      )) as { Groups?: { GroupName?: string }[]; NextToken?: string };
-      for (const g of out.Groups ?? []) if (g.GroupName) groups.push(g.GroupName);
-      token = out.NextToken;
-    } while (token);
+    groups = await groupsOf(deps, username);
   } catch (err) {
     if (errName(err) === 'UserNotFoundException') return null;
     throw err;
@@ -505,7 +519,7 @@ async function decide(deps: ReviewDeps, principal: Principal, event: APIGatewayP
     throw new HttpError(409, 'stale_version', 'The applicant has submitted a new version since you opened it. Reload it and review again.');
   }
 
-  if (decision === 'approve') await addToResearcherRole(deps, app);
+  const added = decision === 'approve' ? await addToResearcherRole(deps, app) : false;
 
   const at = new Date(now).toISOString();
   const updated: ApplicationItem = {
@@ -524,8 +538,8 @@ async function decide(deps: ReviewDeps, principal: Principal, event: APIGatewayP
   if (message) record.message = message;
   if (note) record.note = note;
 
-  try {
-    await deps.store.writeWithAudit([appPut(deps, updated, 'pending', version), decisionPut(deps, app, at, record), openDelete(deps, app)], {
+  const write = () =>
+    deps.store.writeWithAudit([appPut(deps, updated, 'pending', version), decisionPut(deps, app, at, record), openDelete(deps, app)], {
       actorSub: principal.sub,
       action: decision === 'approve' ? 'researcher.approve' : 'researcher.reject',
       target: `APPLICATION#${app.id}`,
@@ -540,9 +554,30 @@ async function decide(deps: ReviewDeps, principal: Principal, event: APIGatewayP
         note: note !== undefined,
       },
     });
+  try {
+    if (decision === 'approve') {
+      await auditOrUndo({
+        // tokensValidAfter, then the decision: both after the role change, both retried.
+        write: async () => {
+          await retried(() => setTokensValidAfter(deps, app.sub), deps.wait);
+          await retried(write, deps.wait, (err) => !isCancelled(err));
+        },
+        undo: async () => {
+          if (added && !(await undoApproval(deps, app))) throw new Error('role not removed');
+        },
+        wait: deps.wait,
+        // Retried inside `write`; a lost race is handled below.
+        retryable: () => false,
+        passThrough: isCancelled,
+        context: { action: 'researcher.approve', id: app.id, sub: app.sub },
+        manualFix: `The applicant (${app.sub}) was added to the researcher role and the application is not approved: remove the role in the Users tab.`,
+      });
+    } else {
+      await write();
+    }
   } catch (err) {
     if (!isCancelled(err)) throw err;
-    if (decision === 'approve') await reportApprovalConflict(deps, app);
+    if (decision === 'approve' && added) await reportApprovalConflict(deps, app);
     throw new HttpError(409, 'conflict', CONFLICT);
   }
   count('event', decision === 'approve' ? 'researcher.approved' : 'researcher.rejected');
@@ -573,25 +608,32 @@ async function notifyApplicant(deps: ReviewDeps, app: ApplicationItem, message: 
   }
 }
 
+const usernameOf = (app: ApplicationItem) => app.username ?? app.sub;
+
 /**
- * Approval's first two steps: the Cognito group, then tokensValidAfter so the
- * new role reaches the applicant on their next request (authorization.md §4.1).
- * If Cognito fails, the error stops the approval before anything is recorded.
+ * Approval's first step: the Cognito group. Returns whether this approval added
+ * it (false if the applicant already held the role, so undoing it must not
+ * remove it). If Cognito fails, the error stops the approval before anything is
+ * recorded.
  */
-async function addToResearcherRole(deps: ReviewDeps, app: ApplicationItem): Promise<void> {
+async function addToResearcherRole(deps: ReviewDeps, app: ApplicationItem): Promise<boolean> {
   try {
-    await deps.cognito.send(
-      new AdminAddUserToGroupCommand({ UserPoolId: deps.userPoolId, Username: app.username ?? app.sub, GroupName: RESEARCHER }),
-    );
+    if ((await groupsOf(deps, usernameOf(app))).includes(RESEARCHER)) return false;
+    await deps.cognito.send(new AdminAddUserToGroupCommand({ UserPoolId: deps.userPoolId, Username: usernameOf(app), GroupName: RESEARCHER }));
+    return true;
   } catch (err) {
     // The error's name only: Cognito messages may quote the username.
     console.error('researcher: approval stopped; adding to the researcher role failed', { id: app.id, error: errName(err) });
     throw new HttpError(502, 'role_change_failed', 'The applicant could not be added to the researcher role. Nothing was recorded; try again.');
   }
+}
+
+/** tokensValidAfter, so the new role reaches the applicant on their next request (authorization.md §4.1). */
+async function setTokensValidAfter(deps: ReviewDeps, sub: string): Promise<void> {
   await deps.db.send(
     new UpdateCommand({
       TableName: deps.authzTable,
-      Key: { pk: `USER#${app.sub}`, sk: 'META' },
+      Key: { pk: `USER#${sub}`, sk: 'META' },
       // Epoch seconds, like the token's iat (as the admin API sets it).
       UpdateExpression: 'SET tokensValidAfter = :t',
       ExpressionAttributeValues: { ':t': Math.floor(deps.clock() / 1000) },
@@ -600,19 +642,36 @@ async function addToResearcherRole(deps: ReviewDeps, app: ApplicationItem): Prom
 }
 
 /**
- * The approval lost a race after Cognito had added the role. If the
- * application is not approved after all, the applicant holds the role without
- * an approval: say so, so a reviewer removes it (Users tab).
+ * Undoes this approval's role change: removes the researcher role unless the
+ * application is approved anyway (another reviewer's approval holds it; if the
+ * application can't be read, the role is removed: fail closed). True when
+ * nothing is left to fix by hand.
  */
-async function reportApprovalConflict(deps: ReviewDeps, app: ApplicationItem): Promise<void> {
+async function undoApproval(deps: ReviewDeps, app: ApplicationItem): Promise<boolean> {
   let now: ApplicationItem | undefined;
   try {
     now = (await loadUser(deps.db, deps.tables.applications, app.sub)).apps.find((a) => a.sk === app.sk);
   } catch {
     now = undefined;
   }
-  if (now?.status === 'approved') return;
-  console.error('researcher: approval not recorded after the researcher role was added', { id: app.id, status: now?.status ?? 'unknown' });
+  if (now?.status === 'approved') return true;
+  try {
+    await deps.cognito.send(new AdminRemoveUserFromGroupCommand({ UserPoolId: deps.userPoolId, Username: usernameOf(app), GroupName: RESEARCHER }));
+    return true;
+  } catch (err) {
+    console.error('researcher: removing the researcher role again failed', { id: app.id, sub: app.sub, error: errName(err) });
+    return false;
+  }
+}
+
+/**
+ * The approval lost a race after Cognito had added the role. The role is
+ * removed again (undoApproval); if that fails, the applicant holds the role
+ * without an approval: say so, so a reviewer removes it (Users tab).
+ */
+async function reportApprovalConflict(deps: ReviewDeps, app: ApplicationItem): Promise<void> {
+  if (await undoApproval(deps, app)) return;
+  console.error('researcher: approval not recorded after the researcher role was added', { id: app.id, sub: app.sub });
   throw new HttpError(
     409,
     'conflict_role_added',
