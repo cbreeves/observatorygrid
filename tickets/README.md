@@ -150,6 +150,9 @@ M14 Contact       docs/design/contact-inbox.md
                                                                                                 └─► T-111 Admin Inbox + GitHub dialog (+T-089)
                   T-108 Approve Privacy row (human) ─► T-112 Apply it (+T-060)
                   T-110+T-111+T-112 ─► T-114 Deploy contact (human) · T-110+T-111+T-087 ─► T-113 Help: contact, Inbox
+M15 Costs         docs/design/platform-costs.md
+                  T-115 Costs fetch (Cost Explorer, IAM exception) + GET /api/costs (opus) ─► T-116 Costs page (+T-087) ─┬─► T-117 Help: costs (+T-087)
+                                                                                                                       └─► T-118 Enable Cost Explorer + deploy (human)
 ```
 The scheduler waits for every running ticket, including ones it did not launch, and only one scheduler runs at a time; a second `parallel` exits, since the running one picks up newly committed tickets by itself.
 
