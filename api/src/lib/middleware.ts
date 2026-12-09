@@ -1,6 +1,7 @@
 // Route table wrapper shared by every API handler (docs/design/authorization.md §8):
 // routing, principal, permission checks, CSRF, body parsing, errors and a request log line.
 import type { APIGatewayProxyEventV2 } from 'aws-lambda';
+import { count, flush, statusClass } from './usage.ts';
 import { assertSameSite, errorResult, json, readJson, type Result } from './http.ts';
 
 export interface Principal {
@@ -73,6 +74,8 @@ export function api(routes: Routes, options: ApiOptions = {}): (event: APIGatewa
     } catch (err) {
       result = errorResult(options.mapError ? options.mapError(err) : err);
     }
+    count('api', route, statusClass(result.statusCode ?? 500));
+    await flush();
     console.log(JSON.stringify({ route, status: result.statusCode, durationMs: Date.now() - started, sub: principal?.sub }));
     return result;
 

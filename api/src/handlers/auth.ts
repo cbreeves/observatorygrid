@@ -31,6 +31,7 @@ import {
 } from '../lib/http.ts';
 import { api, type Routes } from '../lib/middleware.ts';
 import { encryptJwe } from '../lib/jwe.ts';
+import { count } from '../lib/usage.ts';
 import { jwePublicKey } from '../lib/kms.ts';
 import { deleteProfile, getProfile, setMfaEnabled, upsertProfileFromSignIn } from '../lib/profiles.ts';
 import {
@@ -113,6 +114,7 @@ async function confirm(body: Record<string, unknown>): Promise<Result> {
       ConfirmationCode: str(body, 'code', 16),
     }),
   );
+  count('event', 'signup.completed');
   return json(200, { next: 'signin' });
 }
 
@@ -213,6 +215,7 @@ async function mfaVerify(event: APIGatewayProxyEventV2, body: Record<string, unk
 
   await setTotp(session.username, true);
   await setMfaEnabled(session.sub, true);
+  count('event', 'mfa.enabled');
   return json(200, { mfaEnabled: true });
 }
 
@@ -231,6 +234,7 @@ async function mfaDisable(event: APIGatewayProxyEventV2, body: Record<string, un
   }
   await setTotp(session.username, false);
   await setMfaEnabled(session.sub, false);
+  count('event', 'mfa.disabled');
   return json(200, { mfaEnabled: false });
 }
 
@@ -304,6 +308,7 @@ async function deleteAccount(event: APIGatewayProxyEventV2, body: Record<string,
     if (!(err instanceof Error && err.name === 'UserNotFoundException')) throw err;
   }
   await deleteAllSessions(session.sub);
+  count('event', 'account.deleted');
   return json(200, { deleted: true }, [clearCookie(SESSION_COOKIE)]);
 }
 
@@ -511,6 +516,7 @@ async function establish(tokens: TokenSet) {
   });
 
   const session = await createSession(access.sub, access.username, tokens.refreshToken);
+  count('event', provider === 'Cognito' ? 'signin.password' : `signin.${provider.toLowerCase().replace(/[^a-z0-9]/g, '')}`);
   return { cookie: setCookie(SESSION_COOKIE, session.id, session.maxAge), accessToken: tokens.accessToken };
 }
 
