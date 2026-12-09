@@ -3,7 +3,7 @@ id: T-022
 title: Admin UI Researchers tab
 milestone: M3 Researchers
 status: todo
-depends: [T-018, T-008]
+depends: [T-018, T-008, T-026]
 size: M
 model: sonnet
 human_input: none

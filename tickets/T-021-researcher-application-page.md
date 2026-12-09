@@ -3,7 +3,7 @@ id: T-021
 title: Site: researcher application page and form
 milestone: M3 Researchers
 status: todo
-depends: [T-017, T-007, T-020]
+depends: [T-017, T-007, T-020, T-026]
 size: M
 model: sonnet
 human_input: none
