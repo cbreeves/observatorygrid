@@ -135,6 +135,11 @@ function deps(): ResearcherDeps {
     noticeVersion: NOTICE,
     clock: () => clock,
     newId: () => `app-${++ids}`,
+    // The review routes' clients; the applicant routes never use them.
+    cognito: { send: async () => assert.fail('the applicant routes do not call Cognito') },
+    userPoolId: 'pool',
+    authzTable: 'authz',
+    store: { writeWithAudit: async () => assert.fail('the applicant routes write no audit entries') },
   };
 }
 
@@ -144,7 +149,7 @@ async function call(routeKey: string, body?: unknown, opts: { sub?: string; perm
     headers: {},
     body: body === undefined ? undefined : JSON.stringify(body),
     isBase64Encoded: false,
-    requestContext: { authorizer: { lambda: { sub: opts.sub ?? SUB, username: 'ada', permissions: (opts.permissions ?? ['authenticated']).join(' ') } } },
+    requestContext: { authorizer: { lambda: { sub: opts.sub ?? SUB, username: 'ada-username', permissions: (opts.permissions ?? ['authenticated']).join(' ') } } },
   } as unknown as APIGatewayProxyEventV2;
   const result = await createHandler(deps)(event);
   return { status: result.statusCode, body: JSON.parse(String(result.body)) as Item, raw: String(result.body) };
@@ -250,6 +255,8 @@ test('POST submits a pending application with the notice version, its acceptance
   assert.equal(item.id, 'app-1');
   assert.equal(item.statusKey, 'pending');
   assert.equal(item.name, 'Ada Lovelace');
+  // The Cognito username, for the review routes' Cognito calls (T-018).
+  assert.equal(item.username, 'ada-username');
   assert.equal(item.noticeVersion, NOTICE);
   assert.equal(item.noticeAcceptedAt, NOW);
   assert.ok(!('confirmAccurate' in (item.form as Item)) && !('noticeVersion' in (item.form as Item)));
@@ -378,6 +385,7 @@ test('PUT resubmits an editable application as a new version and keeps the old o
   assert.equal(item.submittedAt, NOW);
   assert.equal(item.createdAt, before.createdAt);
   assert.equal((item.form as Item).orcid, '0000-0002-1825-0097');
+  assert.equal(item.username, 'ada-username');
   assert.ok(!('resubmission' in item) && !('decidedAt' in item));
 
   // The old version, with its own notice version and acceptance time.
