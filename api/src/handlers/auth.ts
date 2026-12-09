@@ -4,14 +4,12 @@
 // (b) a short-lived JWE that wraps the Cognito access token.
 import { createHash } from 'node:crypto';
 import type { APIGatewayProxyEventV2 } from 'aws-lambda';
-import { DeleteContactCommand, SESv2Client } from '@aws-sdk/client-sesv2';
+import { SESv2Client } from '@aws-sdk/client-sesv2';
 import {
-  AdminDeleteUserCommand,
   AdminGetUserCommand,
   AdminInitiateAuthCommand,
   AdminRespondToAuthChallengeCommand,
   AdminSetUserMFAPreferenceCommand,
-  AdminUserGlobalSignOutCommand,
   AssociateSoftwareTokenCommand,
   ConfirmForgotPasswordCommand,
   ConfirmSignUpCommand,
@@ -31,11 +29,12 @@ import {
 } from '../lib/http.ts';
 import { api, type Routes } from '../lib/middleware.ts';
 import { encryptJwe } from '../lib/jwe.ts';
+import { eraseUser, type ErasureDeps } from '../lib/erasure.ts';
 import { count } from '../lib/usage.ts';
 import { jwePublicKey } from '../lib/kms.ts';
-import { deleteProfile, getProfile, setMfaEnabled, upsertProfileFromSignIn } from '../lib/profiles.ts';
+import { getProfile, setMfaEnabled, upsertProfileFromSignIn } from '../lib/profiles.ts';
 import {
-  createSession, deleteAllSessions, deleteMfaChallenge, deleteSession, loadSession, OAUTH_COOKIE, randomToken, saveMfaChallenge,
+  createSession, ddb, deleteMfaChallenge, deleteSession, loadSession, OAUTH_COOKIE, randomToken, saveMfaChallenge,
   saveOAuthState, SESSION_COOKIE, takeOAuthState, useMfaChallenge, type Session,
 } from '../lib/sessions.ts';
 
@@ -276,11 +275,22 @@ async function stepUp(username: string, password: string, code: string | undefin
 
 const ses = new SESv2Client({});
 
+function erasureDeps(): ErasureDeps {
+  return {
+    cognito,
+    ses,
+    db: ddb,
+    userPoolId: config.userPoolId,
+    contactList: config.contactList,
+    tables: { auth: config.authTable, profile: config.profileTable, authz: config.authzTable },
+  };
+}
+
 /**
  * Deletes the account. Password accounts confirm with the password (and code,
- * when MFA is on); every account confirms by typing its email address. Steps
- * run so that a failure part-way can be retried: the Cognito user goes last,
- * and the next sign-in would recreate a deleted profile until it does.
+ * when MFA is on); every account confirms by typing its email address. The
+ * erasure (lib/erasure.ts) can be retried after a failure part-way: the Cognito
+ * user goes late, and the next sign-in would recreate a deleted profile until it does.
  */
 async function deleteAccount(event: APIGatewayProxyEventV2, body: Record<string, unknown>): Promise<Result> {
   const { session } = await requireSession(event);
@@ -294,20 +304,7 @@ async function deleteAccount(event: APIGatewayProxyEventV2, body: Record<string,
     await stepUp(session.username, str(body, 'password', 256), code);
   }
 
-  try {
-    await ses.send(new DeleteContactCommand({ ContactListName: config.contactList, EmailAddress: profile.email }));
-  } catch (err) {
-    if (!(err instanceof Error && err.name === 'NotFoundException')) throw err;
-  }
-  await deleteProfile(session.sub);
-  // Revoke every refresh token, then remove the user; ignore a user already gone on retry.
-  try {
-    await cognito.send(new AdminUserGlobalSignOutCommand({ UserPoolId: config.userPoolId, Username: session.username }));
-    await cognito.send(new AdminDeleteUserCommand({ UserPoolId: config.userPoolId, Username: session.username }));
-  } catch (err) {
-    if (!(err instanceof Error && err.name === 'UserNotFoundException')) throw err;
-  }
-  await deleteAllSessions(session.sub);
+  await eraseUser({ sub: session.sub, username: session.username, email: profile.email }, erasureDeps());
   count('event', 'account.deleted');
   return json(200, { deleted: true }, [clearCookie(SESSION_COOKIE)]);
 }
