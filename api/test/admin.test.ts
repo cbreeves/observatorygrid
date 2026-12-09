@@ -218,12 +218,12 @@ beforeEach(() => {
   const deps: AdminDeps = {
     db: table.client,
     table: 'authz',
-    store: new AuthzStore({ db: table.client, table: 'authz', clock: () => clock }),
+    store: new AuthzStore({ db: table.client, table: 'authz', clock: () => clock++ }),
     cognito,
     userPoolId: 'pool',
     apigw,
     apiId: 'api1',
-    // Each call moves a millisecond on, so audit entries are ordered.
+    // Each call (here and in the store) moves a millisecond on, so audit entries are ordered.
     clock: () => clock++,
   };
   handler = createHandler(() => deps);

@@ -98,6 +98,7 @@ step "api tests" npm --prefix api test --silent
 step "api bundle" npm --prefix api run --silent build
 step "site deps" deps site
 step "site build" npm --prefix site run --silent build
+step "site tests" npm --prefix site test --silent
 step "cfn-lint" cfn_lint
 step "python tests" tools/.venv/bin/python -I -B -m unittest discover --buffer -s tests/python -t tests/python
 echo "CI OK"

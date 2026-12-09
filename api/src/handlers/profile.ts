@@ -10,6 +10,11 @@ import { getProfile, updateProfile, type Profile, type ProfileChanges } from '..
 const ses = new SESv2Client({});
 
 export const routes: Routes = {
+  // Who the caller is and what they may do, straight from the authorizer's context (no table read).
+  'GET /api/me': {
+    auth: 'authenticated',
+    handle: ({ principal }) => json(200, { sub: principal.sub, permissions: [...principal.permissions].sort() }),
+  },
   'GET /api/profile': { auth: 'authenticated', handle: async ({ principal }) => json(200, view(await requireProfile(principal.sub))) },
   'PATCH /api/profile': {
     auth: 'authenticated',
