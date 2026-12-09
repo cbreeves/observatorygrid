@@ -16,6 +16,7 @@ vi.mock('../auth/AuthContext', () => ({
     status: 'signedIn',
     get permissions() { return held; },
     features: [],
+    refreshAccount: async () => { calls.push({ path: "/me", method: "REFRESH" }); },
     ready: true,
     has: (p: string) => held.includes(p),
     call: async (path: string, init: { method?: string; body?: unknown } = {}) => {
@@ -37,6 +38,7 @@ import RolesTab from './RolesTab';
 import RoutesTab from './RoutesTab';
 import UsersTab from './UsersTab';
 import AuditTab from './AuditTab';
+import FeaturesTab, { effectText } from './FeaturesTab';
 
 const perm = (name: string, o: Partial<{ reserved: boolean; roles: number; users: number; routes: number }> = {}) => ({
   name,
@@ -64,7 +66,7 @@ const dialog = () => screen.getByRole('dialog');
 
 test('tabs are shown by permission', () => {
   render(<AdminPage />);
-  expect(screen.getAllByRole('tab').map((t) => t.textContent)).toEqual(['Permissions', 'Roles', 'Users', 'Routes', 'Audit']);
+  expect(screen.getAllByRole('tab').map((t) => t.textContent)).toEqual(['Permissions', 'Roles', 'Users', 'Routes', 'Features', 'Audit']);
   cleanup();
   held = ['authenticated'];
   render(<AdminPage />);
@@ -285,4 +287,119 @@ test('the admin code is a separate chunk, not in the main bundle', { timeout: 12
   const adminChunk = chunks.find((c) => c.moduleIds?.some(isAdmin));
   expect(adminChunk).toBeTruthy();
   expect(adminChunk?.isEntry).toBe(false);
+});
+
+// ------------------------------------------------------------ Features tab
+
+const flag = (name: string, o: Record<string, unknown> = {}) => ({
+  name,
+  description: `${name} description`,
+  removeWith: 'T-099',
+  state: 'off',
+  roles: [],
+  updatedAt: null,
+  updatedBy: null,
+  everyoneRequires: null,
+  everyoneAllowed: true,
+  everyoneBlockedReason: null,
+  ...o,
+});
+const FLAGS = {
+  flags: [
+    flag('beacon-test', { state: 'everyone', updatedAt: '2026-12-01T10:00:00Z', updatedBy: 'sub-bob' }),
+    flag('notice-test', {
+      state: 'roles',
+      roles: ['beta'],
+      everyoneRequires: 'researcherNoticeInEffect',
+      everyoneAllowed: false,
+      everyoneBlockedReason: 'The Researcher Privacy Notice is not in effect.',
+    }),
+    flag('plain'),
+  ],
+  stale: [{ name: 'old-flag', state: 'roles', roles: ['beta'], updatedAt: '2026-11-01T00:00:00Z', updatedBy: 'sub-bob' }],
+};
+
+function featuresRoutes() {
+  routes['GET /admin/features'] = () => FLAGS;
+  routes['GET /admin/roles'] = () => ({ roles: [...ROLES, { name: 'beta', description: 'Beta', permissions: [], protected: false }] });
+}
+const row = (name: string) => within(screen.getByRole('listitem', { name }));
+
+test('features: every flag is a row with its state, last change and removal ticket', async () => {
+  featuresRoutes();
+  render(<FeaturesTab />);
+  await screen.findByText('beacon-test description');
+  expect(row('beacon-test').getByText('On for everyone')).toBeTruthy();
+  expect(row('beacon-test').getByText(/sub-bob/)).toBeTruthy();
+  expect(row('beacon-test').getByText('T-099')).toBeTruthy();
+  expect(row('notice-test').getByText('On for roles: beta')).toBeTruthy();
+  expect(row('plain').getByText('Off', { selector: 'strong' })).toBeTruthy();
+  expect(row('plain').getByText(/Never changed/)).toBeTruthy();
+  expect((row('notice-test').getByRole('radio', { name: 'Chosen roles' }) as HTMLInputElement).checked).toBe(true);
+  expect(row('notice-test').getByRole('checkbox', { name: /beta/ })).toBeTruthy();
+});
+
+test('features: everyone is disabled with the precondition reason while it fails', async () => {
+  featuresRoutes();
+  render(<FeaturesTab />);
+  await screen.findByText('notice-test description');
+  expect((row('notice-test').getByRole('radio', { name: 'Everyone' }) as HTMLInputElement).disabled).toBe(true);
+  expect(row('notice-test').getByText(/The Researcher Privacy Notice is not in effect/)).toBeTruthy();
+  expect((row('plain').getByRole('radio', { name: 'Everyone' }) as HTMLInputElement).disabled).toBe(false);
+});
+
+test('features: confirmation texts name the effect', () => {
+  expect(effectText('notice-test', 'everyone', [])).toBe('Notice test will be visible to everyone.');
+  expect(effectText('beacon-test', 'off', [])).toBe('Beacon test will turn off for everyone.');
+  expect(effectText('notice-test', 'roles', ['beta'])).toBe('Notice test will be visible to members of beta.');
+});
+
+test('features: turning on for everyone is confirmed, sends the body, takes ~10 s and refreshes /api/me', async () => {
+  featuresRoutes();
+  routes['PUT /admin/features/plain'] = () => ({});
+  render(<FeaturesTab />);
+  await screen.findByText('plain description');
+  fireEvent.click(row('plain').getByRole('radio', { name: 'Everyone' }));
+  fireEvent.click(row('plain').getByRole('button', { name: /Review change/ }));
+  expect(dialog().textContent).toContain('Plain will be visible to everyone.');
+  expect(dialog().textContent).toContain('within about 10 seconds');
+  fireEvent.click(within(dialog()).getByRole('button', { name: 'Change feature' }));
+  await screen.findByText(/takes effect within about 10 seconds/, { selector: '[role=status]' });
+  expect(calls.find((c) => c.method === 'PUT')).toMatchObject({ path: '/admin/features/plain', body: { state: 'everyone' } });
+  expect(calls.some((c) => c.method === 'REFRESH')).toBe(true);
+});
+
+test('features: roles state sends the chosen roles; off sends no roles', async () => {
+  featuresRoutes();
+  routes['PUT /admin/features/plain'] = () => ({});
+  routes['PUT /admin/features/beacon-test'] = () => ({});
+  render(<FeaturesTab />);
+  await screen.findByText('plain description');
+  fireEvent.click(row('plain').getByRole('radio', { name: 'Chosen roles' }));
+  expect((row('plain').getByRole('button', { name: /Review change/ }) as HTMLButtonElement).disabled).toBe(true);
+  fireEvent.click(row('plain').getByRole('checkbox', { name: /beta/ }));
+  fireEvent.click(row('plain').getByRole('button', { name: /Review change/ }));
+  expect(dialog().textContent).toContain('Plain will be visible to members of beta.');
+  fireEvent.click(within(dialog()).getByRole('button', { name: 'Change feature' }));
+  await waitFor(() => expect(calls.find((c) => c.path === '/admin/features/plain')?.body).toEqual({ state: 'roles', roles: ['beta'] }));
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+
+  fireEvent.click(row('beacon-test').getByRole('radio', { name: 'Off' }));
+  fireEvent.click(row('beacon-test').getByRole('button', { name: /Review change/ }));
+  expect(dialog().textContent).toContain('Beacon test will turn off for everyone.');
+  fireEvent.click(within(dialog()).getByRole('button', { name: 'Change feature' }));
+  await waitFor(() => expect(calls.find((c) => c.path === '/admin/features/beacon-test')?.body).toEqual({ state: 'off' }));
+});
+
+test('features: stale states are listed separately and can be deleted', async () => {
+  featuresRoutes();
+  routes['DELETE /admin/features/old-flag'] = () => ({});
+  render(<FeaturesTab />);
+  await screen.findByText('Stale states');
+  expect(screen.queryByRole('listitem', { name: 'old-flag' })).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'Delete old-flag' }));
+  expect(dialog().textContent).toContain('no longer declared');
+  fireEvent.click(within(dialog()).getByRole('button', { name: 'Delete state' }));
+  await waitFor(() => expect(calls.some((c) => c.method === 'DELETE' && c.path === '/admin/features/old-flag')).toBe(true));
+  await waitFor(() => expect(calls.some((c) => c.method === 'REFRESH')).toBe(true));
 });

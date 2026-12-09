@@ -6,11 +6,11 @@ import { act, cleanup, render } from '@testing-library/react';
 import { MemoryRouter, useNavigate } from 'react-router';
 import { BEACON_ROUTES, resetBeaconForTests, useUsageBeacon } from './beacon';
 
-let auth: { status: string; permissions: string[]; has: (p: string) => boolean };
+let auth: { status: string; permissions: string[]; features: string[]; has: (p: string) => boolean };
 vi.mock('../auth/AuthContext', () => ({ useAuth: () => auth }));
 
-const setAuth = (status: string, permissions: string[]) => {
-  auth = { status, permissions, has: (p) => permissions.includes(p) };
+const setAuth = (status: string, permissions: string[], features: string[] = ['usage-counting']) => {
+  auth = { status, permissions, features, has: (p) => permissions.includes(p) };
 };
 
 let fetchMock: ReturnType<typeof vi.fn>;
@@ -149,4 +149,26 @@ test('every route in App.tsx maps to a page the API allow-list accepts', () => {
   }
   expect(allow).toMatch(/pattern: '\/blog\/:slug', publicContent: true/);
   for (const route of BEACON_ROUTES) expect(paths).toContain(route);
+});
+
+test('usage-counting off: nothing is sent, signed in or out, and nothing is sent late either', () => {
+  setAuth('signedOut', [], []);
+  mount('/profile');
+  act(() => go('/blog/some-post'));
+  cleanup();
+  setAuth('signedIn', ['authenticated'], ['researchers']);
+  mount('/profile');
+  expect(fetchMock).not.toHaveBeenCalled();
+});
+
+test('usage-counting on for everyone (signed out) or for a role (signed in): the view is sent', () => {
+  setAuth('signedOut', [], ['usage-counting']);
+  mount('/profile');
+  expect(bodies()).toEqual([{ page: '/profile', signedIn: false, entry: true }]);
+  cleanup();
+  fetchMock.mockClear();
+  resetBeaconForTests();
+  setAuth('signedIn', ['authenticated'], ['usage-counting']);
+  mount('/profile');
+  expect(bodies()).toEqual([{ page: '/profile', signedIn: true, entry: true }]);
 });

@@ -2,7 +2,7 @@
 id: T-028
 title: Admin UI: Features tab
 milestone: M4 Feature flags
-status: todo
+status: done
 depends: [T-027, T-026]
 size: S
 model: sonnet
@@ -33,8 +33,8 @@ Design: `docs/design/feature-flags.md` §6 (UI). API from T-027; the tab is regi
    - the tab registered in `nav.ts` and visible only with `admin`.
 
 ## Acceptance criteria
-- [ ] Tab as above, with tests.
-- [ ] `tools/ci.sh` passes.
+- [x] Tab as above, with tests.
+- [x] `tools/ci.sh` passes.
 
 ## Verify
 ```bash
@@ -43,6 +43,9 @@ tools/ci.sh
 ```
 
 ## Follow-ups
--
+- An existing admin test (`users: effective permissions are marked by source…` in `admin.test.tsx`) failed intermittently (about 1 run in 4, dialog not found), also before the Features tests existed in that run; it looks timing-dependent in `openUser`. Worth a separate look.
 
 ## Progress log
+
+- 2026-12-09: The interrupted run had left nothing, so this was done from scratch. Added `site/src/admin/FeaturesTab.tsx` (a row per declared flag with description, state and roles, last change, removal ticket; off/roles/everyone radios with a role picker; `everyone` disabled with the API's `everyoneBlockedReason`; confirmation naming the effect plus "within about 10 seconds"; stale states listed separately with Delete). Registered it in `features/nav.ts` (`admin.features`, `access: { permission: 'admin' }`) and in `AdminPage`. Added `refreshAccount()` to `AuthContext` (reloads `/api/me`), called after every change so the admin's own features update. Tests in `admin.test.tsx` (rendering, precondition-disabled control, confirmation texts, request bodies, stale deletion, `/me` refresh) and `access.test.tsx` (tab registered, admin only); updated the tab-list expectations in two existing tests. Test flag names are fake because the "no direct flag names" lint greps `site/src`.
+- Verify: `npm --prefix site test` passes (124 tests); `tools/ci.sh` prints CI OK. No deviations.

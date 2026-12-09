@@ -216,7 +216,7 @@ test('the Usage tab is shown for usage:read without admin, and only that tab', (
   cleanup();
   held = ['authenticated', 'admin', 'usage:read'];
   render(<AdminPage />);
-  expect(screen.getAllByRole('tab').map((t) => t.textContent)).toEqual(['Permissions', 'Roles', 'Users', 'Routes', 'Audit', 'Usage']);
+  expect(screen.getAllByRole('tab').map((t) => t.textContent)).toEqual(['Permissions', 'Roles', 'Users', 'Routes', 'Features', 'Audit', 'Usage']);
 });
 
 test('shows counters, tables with totals, and Lambda charts', async () => {

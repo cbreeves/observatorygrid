@@ -31,6 +31,8 @@ interface AuthValue {
   signIn(email: string, password: string): Promise<MfaRequired | null>;
   completeMfa(challenge: string, code: string): Promise<void>;
   signOut(): Promise<void>;
+  /** Reloads the caller's own permissions and features (GET /api/me), e.g. after an admin changes a flag. */
+  refreshAccount(): Promise<void>;
   setProfile(profile: Profile): void;
 }
 
@@ -177,14 +179,18 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
   }, [signedOut]);
 
+  const refreshAccount = useCallback(async () => {
+    if (token.current) await loadAccount(token.current.token);
+  }, [loadAccount]);
+
   const features = status === 'signedIn' ? meFeatures : (publicFeatures ?? []);
   const ready = status === 'signedIn' ? permissions.length > 0 : status === 'signedOut' && publicFeatures !== undefined;
   const value = useMemo(
     () => ({
       status, profile, profileError, permissions, sub, features, ready, has: (p: string) => permissions.includes(p),
-      call, signIn, completeMfa, signOut, setProfile,
+      call, signIn, completeMfa, signOut, refreshAccount, setProfile,
     }),
-    [status, profile, profileError, permissions, sub, features, ready, call, signIn, completeMfa, signOut],
+    [status, profile, profileError, permissions, sub, features, ready, call, signIn, completeMfa, signOut, refreshAccount],
   );
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }
