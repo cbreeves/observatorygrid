@@ -101,6 +101,11 @@ M7 Follow-ups     (from earlier tickets' Follow-ups, triaged 2026-12-09)
                   T-037+T-038 ─► T-051 shared/ package: researcher rules + API-rendered email preview (opus)
                   T-050 ─► T-052 Close race windows: permission retirement, role deletion (opus)
                   T-053 Blocking security + license checks in CI (opus) ─► T-054 Vulnerability report (not blocking)
+M8 Observers      docs/design/equipment.md
+                  T-055 Role exclusions + default grants (opus) ─┐
+                  T-056 shared/ equipment schemas + optics math ─┴─► T-057 Equipment API, table, encrypted sites (opus) ─► T-058 Equipment UI
+                  T-059 Approve Privacy addition (human) ─► T-060 Apply it
+                  T-055+T-058+T-060 ─► T-061 Deploy observers + equipment (human)
 ```
 The scheduler waits for every running ticket, including ones it did not launch, and only one scheduler runs at a time; a second `parallel` exits, since the running one picks up newly committed tickets by itself.
 
