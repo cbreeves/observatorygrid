@@ -246,6 +246,39 @@ test('users: your own admin cannot be removed and you cannot sign yourself out',
   expect(screen.getByText(/cannot sign yourself out/)).toBeTruthy();
 });
 
+test('users: a social-only user cannot be given admin, by role or by grant, with the reason shown', async () => {
+  routes['GET /admin/roles'] = () => ({
+    roles: [...ROLES, { name: 'ops', description: 'Operations', permissions: ['admin'], protected: false, memberCount: 0 }],
+  });
+  await openUser(detail({ status: 'EXTERNAL_PROVIDER', roles: [], directPermissions: [], effectivePermissions: ['authenticated'], providerGroups: ['us-east-1_AbC123_Google'] }));
+  const roleBoxes = within(screen.getByRole('group', { name: 'Roles' }));
+  for (const name of [/^admin/, /^ops/]) expect((roleBoxes.getByRole('checkbox', { name }) as HTMLInputElement).disabled).toBe(true);
+  expect((roleBoxes.getByRole('checkbox', { name: /^observer/ }) as HTMLInputElement).disabled).toBe(false);
+  const grantBoxes = within(screen.getByRole('group', { name: 'Direct grants' }));
+  expect((grantBoxes.getByRole('checkbox', { name: /^admin/ }) as HTMLInputElement).disabled).toBe(true);
+  expect(screen.getAllByText(/Google sign-in only: can't set up two-factor authentication, which admin requires/).length).toBe(3);
+});
+
+test('users: a user who can enrol MFA is not locked out of admin', async () => {
+  await openUser(detail({ roles: [], directPermissions: [], effectivePermissions: ['authenticated'] }));
+  const boxes = screen.getAllByRole('checkbox', { name: /^admin/ }) as HTMLInputElement[];
+  expect(boxes.every((b) => !b.disabled)).toBe(true);
+});
+
+test('roles: the 409 for social-only members is shown in the confirmation', async () => {
+  const message = "These members sign in with a social provider only and can't set up two-factor authentication, which admin requires: bea@example.test.";
+  routes['PUT /admin/roles/observer/permissions'] = () => {
+    throw new ApiError(409, 'social_only_admin', message);
+  };
+  render(<RolesTab />);
+  await screen.findByText('Observers');
+  fireEvent.click(screen.getByRole('button', { name: 'Edit observer' }));
+  fireEvent.click(screen.getByRole('checkbox', { name: /^admin/ }));
+  fireEvent.click(screen.getByRole('button', { name: 'Review changes…' }));
+  fireEvent.click(within(dialog()).getByRole('button', { name: 'Save changes' }));
+  await within(dialog()).findByText(message);
+});
+
 test('routes: unmapped first, admin locked on admin routes, stale listed for removal', async () => {
   routes['GET /admin/routes'] = () => ({
     routes: [

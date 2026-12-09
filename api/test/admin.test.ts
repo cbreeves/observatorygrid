@@ -252,7 +252,7 @@ class FakeCognito implements Sender {
           const size = Math.min((input.Limit as number) ?? 60, this.memberPageSize);
           const i = input.NextToken ? Number(input.NextToken) : 0;
           return {
-            Users: group.members.slice(i, i + size).map((u) => ({ Username: u, Attributes: this.attributes(u) })),
+            Users: group.members.slice(i, i + size).map((u) => this.cognitoUser(u)),
             NextToken: i + size < group.members.length ? String(i + size) : undefined,
           };
         }
@@ -1643,4 +1643,70 @@ test('role create, describe, delete and permissions refuse provider-group names'
   assert.equal(cognito.calls.length, before);
   assert.ok(cognito.groups.has(FB));
   assert.equal(cognito.groups.has('pool_Apple'), false);
+});
+
+
+// ------------------------------------------------------------ social-only accounts can't be admins (T-047)
+
+const SOCIAL_MESSAGE = "bea@example.test signs in with Google only and can't set up two-factor authentication, which admin requires.";
+
+test('PUT users/{sub}/roles refuses the admin role for a social-only user', async () => {
+  const r = await call('PUT /api/admin/users/{sub}/roles', { path: { sub: 'u4' }, body: { roles: ['admin'] } });
+  assert.equal(r.status, 409);
+  assert.equal(r.body.error, 'social_only_admin');
+  assert.equal(r.body.message, SOCIAL_MESSAGE);
+  assert.deepEqual(cognito.groupsOf('google_u4'), []);
+  assertNoChange();
+});
+
+test('PUT users/{sub}/roles refuses a role whose grants include admin, naming the provider group', async () => {
+  cognito.groups.set('pool_Facebook', { description: 'Facebook', members: ['google_u4'] });
+  cognito.groups.set('ops', { description: 'Operations', members: [] });
+  table.put({ pk: 'ROLE#ops', sk: 'PERM#admin' });
+  const r = await call('PUT /api/admin/users/{sub}/roles', { path: { sub: 'u4' }, body: { roles: ['ops'] } });
+  assert.equal(r.status, 409);
+  assert.equal(r.body.error, 'social_only_admin');
+  assert.match(String(r.body.message), /signs in with Facebook only/);
+  assert.deepEqual(cognito.groupsOf('google_u4'), ['pool_Facebook']);
+  assertNoChange();
+});
+
+test('PUT users/{sub}/roles still allows a social-only user a role without admin, and a password user admin', async () => {
+  const ok = await call('PUT /api/admin/users/{sub}/roles', { path: { sub: 'u4' }, body: { roles: ['observers'] } });
+  assert.equal(ok.status, 200);
+  const admin = await call('PUT /api/admin/users/{sub}/roles', { path: { sub: 'u2' }, body: { roles: ['admin'] } });
+  assert.equal(admin.status, 200);
+});
+
+test('PUT users/{sub}/permissions refuses a direct admin grant for a social-only user, but not other grants', async () => {
+  const r = await call('PUT /api/admin/users/{sub}/permissions', { path: { sub: 'u4' }, body: { permissions: ['admin'] } });
+  assert.equal(r.status, 409);
+  assert.equal(r.body.error, 'social_only_admin');
+  assert.equal(r.body.message, SOCIAL_MESSAGE);
+  assertNoChange();
+  const ok = await call('PUT /api/admin/users/{sub}/permissions', { path: { sub: 'u4' }, body: { permissions: ['observations:submit'] } });
+  assert.equal(ok.status, 200);
+});
+
+test('PUT users/{sub}/permissions still allows a direct admin grant for a user who can enrol MFA', async () => {
+  const r = await call('PUT /api/admin/users/{sub}/permissions', { path: { sub: 'u2' }, body: { permissions: ['admin', 'observations:submit'] } });
+  assert.equal(r.status, 200);
+});
+
+test('PUT roles/{role}/permissions refuses adding admin to a role with social-only members, listing them by email', async () => {
+  cognito.groups.get('observers')!.members.push('google_u4');
+  const r = await call('PUT /api/admin/roles/{role}/permissions', { path: { role: 'observers' }, body: { permissions: ['admin', 'observations:submit'] } });
+  assert.equal(r.status, 409);
+  assert.equal(r.body.error, 'social_only_admin');
+  assert.match(String(r.body.message), /bea@example\.test/);
+  assert.doesNotMatch(String(r.body.message), /adam@example\.test/);
+  assertNoChange();
+});
+
+test('PUT roles/{role}/permissions allows adding admin to a role whose members can all enrol MFA, and other grants to a social role', async () => {
+  const ok = await call('PUT /api/admin/roles/{role}/permissions', { path: { role: 'observers' }, body: { permissions: ['admin', 'observations:submit'] } });
+  assert.equal(ok.status, 200);
+  cognito.groups.get('empty')!.members.push('google_u4');
+  const other = await call('PUT /api/admin/roles/{role}/permissions', { path: { role: 'empty' }, body: { permissions: ['telescopes:manage'] } });
+  assert.equal(other.status, 200);
 });

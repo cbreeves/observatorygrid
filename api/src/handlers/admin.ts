@@ -320,6 +320,20 @@ class Admin {
     return count;
   }
 
+  /** Every user in the role (all pages of ListUsersInGroup). */
+  async members(role: string): Promise<CognitoUser[]> {
+    const users: CognitoUser[] = [];
+    let token: string | undefined;
+    do {
+      const out = (await this.#d.cognito.send(
+        new ListUsersInGroupCommand({ UserPoolId: this.#d.userPoolId, GroupName: role, Limit: 60, NextToken: token }),
+      )) as { Users?: CognitoUser[]; NextToken?: string };
+      users.push(...(out.Users ?? []));
+      token = out.NextToken;
+    } while (token);
+    return users;
+  }
+
   /** The API's deployed routes, from API Gateway. */
   async apiRoutes(): Promise<{ routeKey: string; authorizer: boolean }[]> {
     const routes: { routeKey: string; authorizer: boolean }[] = [];
@@ -528,6 +542,25 @@ async function deleteRole(a: Admin, principal: Principal, event: APIGatewayProxy
   return json(200, { name: role, deleted: true });
 }
 
+/** Cognito reports accounts that only sign in through a provider (no password, so no TOTP) as EXTERNAL_PROVIDER. */
+const isSocialOnly = (status: string | null | undefined) => status === 'EXTERNAL_PROVIDER';
+
+/** "Google" from the pool's `<pool>_Google` group, else from a `google_…` username. */
+function providerLabel(poolId: string, username: string, groups: string[]): string {
+  const fromGroup = groups.map((g) => providerOf(poolId, g)).find((p) => p !== undefined);
+  if (fromGroup) return fromGroup;
+  const prefix = /^([A-Za-z]+)_/.exec(username)?.[1];
+  return prefix ? prefix.charAt(0).toUpperCase() + prefix.slice(1) : 'a social provider';
+}
+
+function socialOnlyAdmin(email: string | null, provider: string): HttpError {
+  return new HttpError(
+    409,
+    'social_only_admin',
+    `${email ?? 'This user'} signs in with ${provider} only and can't set up two-factor authentication, which admin requires.`,
+  );
+}
+
 async function setRolePermissions(a: Admin, principal: Principal, event: APIGatewayProxyEventV2, body: Record<string, unknown>): Promise<Result> {
   const role = roleName(event);
   refuseProviderGroup(a, role);
@@ -541,6 +574,17 @@ async function setRolePermissions(a: Admin, principal: Principal, event: APIGate
   const removed = current.filter((p) => !wanted.includes(p));
   if (added.length === 0 && removed.length === 0) return json(200, { name: role, permissions: current });
   await a.assertPermissionsExist(added);
+  if (added.includes(ADMIN)) {
+    const social = (await a.members(role)).map(userRef).filter((u): u is UserRef => !!u && isSocialOnly(u.status));
+    if (social.length) {
+      const list = social.map((u) => u.email ?? u.sub).join(', ');
+      throw new HttpError(
+        409,
+        'social_only_admin',
+        `"${role}" has members who sign in with a social provider only and can't set up two-factor authentication, which admin requires: ${list}. Remove them from the role first.`,
+      );
+    }
+  }
 
   const { table, store } = a.deps;
   const at = a.now();
@@ -879,6 +923,13 @@ async function setUserRoles(a: Admin, principal: Principal, event: APIGatewayPro
     }
   }
   for (const r of added) await a.requireGroup(r);
+  if (isSocialOnly(user.status)) {
+    for (const r of added) {
+      if (r === ADMIN || (await a.roleGrants(r)).includes(ADMIN)) {
+        throw socialOnlyAdmin(user.email, providerLabel(a.deps.userPoolId, user.username, providerGroups));
+      }
+    }
+  }
 
   // Removals first: if Cognito fails partway, the user is left with less access, never more.
   const { cognito, userPoolId, store } = a.deps;
@@ -943,13 +994,17 @@ async function setUserPermissions(a: Admin, principal: Principal, event: APIGate
   const sub = subParam(event);
   const wanted = permissionList(body, 'grant');
   const u = new Users(a);
-  await u.require(sub);
+  const user = await u.require(sub);
   const current = await u.directGrants(sub);
   const added = wanted.filter((p) => !current.includes(p));
   const removed = current.filter((p) => !wanted.includes(p));
   if (added.length === 0 && removed.length === 0) return json(200, { sub, permissions: current });
   if (sub === principal.sub && removed.includes(ADMIN)) {
     throw new HttpError(409, 'self_lockout', `You cannot remove your own "${ADMIN}" permission.`);
+  }
+  if (added.includes(ADMIN) && isSocialOnly(user.status)) {
+    const { providerGroups } = splitGroups(a.deps.userPoolId, await u.groups(user.username));
+    throw socialOnlyAdmin(user.email, providerLabel(a.deps.userPoolId, user.username, providerGroups));
   }
   await a.assertPermissionsExist(added);
 

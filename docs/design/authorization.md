@@ -42,6 +42,7 @@ Reserved names:
 - **Fail closed.** A route that uses the authorizer and has no requirement is **denied** to everyone, and the admin UI lists it as unmapped. Opening a route is an explicit "map it to `authenticated`".
 - **Admin floor in code.** Every `/api/admin/*` route requires `admin`, whatever the table says. The table can add requirements to admin routes but cannot remove `admin`.
 - **No self-lockout.** The admin API refuses changes that would leave nobody holding `admin`: deleting the `admin` role or its grant, removing the last admin, or an admin removing their own `admin`. Recovery if it happens anyway: the bootstrap step (§6).
+- **No admin without MFA.** Admin routes require TOTP (`admin_needs_mfa`), which a social-only account (Cognito `UserStatus` `EXTERNAL_PROVIDER`: Google, Facebook or Apple sign-in, no password) can never enrol. The admin API refuses (409 `social_only_admin`) to give such a user `admin`, whether through the `admin` role, any role whose grants include `admin`, or a direct grant, and refuses adding `admin` to a role that has social-only members (the response lists them by email). The Users tab disables those choices with the reason. Accounts that already hold admin this way are not changed by the rule; an admin removes the grant by hand.
 - **Retiring a permission** that is still mapped to a route or granted is refused. The UI lists where it is used, so the admin removes those uses first. Deletes never cascade silently.
 
 ## 4. Where authorization happens
