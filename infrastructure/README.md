@@ -29,6 +29,7 @@ script.
 | --- | --- |
 | `--dry-run` | Print the commands that would change anything (deploys, uploads, local builds) without running them. Read-only lookups still run. |
 | `--review` | Create each change set without executing it (`--no-execute-changeset`), for review in the console. |
+| `--admin-email` | The user `authz-bootstrap` makes an admin (required for that step; it does not support `--review`). |
 | `--wait` | Wait for SES verification (up to `--wait-minutes`, default 30). |
 
 `python3 infrastructure/deploy.py lint` validates the templates with `cfn-lint`,
@@ -162,6 +163,34 @@ python3 infrastructure/deploy.py hosting site
 
 Now that the API stack exists, `hosting` passes its origin domain, and the
 distribution gains the `/api/*` behavior.
+
+### 7. Authorization bootstrap
+
+```sh
+python3 infrastructure/deploy.py authz-bootstrap --admin-email you@example.com
+```
+
+Run it right after the `api` step that ships the authorizer enforcement
+(T-003): until the route requirements exist, the authorizer denies every
+protected route. Run it again whenever you are locked out of the admin
+screens. It is idempotent, and `--dry-run` prints its changes without making
+them (the lookups still run).
+
+The user must already exist, be confirmed, and have TOTP MFA enabled
+(`UserMFASettingList` contains `SOFTWARE_TOKEN_MFA`); otherwise the step stops
+and says what to do. It reads the table name from the API stack's
+`AuthzTableName` output and the user pool from the identity stack, then:
+
+1. creates the Cognito group `admin` if missing;
+2. puts, without overwriting anything that exists (`attribute_not_exists(pk)`):
+   `PERM#admin`, the role grant `admin → admin`, `GET /api/profile`,
+   `PATCH /api/profile` and `GET /api/me` → `authenticated`, and every
+   `/api/admin/*` route in `api.yaml` → `admin`;
+3. adds the user to `admin`, sets their `tokensValidAfter` to now, writes an
+   audit entry (actor `bootstrap`) and increments `CONFIG/VERSION`.
+
+A second run changes nothing except a new audit entry, the version, and
+`tokensValidAfter`. Design: `docs/design/authorization.md` §6.
 
 ### How sign-in and the encrypted tokens work
 

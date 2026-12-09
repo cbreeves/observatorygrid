@@ -4,6 +4,7 @@ import { CreateContactCommand, SESv2Client, UpdateContactCommand } from '@aws-sd
 import { config } from '../lib/config.ts';
 import { HttpError, json } from '../lib/http.ts';
 import { api, type Routes } from '../lib/middleware.ts';
+import { count } from '../lib/usage.ts';
 import { getProfile, updateProfile, type Profile, type ProfileChanges } from '../lib/profiles.ts';
 
 const ses = new SESv2Client({});
@@ -48,7 +49,9 @@ async function patch(sub: string, body: Record<string, unknown>): Promise<Profil
     // Update the SES subscription first: if it fails, the stored preference is unchanged.
     await setSubscription(current.email, changes.commsOptIn);
   }
-  return updateProfile(sub, changes);
+  const updated = await updateProfile(sub, changes);
+  count('event', 'profile.updated');
+  return updated;
 }
 
 /** Mirrors the preference into the SES contact list topic that update emails are sent to. */

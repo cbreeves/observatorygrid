@@ -1,0 +1,170 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Tests of `deploy.py authz-bootstrap` against a fake `aws` executable.
+
+The fake records every invocation as a JSON line and answers from canned
+scenarios, so nothing here talks to AWS.
+"""
+import json
+import os
+import stat
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+DEPLOY = ROOT / "infrastructure" / "deploy.py"
+
+FAKE_AWS = r'''#!/usr/bin/env python3
+import json, os, sys
+args = sys.argv[1:]
+with open(os.environ["FAKE_AWS_LOG"], "a") as f:
+    f.write(json.dumps(args) + "\n")
+cfg = json.load(open(os.environ["FAKE_AWS_CONFIG"]))
+svc, op = args[0], args[1]
+def fail(msg):
+    sys.stderr.write(msg + "\n"); sys.exit(254)
+if svc == "cloudformation":
+    key = [a for a in args if "OutputKey" in a][0]
+    stack = args[args.index("--stack-name") + 1]
+    print(cfg["outputs"][stack.rsplit("-", 1)[-1]][key.split("'")[1]]); sys.exit(0)
+if (svc, op) == ("cognito-idp", "list-users"):
+    print(json.dumps({"Users": cfg["users"]}))
+elif (svc, op) == ("cognito-idp", "admin-get-user"):
+    print(json.dumps({"UserMFASettingList": cfg["mfa"]}))
+elif (svc, op) == ("cognito-idp", "get-group"):
+    if cfg["group_exists"]: print("{}")
+    else: fail("An error occurred (ResourceNotFoundException) when calling GetGroup")
+elif (svc, op) == ("dynamodb", "put-item"):
+    item = json.loads(args[args.index("--item") + 1])
+    if cfg["existing"] == "all" or item["pk"]["S"] in cfg["existing"]:
+        fail("An error occurred (ConditionalCheckFailedException) when calling PutItem")
+    print("{}")
+else:
+    print("{}")
+'''
+
+USER = {"Username": "user-1", "Attributes": [{"Name": "sub", "Value": "sub-123"},
+                                             {"Name": "email", "Value": "me@example.com"}]}
+MUTATING = {("cognito-idp", "create-group"), ("cognito-idp", "admin-add-user-to-group"),
+            ("dynamodb", "put-item"), ("dynamodb", "update-item"),
+            ("dynamodb", "transact-write-items")}
+
+
+class BootstrapTest(unittest.TestCase):
+    def run_step(self, *extra, users=(USER,), mfa=("SOFTWARE_TOKEN_MFA",), group_exists=False,
+                 existing=()):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            aws = tmp / "aws"
+            aws.write_text(FAKE_AWS)
+            aws.chmod(aws.stat().st_mode | stat.S_IXUSR)
+            (tmp / "config.json").write_text(json.dumps({
+                "outputs": {"api": {"AuthzTableName": "authz-table"},
+                            "identity": {"UserPoolId": "pool-1"}},
+                "users": list(users), "mfa": list(mfa), "group_exists": group_exists,
+                "existing": existing if existing == "all" else list(existing)}))
+            env = dict(os.environ, PATH=f"{tmp}{os.pathsep}{os.environ['PATH']}",
+                       FAKE_AWS_LOG=str(tmp / "log"), FAKE_AWS_CONFIG=str(tmp / "config.json"))
+            result = subprocess.run(
+                [sys.executable, "-I", str(DEPLOY), "authz-bootstrap",
+                 "--admin-email", "me@example.com", *extra],
+                capture_output=True, text=True, env=env)
+            log = tmp / "log"
+            calls = [json.loads(l) for l in log.read_text().splitlines()] if log.exists() else []
+            return result, calls
+
+    @staticmethod
+    def mutations(calls):
+        return [c for c in calls if (c[0], c[1]) in MUTATING]
+
+    def test_issues_the_expected_commands(self):
+        result, calls = self.run_step()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(["cognito-idp", "list-users", "--region", "us-east-2", "--user-pool-id",
+                       "pool-1", "--filter", 'email = "me@example.com"', "--output", "json"], calls)
+        creates = [c for c in calls if c[1] == "create-group"]
+        self.assertEqual(len(creates), 1)
+        self.assertEqual(creates[0][creates[0].index("--group-name") + 1], "admin")
+        puts = {json.loads(c[c.index("--item") + 1])["pk"]["S"]: json.loads(c[c.index("--item") + 1])
+                for c in calls if c[1] == "put-item"}
+        self.assertEqual(set(puts), {
+            "PERM#admin", "ROLE#admin", "ROUTE#GET /api/profile", "ROUTE#PATCH /api/profile",
+            "ROUTE#GET /api/me"})
+        self.assertEqual(puts["ROUTE#GET /api/me"]["permissions"], {"SS": ["authenticated"]})
+        self.assertEqual(puts["ROLE#admin"]["sk"], {"S": "PERM#admin"})
+        for c in calls:
+            if c[1] == "put-item":
+                self.assertEqual(c[c.index("--condition-expression") + 1], "attribute_not_exists(pk)")
+                self.assertEqual(c[c.index("--table-name") + 1], "authz-table")
+        add = [c for c in calls if c[1] == "admin-add-user-to-group"][0]
+        self.assertEqual(add[add.index("--username") + 1], "user-1")
+        update = [c for c in calls if c[1] == "update-item"][0]
+        self.assertEqual(json.loads(update[update.index("--key") + 1])["pk"], {"S": "USER#sub-123"})
+        self.assertIn("tokensValidAfter", update[update.index("--update-expression") + 1])
+        transact = [c for c in calls if c[1] == "transact-write-items"][0]
+        items = json.loads(transact[transact.index("--transact-items") + 1])
+        self.assertEqual(items[0]["Put"]["Item"]["actorSub"], {"S": "bootstrap"})
+        self.assertEqual(items[1]["Update"]["Key"], {"pk": {"S": "CONFIG"}, "sk": {"S": "VERSION"}})
+        self.assertNotIn("sub-123", result.stderr)
+
+    def test_admin_routes_are_found_in_api_yaml(self):
+        sys.path.insert(0, str(DEPLOY.parent))
+        import deploy  # noqa: E402
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "api.yaml").write_text(
+                "      RouteKey: GET /api/admin/users\n      RouteKey: PUT /api/admin/roles/{role}\n"
+                "      RouteKey: GET /api/profile\n")
+            original, deploy.INFRA = deploy.INFRA, Path(tmp)
+            try:
+                found = deploy.Deployer.api_routes(None, "/api/admin/")
+            finally:
+                deploy.INFRA = original
+        self.assertEqual(found, ["GET /api/admin/users", "PUT /api/admin/roles/{role}"])
+
+    def test_existing_group_is_not_recreated(self):
+        _, calls = self.run_step(group_exists=True)
+        self.assertEqual([c for c in calls if c[1] == "create-group"], [])
+
+    def test_refuses_without_mfa(self):
+        result, calls = self.run_step(mfa=())
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("TOTP", result.stderr)
+        self.assertEqual(self.mutations(calls), [])
+
+    def test_refuses_with_sms_mfa_only(self):
+        result, calls = self.run_step(mfa=("SMS_MFA",))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(self.mutations(calls), [])
+
+    def test_refuses_unknown_email(self):
+        result, calls = self.run_step(users=())
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("no user with email", result.stderr)
+        self.assertEqual(self.mutations(calls), [])
+
+    def test_rerun_is_idempotent(self):
+        result, calls = self.run_step(group_exists=True, existing="all")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("already present", result.stdout)
+        # Nothing overwritten: every put is conditional, and only the per-run writes remain.
+        self.assertTrue(all("--condition-expression" in c for c in calls if c[1] == "put-item"))
+        self.assertEqual(sorted(c[1] for c in self.mutations(calls) if c[1] != "put-item"),
+                         ["admin-add-user-to-group", "transact-write-items", "update-item"])
+
+    def test_dry_run_issues_no_mutating_command(self):
+        result, calls = self.run_step("--dry-run")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.mutations(calls), [])
+        self.assertIn("dry run: not executed", result.stdout)
+        self.assertIn("put-item", result.stdout)
+
+    def test_review_is_refused(self):
+        result, calls = self.run_step("--review")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(self.mutations(calls), [])
+
+
+if __name__ == "__main__":
+    unittest.main()
