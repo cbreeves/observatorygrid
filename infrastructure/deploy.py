@@ -152,12 +152,16 @@ class Deployer:
         return self._zone_id
 
     def deploy(self, step: str, template: Path, params: list[str] | None = None,
-               region: str = REGION, capabilities: list[str] | None = None) -> None:
+               region: str = REGION, capabilities: list[str] | None = None,
+               s3_bucket: str | None = None) -> None:
         cmd = [
             "aws", "cloudformation", "deploy", "--region", region,
             "--stack-name", STACKS[step],
             "--template-file", str(template.relative_to(ROOT)),
         ]
+        if s3_bucket:
+            # Templates over 51,200 bytes must be staged in S3 before deploying.
+            cmd += ["--s3-bucket", s3_bucket, "--s3-prefix", f"templates/{step}"]
         if params:
             cmd += ["--parameter-overrides", *params]
         if capabilities:
@@ -308,7 +312,7 @@ class Deployer:
         if self.args.authorizer_cache_seconds is not None:
             params.append(f"AuthorizerCacheSeconds={self.args.authorizer_cache_seconds}")
         self.deploy("api", ROOT / "api" / "dist" / "api.packaged.yaml", params or None,
-                    capabilities=["CAPABILITY_IAM"])
+                    capabilities=["CAPABILITY_IAM"], s3_bucket=bucket)
 
 
     # -- authz-bootstrap -------------------------------------------------
