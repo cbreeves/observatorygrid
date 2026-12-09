@@ -6,6 +6,7 @@ import { useAuth } from '../auth/AuthContext';
 import { Group, Stack, Toolbar } from '../ui';
 import { ErrorNote, errorText } from './shared';
 import Chart, { type SeriesSpec } from './usage/Chart';
+import SeriesTable from './usage/SeriesTable';
 import { label as periodLabel, PERIODS } from './usage/metricWindow';
 import {
   afterWindowChange, browserZone, COUNTER_BUCKETS, COUNTER_PRESETS, counterRange, fromLocalInput, LAMBDA_PRESETS,
@@ -172,7 +173,10 @@ function CountersSection({ sel, onChange, tick }: { sel: CounterSel; onChange(ne
           {data.series.length === 0 || data.totals.views + data.totals.visits === 0 ? (
             <p className="muted">No page views in this window.</p>
           ) : (
-            <Chart title="Page views and visits" xLabel="Date (UTC)" yLabel="Count per bucket" data={chart} series={COUNTER_SERIES} utc />
+            <>
+              <Chart title="Page views and visits" xLabel="Date (UTC)" yLabel="Count per bucket" data={chart} series={COUNTER_SERIES} utc />
+              <SeriesTable title="Page views and visits" xLabel="Date (UTC)" data={chart} columns={COUNTER_SERIES.map((c) => c.label)} utc />
+            </>
           )}
           <p>
             Window totals: <strong>{data.totals.views.toLocaleString()}</strong> page views, <strong>{data.totals.visits.toLocaleString()}</strong> visits,{' '}
@@ -461,11 +465,13 @@ function FunctionCharts({ res, f, zone }: { res: LambdaResponse; f: LambdaRespon
   const errors = sum(s.errors);
   return (
     <div className="usage-function">
-      <h4>
+      <h3>
         <code>{f.label}</code>: {calls.toLocaleString()} invocations, {errors.toLocaleString()} errors
-      </h4>
+      </h3>
       <Chart title={`${f.label}: invocations and errors`} xLabel={xLabel} yLabel={`Invocations per ${periodLabel(res.period)}`} data={invocations} series={INVOCATION_SERIES} />
+      <SeriesTable title={`${f.label}: invocations and errors`} xLabel={xLabel} data={invocations} columns={INVOCATION_SERIES.map((c) => c.label)} zone={zone} />
       <Chart title={`${f.label}: execution time`} xLabel={xLabel} yLabel="Execution time (ms)" data={durations} series={DURATION_SERIES} />
+      <SeriesTable title={`${f.label}: execution time`} xLabel={xLabel} data={durations} columns={DURATION_SERIES.map((c) => `${c.label} (ms)`)} zone={zone} />
     </div>
   );
 }

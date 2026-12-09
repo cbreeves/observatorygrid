@@ -42,6 +42,14 @@
   font-weight: 600;
 }
 
-.usage-function h4 {
+.usage-function h3 {
   margin: var(--space-3) 0 var(--space-2);
+}
+
+.usage-data {
+  margin-bottom: var(--space-3);
+}
+
+.usage-data summary {
+  cursor: pointer;
 }
