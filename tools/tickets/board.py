@@ -11,14 +11,17 @@ Usage:
   --open           open the page in the default browser (xdg-open)
 
 Statuses come from tickets.py, so runner state (in-progress, needs-attention) overrides the status in
-the ticket file exactly as in `tickets.py status`. The page has no external resources and works
-offline.
+the ticket file exactly as in `tickets.py status`. Done, blocked and needs-attention cards show the
+ticket's runtime: the summed length of its agent, merge-resolution and CI runs, measured from each log
+file's name (its start time) to its last write. Waiting between runs isn't counted. The page has no
+external resources and works offline.
 """
 from __future__ import annotations
 
 import argparse
 import datetime
 import html
+import re
 import subprocess
 import sys
 import time
@@ -76,6 +79,7 @@ select { background:var(--card); color:var(--text); border:1px solid var(--line)
 .dep.missing { color:var(--blocked); }
 .note { margin-top:4px; font-size:11px; color:var(--needs-attention); overflow-wrap:anywhere; }
 .since { margin-top:4px; font-size:11px; color:var(--in-progress); }
+.ran { margin-top:4px; font-size:11px; color:var(--dim); }
 .col.done .card { opacity:.75; }
 .empty { color:var(--dim); font-style:italic; padding:4px 2px; }
 @media (max-width: 1100px) { .board { grid-template-columns:repeat(3, minmax(200px, 1fr)); } }
@@ -111,20 +115,50 @@ def column_of(t: dict, ready: bool) -> str:
     return st if st in ICON else "blocked"
 
 
-def elapsed(started: str | None, now: datetime.datetime) -> str:
-    if not started:
-        return ""
-    try:
-        secs = int((now - datetime.datetime.fromisoformat(started)).total_seconds())
-    except ValueError:
-        return ""
+def duration(secs: int) -> str:
     h, m = divmod(max(secs, 0) // 60, 60)
     return f"{h}h {m:02d}m" if h else f"{m}m"
 
 
+def elapsed(started: str | None, now: datetime.datetime) -> str:
+    if not started:
+        return ""
+    try:
+        return duration(int((now - datetime.datetime.fromisoformat(started)).total_seconds()))
+    except ValueError:
+        return ""
+
+
+# Run logs are named <YYYYmmdd-HHMMSS><suffix> by tickets.new_log: agent sessions *.jsonl, conflict
+# resolutions *-merge.jsonl, merge CI runs *-ci.log.
+LOG_NAME = re.compile(r"^(\d{8}-\d{6})(-merge)?\.jsonl$|^(\d{8}-\d{6})-ci\.log$")
+
+
+def runtime(run_dir: Path) -> tuple[int, int]:
+    """(total seconds of all runs, number of agent sessions) from a ticket's run logs."""
+    total = sessions = 0
+    if not run_dir.is_dir():
+        return 0, 0
+    for f in run_dir.iterdir():
+        m = LOG_NAME.match(f.name)
+        if not m:
+            continue
+        stamp = m.group(1) or m.group(3)
+        try:
+            start = datetime.datetime.strptime(stamp, "%Y%m%d-%H%M%S")
+            end = datetime.datetime.fromtimestamp(f.stat().st_mtime)
+        except (ValueError, OSError):
+            continue
+        total += max(int((end - start).total_seconds()), 0)
+        if m.group(1) and not m.group(2):
+            sessions += 1
+    return total, sessions
+
+
 def render(ts: dict, ready_ids: set[str], states: dict[str, dict], generated: datetime.datetime,
-           refresh: int | None = None) -> str:
-    """The whole page. ts: tickets from tickets.load(); states: runner state.json per ticket id."""
+           refresh: int | None = None, runtimes: dict[str, tuple[int, int]] | None = None) -> str:
+    """The whole page. ts: tickets from tickets.load(); states: runner state.json per ticket id;
+    runtimes: (seconds, sessions) per ticket id, from runtime()."""
     e = html.escape
     cols: dict[str, list[str]] = {k: [] for k, _ in COLUMNS}
     milestones: list[str] = []
@@ -154,6 +188,11 @@ def render(ts: dict, ready_ids: set[str], states: dict[str, dict], generated: da
             since = elapsed(st.get("started"), generated)
             if since:
                 extra += f'<div class="since">running {e(since)}</div>'
+        elif col in ("done", "blocked", "needs-attention"):
+            secs, sessions = (runtimes or {}).get(tid, (0, 0))
+            if secs:
+                runs = f" · {sessions} runs" if sessions > 1 else ""
+                extra += f'<div class="ran">ran {e(duration(secs))}{runs}</div>'
         if t.get("note"):
             extra += f'<div class="note">{e(tk.short(t["note"], 220))}</div>'
         cols[col].append(
@@ -190,7 +229,8 @@ def write_board(out: Path, refresh: int | None) -> None:
     ts = tk.load()
     ready = {tid for tid, t in ts.items() if tk.is_ready(t, ts)}
     states = {tid: tk.read_state(tid) or {} for tid in ts}
-    page = render(ts, ready, states, datetime.datetime.now().replace(microsecond=0), refresh)
+    runtimes = {tid: runtime(tk.RUNS / tid) for tid in ts}
+    page = render(ts, ready, states, datetime.datetime.now().replace(microsecond=0), refresh, runtimes)
     out.parent.mkdir(parents=True, exist_ok=True)
     tmp = out.with_name(out.name + ".tmp")
     tmp.write_text(page, encoding="utf-8")

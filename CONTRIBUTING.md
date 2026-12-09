@@ -15,9 +15,13 @@ Thanks for your interest. By contributing you agree that your code is released u
 ## Building and testing
 
 ```bash
-tools/ci.sh        # deps, API typecheck/tests/bundle, site build/tests, site CSS lint, cfn-lint, tooling tests
+tools/bootstrap-security.sh   # once: the pinned Gitleaks into tools/bin (SHA-256 checked)
+tools/ci.sh        # deps, API typecheck/tests/bundle, site build/tests, site CSS lint, cfn-lint, tooling tests,
+                   # and the security and license checks: secrets, iac-security, python-security, licenses
 tools/check.sh     # quick check of only the areas you changed
 ```
+
+The security and license steps are blocking. `secrets` runs Gitleaks over the working tree (`.gitleaks.toml`); `iac-security` runs Checkov on the CloudFormation templates (`.checkov.yaml`, or an inline `checkov:skip=<ID>:<reason>`); `python-security` runs Bandit on the Python tooling (`# nosec <ID>: <reason>`); `licenses` checks every npm and Python dependency against `tools/allowed-licenses.json`, the machine-readable form of the licensing rule above, with per-version exceptions and their reasons in `tools/license-exceptions.json`. Every skip or exception needs a written reason.
 
 `tools/ci.sh` must pass before your change is merged. It never talks to AWS.
 

@@ -1,0 +1,45 @@
+{
+  "_comment": "Per-package-version exceptions to tools/allowed-licenses.json (CLAUDE.md rule 1), read by tools/check_licenses.py. 'declared' is what the checker reads for the package; 'license' is what the license text says, checked by reading it; 'reason' says why it is acceptable. A package whose license can't be decided is a blocked ticket, never an entry here.",
+  "exceptions": [
+    {
+      "ecosystem": "npm", "package": "argparse", "version": "3.0.4", "declared": "PSF-2.0", "license": "PSF-2.0",
+      "reason": "site dev dependency (stylelint > cosmiconfig > js-yaml). The PSF License Agreement v2 is the first part of the Python-2.0 license text on the allow-list, and permissive."
+    },
+    {
+      "ecosystem": "python", "package": "aiohappyeyeballs", "version": "2.7.1", "declared": "PSF-2.0", "license": "Python-2.0",
+      "reason": "tools/.venv (checkov dependency). Its LICENSE is the full Python license stack (PSF v2, BeOpen, CNRI, CWI), i.e. Python-2.0, which is allowed."
+    },
+    {
+      "ecosystem": "python", "package": "contextlib2", "version": "21.6.0", "declared": "PSF-2.0", "license": "Apache-2.0 AND Python-2.0",
+      "reason": "tools/.venv (checkov dependency). LICENSE.txt: new code under Apache-2.0, the rest under the full Python license stack (Python-2.0); both allowed."
+    },
+    {
+      "ecosystem": "python", "package": "defusedxml", "version": "0.7.1", "declared": "PSF-2.0", "license": "PSF-2.0",
+      "reason": "tools/.venv (checkov dependency). The PSF License Agreement v2 is the first part of the Python-2.0 license text on the allow-list, and permissive."
+    },
+    {
+      "ecosystem": "python", "package": "typing_extensions", "version": "4.16.0", "declared": "PSF-2.0", "license": "Python-2.0",
+      "reason": "tools/.venv and local-infra/.venv. Its LICENSE is the full Python license stack (PSF v2, BeOpen, CNRI, CWI), i.e. Python-2.0, which is allowed."
+    },
+    {
+      "ecosystem": "python", "package": "regex", "version": "2026.12.8", "declared": "Apache-2.0 AND CNRI-Python", "license": "Apache-2.0 AND CNRI-Python",
+      "reason": "cfn-lint dependency (tools/.venv, local-infra/.venv). CNRI-Python (code from Secret Labs' sre, under CNRI's Python 1.6 license) is one of the licenses that make up the Python-2.0 text on the allow-list, and permissive; the rest is Apache-2.0."
+    },
+    {
+      "ecosystem": "python", "package": "ply", "version": "3.11", "declared": "UNKNOWN", "license": "BSD-3-Clause",
+      "reason": "tools/.venv (checkov dependency). Metadata says only 'BSD' and the wheel has no license file; the header of ply/lex.py and ply/yacc.py is the 3-clause BSD license."
+    },
+    {
+      "ecosystem": "python", "package": "python-dateutil", "version": "2.9.0post0", "declared": "UNKNOWN", "license": "Apache-2.0 AND BSD-3-Clause",
+      "reason": "tools/.venv and local-infra/.venv. Metadata says 'Dual License'; LICENSE: Apache-2.0 for contributions after 2017-12-01, 3-clause BSD for the rest. Both allowed."
+    },
+    {
+      "ecosystem": "python", "package": "cookiecutter", "version": "2.7.1", "declared": "UNKNOWN", "license": "BSD-3-Clause",
+      "reason": "local-infra/.venv (aws-sam-cli dependency). No license metadata or classifier; licenses/LICENSE is the 3-clause BSD license."
+    },
+    {
+      "ecosystem": "python", "package": "text-unidecode", "version": "1.3", "declared": "UNKNOWN", "license": "GPL-2.0-or-later OR Artistic-1.0-Perl",
+      "reason": "local-infra/.venv (aws-sam-cli > cookiecutter > python-slugify > text-unidecode). Dev-only dependency of AWS SAM CLI in the local-infra tool environment; never deployed, bundled or distributed with the site or API (human decision 2026-12-09)."
+    }
+  ]
+}

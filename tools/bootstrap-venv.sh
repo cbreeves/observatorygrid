@@ -15,4 +15,7 @@ if ! cmp -s "$REQ" "$VENV/requirements.stamp"; then
   cp "$REQ" "$VENV/requirements.stamp"
 fi
 "$VENV/bin/cfn-lint" --version
+"$VENV/bin/checkov" --version
+"$VENV/bin/bandit" --version | head -n 1
+"$VENV/bin/pip-licenses" --version
 echo "venv ready: $VENV"
