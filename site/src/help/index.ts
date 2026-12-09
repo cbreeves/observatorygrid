@@ -4,6 +4,10 @@
 import { canSee, type Access, type AccessState } from '../features/access';
 import { isHelpOn } from '../features/help';
 import aboutHelp from './articles/about-help.html?raw';
+import gettingStarted from './articles/getting-started.html?raw';
+import securingYourAccount from './articles/securing-your-account.html?raw';
+import yourDataAndPrivacy from './articles/your-data-and-privacy.html?raw';
+import becomingAResearcher from './articles/becoming-a-researcher.html?raw';
 
 export const AREAS = [
   'Getting started',
@@ -42,6 +46,43 @@ export const ARTICLES: HelpArticle[] = [
     keywords: ['tips', 'help center', 'tooltip'],
     routes: ['/help'],
     html: aboutHelp,
+  },
+  {
+    id: 'getting-started',
+    title: 'Getting started',
+    area: 'Getting started',
+    summary: 'Create an account, confirm your email, sign in and reset a password.',
+    keywords: ['register', 'sign up', 'sign in', 'verification code', 'google', 'facebook', 'apple', 'forgot password'],
+    routes: ['/register', '/signin'],
+    html: gettingStarted,
+  },
+  {
+    id: 'securing-your-account',
+    title: 'Securing your account',
+    area: 'Getting started',
+    summary: 'Set up two-factor authentication and recover access.',
+    keywords: ['mfa', 'two-factor', 'authenticator', 'password', 'recovery', 'lost'],
+    routes: ['/profile'],
+    html: securingYourAccount,
+  },
+  {
+    id: 'your-data-and-privacy',
+    title: 'Your data and privacy',
+    area: 'Your data and privacy',
+    summary: 'What is stored, how usage is counted, and how to delete your account.',
+    keywords: ['privacy', 'data', 'delete', 'erase', 'usage', 'cookies', 'email'],
+    routes: ['/profile'],
+    html: yourDataAndPrivacy,
+  },
+  {
+    id: 'becoming-a-researcher',
+    title: 'Becoming a researcher',
+    area: 'Becoming a researcher',
+    summary: 'Who should apply, what reviewers check, what observers see and what happens after a decision.',
+    keywords: ['researcher', 'application', 'apply', 'reviewer', 'observer', 'orcid'],
+    routes: ['/researcher'],
+    access: { feature: 'researchers' },
+    html: becomingAResearcher,
   },
 ];
 

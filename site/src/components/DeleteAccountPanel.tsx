@@ -93,7 +93,7 @@ export default function DeleteAccountPanel({ profile }: { profile: Profile }) {
         }
       >
         {intro}
-        <Field id="delete-confirm-email" label={<>Type <strong>{profile.email}</strong> to confirm</>}>
+        <Field id="delete-confirm-email" tip="delete-confirm" label={<>Type <strong>{profile.email}</strong> to confirm</>}>
           <input ref={confirmInput} required autoComplete="off" spellCheck={false} value={confirmEmail}
             onChange={(e) => setConfirmEmail(e.target.value)} />
         </Field>
@@ -104,7 +104,7 @@ export default function DeleteAccountPanel({ profile }: { profile: Profile }) {
           </Field>
         )}
         {passwordAccount && profile.mfaEnabled && (
-          <Field id="delete-code" label="Authentication code">
+          <Field id="delete-code" label="Authentication code" tip="authenticator-app">
             <input required inputMode="numeric" autoComplete="one-time-code" pattern="[0-9 ]{6,7}" maxLength={7}
               value={code} onChange={(e) => setCode(e.target.value)} />
           </Field>
