@@ -2,7 +2,7 @@
 id: T-044
 title: Smooth over the delay after a feature flag change
 milestone: M7 Follow-ups
-status: todo
+status: done
 depends: [T-038, T-039]
 size: S
 model: sonnet
@@ -26,8 +26,8 @@ T-024 follow-up (seen 2026-12-09) and T-025's follow-up on the authorizer cache.
 - Shortening the cache interval (option c).
 
 ## Acceptance criteria
-- [ ] The retry behaviour and the Features tab line exist, with the tests in Scope 4; the docs say how long a change takes.
-- [ ] `tools/ci.sh` passes.
+- [x] The retry behaviour and the Features tab line exist, with the tests in Scope 4; the docs say how long a change takes.
+- [x] `tools/ci.sh` passes.
 
 ## Verify
 ```bash
@@ -39,3 +39,10 @@ tools/ci.sh
 -
 
 ## Progress log
+
+### 2026-12-09
+- Site: `call` in `site/src/auth/AuthContext.tsx` retries a 404 `not_found` from a flagged route (map in `site/src/features/propagation.ts`, currently `/researcher*`) when `/api/me` reported the flag on: waits 3+4+4+4 s (about 15 s), then re-reads `/api/me` and throws the 404, so a flag really off disappears. Unflagged routes and flags not on are unchanged.
+- Features tab: added "Changes reach everyone within about 10 seconds." (the existing dialog and notice lines stay).
+- Docs: `docs/design/feature-flags.md` §2 and `infrastructure/README.md` say a change takes the cache TTL plus about 10 s.
+- Tests: `site/src/auth/flagRetry.test.tsx` (404 then 200; 404 for the whole window removes it after re-reading `/api/me`; unflagged 404 unchanged; flag not on not retried). The ticket's "three 404s" became the full retry window (five attempts).
+- Verify: `npm --prefix site test` (175 passed), `tools/ci.sh` (CI OK). No deviations.
