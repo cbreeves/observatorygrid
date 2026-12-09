@@ -2,7 +2,7 @@
 id: T-030
 title: Docker access for your user (human)
 milestone: M5 Local infrastructure
-status: todo
+status: done
 depends: []
 size: S
 human_input: required
