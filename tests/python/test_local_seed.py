@@ -170,7 +170,7 @@ class Plan(unittest.TestCase):
         self.assertTrue(0 < len(f["longTermGoals"]) <= 1500)
         self.assertLessEqual(len(f["institution"]), 150)
         self.assertLessEqual(len(f["links"]), 3)
-        rules = (ROOT / "api" / "src" / "lib" / "researcher-application.ts").read_text()
+        rules = (ROOT / "shared" / "researcher-application.ts").read_text()
         for key in (f["institutionKind"], f["position"], *f["researchAreas"], *f["observationKinds"]):
             self.assertRegex(rules, rf"\n  {key}: '", key)
         self.assertIn(f" {f['country']} ", rules)

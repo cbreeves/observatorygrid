@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-import type { ApplicationForm } from './rules';
+import type { ApplicationForm } from '../../../shared/researcher-application';
 
 /** What `GET /api/researcher/application` answers (api/src/handlers/researcher.ts). */
 export type Resubmission = { option: 'edit' } | { option: 'after'; after: string } | { option: 'banned' };

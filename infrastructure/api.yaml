@@ -1449,6 +1449,14 @@ Resources:
       AuthorizationType: CUSTOM
       AuthorizerId: !Ref JweAuthorizer
       Target: !Sub integrations/${ResearcherIntegration}
+  ResearcherEmailPreviewRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: POST /api/researcher-applications/{id}/email-preview
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${ResearcherIntegration}
   ResearcherResubmissionRoute:
     Type: AWS::ApiGatewayV2::Route
     Properties:

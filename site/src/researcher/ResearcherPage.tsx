@@ -8,7 +8,7 @@ import { usePageTitle } from '../usePageTitle';
 import ApplicationForm from './ApplicationForm';
 import ObserverPreview from './ObserverPreview';
 import { draftFrom, emptyDraft, type Draft } from './formState';
-import { INSTITUTION_KINDS, POSITIONS, RESEARCH_AREAS, type FieldErrors } from './rules';
+import { INSTITUTION_KINDS, POSITIONS, RESEARCH_AREAS, type FieldErrors } from '../../../shared/researcher-application';
 import { countryName } from './countries';
 import type { ApplicationResponse, ApplicationView } from './types';
 

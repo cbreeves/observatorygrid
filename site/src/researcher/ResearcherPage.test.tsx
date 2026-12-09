@@ -32,6 +32,20 @@ vi.mock('../auth/AuthContext', () => ({
   }),
 }));
 
+// The form's rules come from shared/ (also the API's); this wrapper only records the calls.
+const validated = vi.hoisted(() => ({ inputs: [] as Record<string, unknown>[] }));
+vi.mock('../../../shared/researcher-application', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../../shared/researcher-application')>();
+  return {
+    ...actual,
+    validateApplication: (input: Record<string, unknown>) => {
+      validated.inputs.push(input);
+      return actual.validateApplication(input);
+    },
+  };
+});
+
+import { INSTITUTION_KINDS, POSITIONS, validateApplication } from '../../../shared/researcher-application';
 import ResearcherPage from './ResearcherPage';
 import ResearcherStatusLine from './ResearcherStatusLine';
 
@@ -127,6 +141,22 @@ describe('the form', () => {
     fireEvent.change(screen.getByLabelText(/ORCID/), { target: { value: '0000-0002-1825-0098' } });
     fireEvent.click(screen.getByRole('button', { name: 'Submit application' }));
     expect(document.getElementById(screen.getByLabelText(/ORCID/).getAttribute('aria-describedby')!.split(' ').pop()!)!.textContent).toMatch(/check character/);
+    expect(calls.filter((c) => c.method !== 'GET')).toHaveLength(0);
+  });
+
+  test('the form uses the shared rules (shared/researcher-application.ts): its lists, and its validation', async () => {
+    await view();
+    const options = (label: RegExp) => [...(screen.getByLabelText(label) as HTMLSelectElement).options].map((o) => o.textContent).filter((t) => t && !/choose|select/i.test(t));
+    expect(options(/Kind of institution/)).toEqual(Object.values(INSTITUTION_KINDS));
+    expect(options(/^Position/)).toEqual(Object.values(POSITIONS));
+    fillRequired();
+    fireEvent.change(screen.getByLabelText(/ORCID/), { target: { value: '0000-0002-1825-0098' } });
+    validated.inputs = [];
+    fireEvent.click(screen.getByRole('button', { name: 'Submit application' }));
+    expect(validated.inputs).toHaveLength(1);
+    const result = validateApplication(validated.inputs[0]);
+    expect(result.ok ? {} : result.errors).toEqual({ orcid: 'invalid' });
+    expect(screen.getByLabelText(/ORCID/).getAttribute('aria-invalid')).toBe('true');
     expect(calls.filter((c) => c.method !== 'GET')).toHaveLength(0);
   });
 

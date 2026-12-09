@@ -1,0 +1,8 @@
+{
+  "name": "observatorygrid-shared",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Plain TypeScript shared by api/ and site/, imported by relative path. No dependencies: nothing to install.",
+  "license": "Apache-2.0",
+  "type": "module"
+}

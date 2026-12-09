@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-import { COUNTRY_CODES } from './rules';
+import { COUNTRY_CODES } from '../../../shared/researcher-application';
 
 const names = new Intl.DisplayNames(['en'], { type: 'region' });
 

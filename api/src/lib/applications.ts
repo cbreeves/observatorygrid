@@ -9,7 +9,8 @@
 //                                 pending application" an atomic condition
 import { QueryCommand, type QueryCommandInput } from '@aws-sdk/lib-dynamodb';
 import type { DocClient } from './authz.ts';
-import type { ApplicationForm, ApplicationStatus, Resubmission } from './researcher-application.ts';
+import type { ApplicationForm } from '../../../shared/researcher-application.ts';
+import type { ApplicationStatus, Resubmission } from './researcher-application.ts';
 
 /** The permission (and Cognito group) approval grants (§4). */
 export const RESEARCHER = 'researcher';

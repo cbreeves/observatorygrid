@@ -82,7 +82,7 @@ USERS = [
      "groups": [], "mfa": False, "application": None},
 ]
 
-# A form that passes validateApplication (api/src/lib/researcher-application.ts).
+# A form that passes validateApplication (shared/researcher-application.ts).
 APPLICATION_FORM = {
     "institution": "Example Observatory (local seed)",
     "institutionKind": "observatory",

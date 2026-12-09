@@ -21,15 +21,11 @@ import { AuthzStore, type DocClient } from '../lib/authz.ts';
 import { config } from '../lib/config.ts';
 import { HttpError, json, type Result } from '../lib/http.ts';
 import { api, type Principal, type Routes } from '../lib/middleware.ts';
-import {
-  type ApplicationForm,
-  currentApplication,
-  nextSteps,
-  validateApplication,
-} from '../lib/researcher-application.ts';
+import { currentApplication, nextSteps } from '../lib/researcher-application.ts';
 import { type ReviewDeps, reviewRoutes, type Sender } from '../lib/researcher-review.ts';
 import { ddb } from '../lib/sessions.ts';
 import { count } from '../lib/usage.ts';
+import { type ApplicationForm, validateApplication } from '../../../shared/researcher-application.ts';
 
 export { type ApplicationItem, OPEN_SK, RESEARCHER } from '../lib/applications.ts';
 

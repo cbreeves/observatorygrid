@@ -6,6 +6,7 @@
 #   (no option)   check only the areas whose files changed against HEAD (tracked or untracked):
 #                   api/            typecheck + node tests (no bundle)
 #                   site/           typecheck (tsc -b; no vite build) + vitest + stylelint
+#                   shared/         both api and site (each imports it; its tests run with the api's)
 #                   infrastructure/ cfn-lint on the changed templates; deploy.py byte-compiled
 #                   tools/, tests/python/  Python tests
 #   --area AREA   check AREA (api, site, infrastructure, tools) whether or not it changed
@@ -22,7 +23,7 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --all) ALL=1; shift ;;
     --area) want[$2]=1; shift 2 ;;
-    -h | --help) sed -n '3,15p' "$0"; exit 0 ;;
+    -h | --help) sed -n '3,16p' "$0"; exit 0 ;;
     *) echo "unknown option: $1 (see --help)" >&2; exit 2 ;;
   esac
 done
@@ -71,6 +72,7 @@ elif [ "${#want[@]}" = 0 ]; then
     case "$f" in
       api/*) want[api]=1 ;;
       site/*) want[site]=1 ;;
+      shared/*) want[api]=1; want[site]=1 ;;
       infrastructure/*) want[infrastructure]=1 ;;
       tools/* | tests/python/*) want[tools]=1 ;;
     esac
