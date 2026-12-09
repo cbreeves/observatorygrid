@@ -2,7 +2,7 @@
 id: T-016
 title: Deploy usage counting and the Usage tab (human)
 milestone: M2 Usage
-status: todo
+status: done
 depends: [T-009, T-012, T-014, T-015, T-029]
 size: S
 human_input: required
