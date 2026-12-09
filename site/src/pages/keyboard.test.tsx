@@ -28,6 +28,9 @@ vi.mock('../auth/api', async (orig) => ({
 vi.mock('qrcode', () => ({ default: { toString: async () => '<svg/>' } }));
 vi.mock('../features/nav', () => ({
   visibleItems: (place: string) => (place === 'top' ? [{ id: 't1', to: '/blog', label: 'Blog' }] : []),
+  // The contact flag is off here, so the contact links (T-110) are absent.
+  isItemVisible: () => false,
+  navItem: () => ({ to: '/contact', label: 'Contact us' }),
 }));
 vi.mock('../features/NavRenderers', async () => {
   const { Link } = await import('react-router');
