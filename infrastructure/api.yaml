@@ -760,6 +760,16 @@ Resources:
                   # ForAllValues is true when the key is absent; Null requires it present.
                   'Null':
                     dynamodb:Attributes: 'false'
+              # Approval is refused for an applicant in a role that excludes the
+              # researcher permission (docs/design/equipment.md §2): read-only, by
+              # key, ROLE# items only (ROLE#<group>/EXCL#researcher).
+              - Sid: AuthzRoleExclusions
+                Effect: Allow
+                Action: dynamodb:GetItem
+                Resource: !GetAtt AuthzTable.Arn
+                Condition:
+                  ForAllValues:StringLike:
+                    dynamodb:LeadingKeys: ['ROLE#*']
               # The audit entry writeWithAudit puts with each decision and terms change.
               - Sid: AuthzAuditEntries
                 Effect: Allow
@@ -1538,6 +1548,22 @@ Resources:
     Properties:
       ApiId: !Ref HttpApi
       RouteKey: PUT /api/admin/roles/{role}/permissions
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${AdminIntegration}
+  AdminSetRoleExclusionsRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: PUT /api/admin/roles/{role}/exclusions
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${AdminIntegration}
+  AdminSetDefaultsRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: PUT /api/admin/defaults
       AuthorizationType: CUSTOM
       AuthorizerId: !Ref JweAuthorizer
       Target: !Sub integrations/${AdminIntegration}

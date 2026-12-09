@@ -5,6 +5,7 @@ import { GetCommand, QueryCommand } from '@aws-sdk/lib-dynamodb';
 import { AuthzStore, type DocClient } from '../src/lib/authz.ts';
 import { FLAG_NAMES } from '../src/lib/flags.ts';
 import { type AccessClaims, type AuthorizerDeps, createHandler, readMfaEnabled } from '../src/handlers/authorizer.ts';
+import { handler as profileHandler } from '../src/handlers/profile.ts';
 
 // ------------------------------------------------------------ stubs (no AWS)
 
@@ -52,6 +53,12 @@ class FakeAuthzTable {
   }
   flag(name: string, state: string, roles?: string[]) {
     this.items.push({ pk: `FLAG#${name}`, sk: 'META', state, ...(roles ? { roles: new Set(roles) } : {}) });
+  }
+  defaultGrant(perm: string) {
+    this.items.push({ pk: 'DEFAULTS', sk: `PERM#${perm}` });
+  }
+  exclusion(role: string, perm: string) {
+    this.items.push({ pk: `ROLE#${role}`, sk: `EXCL#${perm}` });
   }
   tokensValidAfter(sub: string, at: number) {
     this.items.push({ pk: `USER#${sub}`, sk: 'META', tokensValidAfter: at });
@@ -178,6 +185,68 @@ test('every listed requirement is needed', async () => {
   assert.equal(s.logs[0]?.reason, 'missing_permission');
   s.table.directGrant(SUB, 'observations:submit');
   assert.equal((await s.run('PUT /api/telescopes/{id}')).isAuthorized, true);
+});
+
+// ------------------------------------------------------------ default grants and exclusions (T-055)
+
+/** observer granted to everyone, excluded by admin, required by an equipment route. */
+function observerSetup() {
+  const s = setup();
+  s.table.route('GET /api/equipment', 'observer');
+  s.table.route('GET /api/me', 'authenticated');
+  s.table.perm('observer');
+  s.table.perm('admin');
+  s.table.roleGrant('admin', 'admin');
+  s.table.defaultGrant('observer');
+  s.table.exclusion('admin', 'observer');
+  return s;
+}
+
+test('a default grant is sufficient: every signed-in user holds it', async () => {
+  const s = observerSetup();
+  assert.equal((await s.run('GET /api/equipment')).isAuthorized, true);
+  s.claims['cognito:groups'] = ['observers'];
+  assert.equal((await s.run('GET /api/equipment')).isAuthorized, true);
+});
+
+test('an exclusion beats a default, a role grant and a direct grant', async () => {
+  const s = observerSetup();
+  s.claims['cognito:groups'] = ['admin'];
+  assert.equal((await s.run('GET /api/equipment')).isAuthorized, false);
+  assert.equal(s.logs.at(-1)?.reason, 'missing_permission');
+  s.table.directGrant(SUB, 'observer');
+  s.table.roleGrant('observers', 'observer');
+  s.claims['cognito:groups'] = ['admin', 'observers'];
+  assert.equal((await s.run('GET /api/equipment')).isAuthorized, false);
+  // Leaving the excluding role restores it.
+  s.claims['cognito:groups'] = ['observers'];
+  assert.equal((await s.run('GET /api/equipment')).isAuthorized, true);
+});
+
+test('the authorizer and /api/me agree on defaults and exclusions', async () => {
+  const s = observerSetup();
+  const me = async (groups: string[]) => {
+    s.claims['cognito:groups'] = groups;
+    const decision = await s.run('GET /api/me');
+    assert.equal(decision.isAuthorized, true);
+    const res = await profileHandler({
+      routeKey: 'GET /api/me',
+      headers: {},
+      isBase64Encoded: false,
+      requestContext: { authorizer: { lambda: decision.context } },
+    } as unknown as Parameters<typeof profileHandler>[0]);
+    const permissions = JSON.parse((res as { body: string }).body).permissions as string[];
+    assert.deepEqual(permissions, String(decision.context?.permissions).split(' ').sort());
+    return permissions;
+  };
+  const quiet = console.log;
+  console.log = () => {};
+  try {
+    assert.deepEqual(await me([]), ['authenticated', 'observer']);
+    assert.deepEqual(await me(['admin']), ['admin', 'authenticated']);
+  } finally {
+    console.log = quiet;
+  }
 });
 
 // ------------------------------------------------------------ context

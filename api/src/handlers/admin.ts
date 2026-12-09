@@ -1,7 +1,8 @@
 // Admin API (docs/design/authorization.md §3, §5, §9): permissions, roles
 // (Cognito groups) and their permissions, route requirements, and the audit
 // log, users (search, detail, role membership, direct grants, revoke, sign
-// out everywhere), and feature flag states (docs/design/feature-flags.md §6).
+// out everywhere), default grants and role exclusions (docs/design/equipment.md §2),
+// and feature flag states (docs/design/feature-flags.md §6).
 // Every route requires `admin` in code, on top of the
 // authorizer, and every change goes through writeWithAudit (the change, its
 // audit entry and the CONFIG/VERSION bump in one transaction). A change made in
@@ -31,8 +32,10 @@ import {
   AuthzError,
   AuthzStore,
   checkPermissionName,
+  DEFAULTS,
   type DocClient,
   effectivePermissions,
+  explainPermissions,
   isAdminRoute,
   isReservedPermission,
   type TransactItem,
@@ -78,6 +81,19 @@ export interface AdminDeps {
 }
 
 type Item = Record<string, unknown>;
+
+/** Where a permission is used (listed through the eventually consistent by-perm index). */
+interface Uses {
+  roles: string[];
+  users: string[];
+  routes: string[];
+  /** Granted to everyone signed in (DEFAULTS). */
+  everyone: boolean;
+  /** Roles that exclude it. */
+  excludedBy: string[];
+}
+
+const usesListed = (u: Uses) => u.roles.length + u.users.length + u.routes.length + u.excludedBy.length + (u.everyone ? 1 : 0);
 
 const MAX_DESCRIPTION = 500;
 const MAX_PERMISSIONS = 50;
@@ -137,7 +153,7 @@ function roleName(event: APIGatewayProxyEventV2): string {
 }
 
 /** A list of distinct permission names, each valid for `use`. */
-function permissionList(body: Record<string, unknown>, use: 'grant' | 'require'): string[] {
+function permissionList(body: Record<string, unknown>, use: 'grant' | 'require' | 'default' | 'exclude'): string[] {
   const value = body.permissions;
   if (!Array.isArray(value)) bad('invalid_permissions', 'permissions must be a list of permission names.');
   if (value.length > MAX_PERMISSIONS) bad('invalid_permissions', `At most ${MAX_PERMISSIONS} permissions.`);
@@ -223,23 +239,54 @@ class Admin {
     return new Map(items.map((i) => [String(i.pk).slice('ROUTE#'.length), asList(i.permissions)]));
   }
 
-  /** Where a permission is granted: roles and users (by-perm), and routes that require it. */
-  async uses(name: string, requirements?: Map<string, string[]>): Promise<{ roles: string[]; users: string[]; routes: string[] }> {
-    const [grants, reqs] = await Promise.all([
+  /**
+   * Where a permission is used: granted to roles and users and to everyone (by-perm),
+   * excluded by roles (by-perm), and required by routes.
+   */
+  async uses(name: string, requirements?: Map<string, string[]>): Promise<Uses> {
+    const [grants, exclusions, reqs] = await Promise.all([
       this.queryAll({ IndexName: 'by-perm', KeyConditionExpression: 'sk = :perm', ExpressionAttributeValues: { ':perm': `PERM#${name}` } }),
+      this.queryAll({
+        IndexName: 'by-perm',
+        KeyConditionExpression: 'sk = :excl AND begins_with(pk, :role)',
+        ExpressionAttributeValues: { ':excl': `EXCL#${name}`, ':role': 'ROLE#' },
+      }),
       requirements ?? this.requirements(),
     ]);
-    const uses = { roles: [] as string[], users: [] as string[], routes: [] as string[] };
+    const uses: Uses = { roles: [], users: [], routes: [], everyone: false, excludedBy: [] };
     for (const g of grants) {
       const pk = String(g.pk);
       if (pk.startsWith('ROLE#')) uses.roles.push(pk.slice('ROLE#'.length));
       else if (pk.startsWith('USER#')) uses.users.push(pk.slice('USER#'.length));
+      else if (pk === DEFAULTS) uses.everyone = true;
     }
+    for (const e of exclusions) uses.excludedBy.push(String(e.pk).slice('ROLE#'.length));
     for (const [route, perms] of reqs) if (perms.includes(name)) uses.routes.push(route);
     uses.roles.sort();
     uses.users.sort();
     uses.routes.sort();
+    uses.excludedBy.sort();
     return uses;
+  }
+
+  /** The default grants (DEFAULTS partition), read strongly consistently. */
+  async defaults(): Promise<string[]> {
+    const items = await this.queryAll({
+      KeyConditionExpression: 'pk = :pk AND begins_with(sk, :perm)',
+      ExpressionAttributeValues: { ':pk': DEFAULTS, ':perm': 'PERM#' },
+      ConsistentRead: true,
+    });
+    return items.map((i) => String(i.sk).slice('PERM#'.length)).sort();
+  }
+
+  /** The permissions a role excludes (its EXCL# items). */
+  async roleExclusions(role: string): Promise<string[]> {
+    const items = await this.queryAll({
+      KeyConditionExpression: 'pk = :pk AND begins_with(sk, :excl)',
+      ExpressionAttributeValues: { ':pk': `ROLE#${role}`, ':excl': 'EXCL#' },
+      ConsistentRead: true,
+    });
+    return items.map((i) => String(i.sk).slice('EXCL#'.length)).sort();
   }
 
   /** A role's granted permissions (its ROLE# partition). */
@@ -405,7 +452,13 @@ async function listPermissions(a: Admin): Promise<Result> {
         description: typeof item?.description === 'string' ? item.description : '',
         createdAt: item?.createdAt ?? null,
         reserved: isReservedPermission(name),
-        usage: { roles: uses.roles.length, users: uses.users.length, routes: uses.routes.length },
+        usage: {
+          roles: uses.roles.length,
+          users: uses.users.length,
+          routes: uses.routes.length,
+          everyone: uses.everyone,
+          exclusions: uses.excludedBy.length,
+        },
       };
     }),
   );
@@ -416,7 +469,7 @@ async function listPermissions(a: Admin): Promise<Result> {
     description: 'Held by every signed-in user.',
     createdAt: null,
     reserved: true,
-    usage: { roles: 0, users: 0, routes: authRoutes },
+    usage: { roles: 0, users: 0, routes: authRoutes, everyone: false, exclusions: 0 },
   });
   permissions.sort((x, y) => x.name.localeCompare(y.name));
   return json(200, { permissions });
@@ -473,7 +526,7 @@ async function retirePermission(a: Admin, principal: Principal, event: APIGatewa
   // before the back-fill has no count and falls back to the index.
   const inUse = async (count: number | undefined) => {
     const uses = await a.uses(name);
-    const listed = uses.roles.length + uses.users.length + uses.routes.length;
+    const listed = usesListed(uses);
     if (count === undefined ? listed === 0 : count === 0) return undefined;
     const message = listed
       ? `"${name}" is still in use. Remove these uses first.`
@@ -529,15 +582,20 @@ function refuseProviderGroup(a: Admin, name: string): void {
 
 async function listRoles(a: Admin): Promise<Result> {
   const groups = (await a.groups()).filter((g) => providerOf(a.deps.userPoolId, g.name) === undefined);
-  const roles = await Promise.all(
-    groups.map(async (g) => ({
-      ...g,
-      permissions: await a.roleGrants(g.name),
-      protected: g.name === ADMIN,
-      memberCount: await a.memberCount(g.name),
-    })),
-  );
-  return json(200, { roles });
+  const [roles, defaults] = await Promise.all([
+    Promise.all(
+      groups.map(async (g) => ({
+        ...g,
+        permissions: await a.roleGrants(g.name),
+        exclusions: await a.roleExclusions(g.name),
+        protected: g.name === ADMIN,
+        memberCount: await a.memberCount(g.name),
+      })),
+    ),
+    a.defaults(),
+  ]);
+  // Not a Cognito group: the default grants every signed-in user holds.
+  return json(200, { roles, everyone: { permissions: defaults } });
 }
 
 async function createRole(a: Admin, principal: Principal, body: Record<string, unknown>): Promise<Result> {
@@ -636,14 +694,16 @@ async function deleteRole(a: Admin, principal: Principal, event: APIGatewayProxy
 
   try {
     if (await a.hasMembers(role)) throw hasMembers();
-    const grants = await a.roleGrants(role);
+    const [grants, exclusions] = await Promise.all([a.roleGrants(role), a.roleExclusions(role)]);
     // Grants and the audit entry go first: if deleting the group then fails, the
     // role is left with no permissions (fail closed), never a future group of the
     // same name inheriting old grants, and the group is never deleted unaudited.
     await store.writeWithAudit(
       [
         ...grants.map((p) => ({ Delete: { TableName: table, Key: { pk: `ROLE#${role}`, sk: `PERM#${p}` }, ConditionExpression: 'attribute_exists(pk)' } })),
-        ...(await a.useCounts([], grants)),
+        // Exclusions go too: a future group of the same name inherits nothing.
+        ...exclusions.map((p) => ({ Delete: { TableName: table, Key: { pk: `ROLE#${role}`, sk: `EXCL#${p}` }, ConditionExpression: 'attribute_exists(pk)' } })),
+        ...(await a.useCounts([], [...grants, ...exclusions])),
         // Still our marker: not taken over by another deletion.
         {
           ConditionCheck: {
@@ -655,7 +715,12 @@ async function deleteRole(a: Admin, principal: Principal, event: APIGatewayProxy
           },
         },
       ],
-      { actorSub: principal.sub, action: 'role.delete', target: `ROLE#${role}`, before: { description: current.description, permissions: grants } },
+      {
+        actorSub: principal.sub,
+        action: 'role.delete',
+        target: `ROLE#${role}`,
+        before: { description: current.description, permissions: grants, ...(exclusions.length ? { exclusions } : {}) },
+      },
     );
     await cognito.send(new DeleteGroupCommand({ UserPoolId: userPoolId, GroupName: role }));
   } finally {
@@ -695,6 +760,7 @@ async function setRolePermissions(a: Admin, principal: Principal, event: APIGate
   const added = wanted.filter((p) => !current.includes(p));
   const removed = current.filter((p) => !wanted.includes(p));
   if (added.length === 0 && removed.length === 0) return json(200, { name: role, permissions: current });
+  refuseGrantAndExclude(role, added, await a.roleExclusions(role), 'excluded');
   await a.assertPermissionsExist(added);
   if (added.includes(ADMIN)) {
     const social = (await a.members(role)).map(userRef).filter((u): u is UserRef => !!u && isSocialOnly(u.status));
@@ -721,11 +787,93 @@ async function setRolePermissions(a: Admin, principal: Principal, event: APIGate
         },
       })),
       ...removed.map((p) => ({ Delete: { TableName: table, Key: { pk: `ROLE#${role}`, sk: `PERM#${p}` }, ConditionExpression: 'attribute_exists(pk)' } })),
+      // An exclusion of the same permission added meanwhile cancels the grant.
+      ...added.map((p) => absent(table, `ROLE#${role}`, `EXCL#${p}`)),
       ...(await a.useCounts(added, removed)),
     ],
     { actorSub: principal.sub, action: 'role.permissions.set', target: `ROLE#${role}`, before: { permissions: current }, after: { permissions: wanted } },
   );
   return json(200, { name: role, permissions: wanted });
+}
+
+/** A ConditionCheck that the item does not exist. */
+function absent(table: string, pk: string, sk: string): TransactItem {
+  return { ConditionCheck: { TableName: table, Key: { pk, sk }, ConditionExpression: 'attribute_not_exists(pk)' } };
+}
+
+/** 409 if a role would both grant and exclude a permission (docs/design/equipment.md §2). */
+function refuseGrantAndExclude(role: string, adding: readonly string[], other: readonly string[], otherIs: 'granted' | 'excluded'): void {
+  const both = adding.filter((p) => other.includes(p));
+  if (both.length === 0) return;
+  throw new HttpError(
+    409,
+    'grant_exclude_conflict',
+    `"${role}" cannot both grant and exclude the same permission: it already ${otherIs === 'granted' ? 'grants' : 'excludes'} ${both
+      .map((p) => `"${p}"`)
+      .join(', ')}. Remove ${both.length === 1 ? 'it' : 'them'} there first.`,
+  );
+}
+
+async function setRoleExclusions(a: Admin, principal: Principal, event: APIGatewayProxyEventV2, body: Record<string, unknown>): Promise<Result> {
+  const role = roleName(event);
+  refuseProviderGroup(a, role);
+  const wanted = permissionList(body, 'exclude');
+  await a.requireGroup(role);
+  const current = await a.roleExclusions(role);
+  const added = wanted.filter((p) => !current.includes(p));
+  const removed = current.filter((p) => !wanted.includes(p));
+  if (added.length === 0 && removed.length === 0) return json(200, { name: role, exclusions: current });
+  refuseGrantAndExclude(role, added, await a.roleGrants(role), 'granted');
+  await a.assertPermissionsExist(added);
+
+  const { table, store } = a.deps;
+  const at = a.now();
+  // Read live by the authorizer, like role grants: no tokensValidAfter needed.
+  await store.writeWithAudit(
+    [
+      ...added.map((p) => ({
+        Put: {
+          TableName: table,
+          Item: { pk: `ROLE#${role}`, sk: `EXCL#${p}`, createdAt: at, createdBy: principal.sub },
+          // Exactly one use per exclusion: a concurrent identical change cancels.
+          ConditionExpression: 'attribute_not_exists(pk)',
+        },
+      })),
+      ...removed.map((p) => ({ Delete: { TableName: table, Key: { pk: `ROLE#${role}`, sk: `EXCL#${p}` }, ConditionExpression: 'attribute_exists(pk)' } })),
+      // A grant of the same permission added meanwhile cancels the exclusion.
+      ...added.map((p) => absent(table, `ROLE#${role}`, `PERM#${p}`)),
+      ...(await a.useCounts(added, removed)),
+    ],
+    { actorSub: principal.sub, action: 'role.exclusions.set', target: `ROLE#${role}`, before: { exclusions: current }, after: { exclusions: wanted } },
+  );
+  return json(200, { name: role, exclusions: wanted });
+}
+
+// ------------------------------------------------------------ default grants
+
+async function setDefaults(a: Admin, principal: Principal, body: Record<string, unknown>): Promise<Result> {
+  const wanted = permissionList(body, 'default');
+  const current = await a.defaults();
+  const added = wanted.filter((p) => !current.includes(p));
+  const removed = current.filter((p) => !wanted.includes(p));
+  if (added.length === 0 && removed.length === 0) return json(200, { permissions: current });
+  await a.assertPermissionsExist(added);
+
+  const { table, store } = a.deps;
+  const at = a.now();
+  // No grantedBy: the audit entry records who. DEFAULTS is not a partition
+  // account erasure rewrites (authorization.md §5.1), so it holds no sub.
+  await store.writeWithAudit(
+    [
+      ...added.map((p) => ({
+        Put: { TableName: table, Item: { pk: DEFAULTS, sk: `PERM#${p}`, grantedAt: at }, ConditionExpression: 'attribute_not_exists(pk)' },
+      })),
+      ...removed.map((p) => ({ Delete: { TableName: table, Key: { pk: DEFAULTS, sk: `PERM#${p}` }, ConditionExpression: 'attribute_exists(pk)' } })),
+      ...(await a.useCounts(added, removed)),
+    ],
+    { actorSub: principal.sub, action: 'defaults.set', target: DEFAULTS, before: { permissions: current }, after: { permissions: wanted } },
+  );
+  return json(200, { permissions: wanted });
 }
 
 // ------------------------------------------------------------ routes
@@ -1026,13 +1174,20 @@ async function userDetail(a: Admin, event: APIGatewayProxyEventV2): Promise<Resu
   const user = await u.require(subParam(event));
   const [groups, direct, mfa] = await Promise.all([u.groups(user.username), u.directGrants(user.sub), u.mfa(user.username)]);
   const { roles, providerGroups } = splitGroups(a.deps.userPoolId, groups);
-  const roleGrants = new Map(await Promise.all(roles.map(async (r) => [r, new Set(await a.roleGrants(r))] as const)));
+  const [roleGrants, exclusions, defaults] = await Promise.all([
+    Promise.all(roles.map(async (r) => [r, new Set(await a.roleGrants(r))] as const)).then((e) => new Map(e)),
+    Promise.all(roles.map(async (r) => [r, new Set(await a.roleExclusions(r))] as const)).then((e) => new Map(e)),
+    a.defaults(),
+  ]);
+  const rules = { defaults, exclusions };
   return json(200, {
     ...publicUser(user),
     roles,
     providerGroups,
     directPermissions: direct,
-    effectivePermissions: [...effectivePermissions(direct, roles, roleGrants)].sort(),
+    effectivePermissions: [...effectivePermissions(direct, roles, roleGrants, rules)].sort(),
+    // Why each permission is held (implicit, default, direct, role) and, if excluded, by which roles.
+    permissions: explainPermissions(direct, roles, roleGrants, rules),
     mfa,
   });
 }
@@ -1415,6 +1570,11 @@ export function adminRoutes(deps: () => AdminDeps): Routes {
       auth: ADMIN,
       handle: ({ principal, event, body }) => setRolePermissions(admin(), principal, event, body),
     },
+    'PUT /api/admin/roles/{role}/exclusions': {
+      auth: ADMIN,
+      handle: ({ principal, event, body }) => setRoleExclusions(admin(), principal, event, body),
+    },
+    'PUT /api/admin/defaults': { auth: ADMIN, handle: ({ principal, body }) => setDefaults(admin(), principal, body) },
 
     'GET /api/admin/routes': { auth: ADMIN, handle: () => listRoutes(admin()) },
     'PUT /api/admin/routes/{routeKey}': {

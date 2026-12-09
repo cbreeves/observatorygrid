@@ -289,3 +289,25 @@ test('the queue filter sits in a Toolbar above a compact table', async () => {
   expect(row.classList.contains('table')).toBe(true);
   expect(screen.getByLabelText('Status').closest('.toolbar')).not.toBeNull();
 });
+
+test('an applicant in a role that excludes researcher: shown, and approve is disabled with the reason; reject still works', async () => {
+  routes['GET /researcher-applications/a1'] = () =>
+    detail({ extra: { account: { createdAt: null, ageDays: 3, emailVerified: true, mfaEnabled: true, signInMethod: 'password', isResearcher: false, researcherExcludedBy: ['admin'] } } });
+  await open();
+  expect(screen.getByText('In the role admin, which excludes the researcher permission')).toBeTruthy();
+  const approve = screen.getByRole('button', { name: 'Approve…' }) as HTMLButtonElement;
+  expect(approve.disabled).toBe(true);
+  expect(document.getElementById(approve.getAttribute('aria-describedby') ?? '')?.textContent).toMatch(/approving would grant nothing usable/);
+  fireEvent.click(screen.getByRole('radio', { name: 'Reject' }));
+  expect((screen.getByRole('button', { name: 'Reject…' }) as HTMLButtonElement).disabled).toBe(false);
+});
+
+test('the API\'s 409 excluded is shown and the application reloaded', async () => {
+  routes['POST /researcher-applications/a1/decision'] = () => {
+    throw new ApiError(409, 'excluded', 'The applicant is in the role "admin", which excludes the researcher permission, so approving would grant nothing usable. Nothing changed.');
+  };
+  await open();
+  fireEvent.click(screen.getByRole('button', { name: 'Approve…' }));
+  fireEvent.click(within(dialog()).getByRole('button', { name: 'Approve' }));
+  expect(await screen.findByText(/excludes the researcher permission, so approving would grant nothing usable\. Nothing changed\. The application has been reloaded\./)).toBeTruthy();
+});

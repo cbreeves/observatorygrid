@@ -95,12 +95,22 @@ BOOTSTRAP_PERMISSIONS = {
     "usage:read": "Read site and app usage counts and Lambda metrics",
     "researcher": "Approved researcher (researcher features)",
     "researchers:review": "Review researcher applications and change resubmission terms",
+    "observer": "Observer: records equipment and can be matched to requests",
 }
 BOOTSTRAP_GRANTS = {
     "admin": ["admin"],
     "usage:read": ["admin"],
     "researcher": ["researcher"],
     "researchers:review": ["admin"],
+    "observer": [],
+}
+# Default grants (DEFAULTS / PERM#<name>): every signed-in user holds these
+# (docs/design/equipment.md §2). Never `admin` or `authenticated`.
+BOOTSTRAP_DEFAULTS = ["observer"]
+# Role exclusions (ROLE#<group> / EXCL#<name>): members of the role never hold the
+# permission, whatever grants it. Admins are neither observers nor researchers.
+BOOTSTRAP_EXCLUSIONS = {
+    "admin": ["observer", "researcher"],
 }
 
 
@@ -123,7 +133,8 @@ def bootstrap_route_requirements(admin_routes: list[str]) -> dict[str, str]:
 
 def bootstrap_authz_items(at: str, admin_routes: list[str], actor: str = BOOTSTRAP_ACTOR) -> list[dict]:
     """The AuthzTable items (DynamoDB JSON) the bootstrap puts if absent: permissions, their
-    grants to roles, and route requirements. local-infra/seed.py writes the same items."""
+    grants to roles, default grants, role exclusions, and route requirements.
+    local-infra/seed.py writes the same items."""
     def s(v: str) -> dict:
         return {"S": v}
 
@@ -134,6 +145,13 @@ def bootstrap_authz_items(at: str, admin_routes: list[str], actor: str = BOOTSTR
                       "createdAt": s(at), "createdBy": s(actor)})
         for role in BOOTSTRAP_GRANTS[perm]:
             items.append({"pk": s(f"ROLE#{role}"), "sk": s(f"PERM#{perm}"), **granted})
+    # No grantedBy on defaults: the admin API writes none either (who is in the audit log).
+    for perm in BOOTSTRAP_DEFAULTS:
+        items.append({"pk": s("DEFAULTS"), "sk": s(f"PERM#{perm}"), "grantedAt": s(at)})
+    for role, perms in BOOTSTRAP_EXCLUSIONS.items():
+        for perm in perms:
+            items.append({"pk": s(f"ROLE#{role}"), "sk": s(f"EXCL#{perm}"),
+                          "createdAt": s(at), "createdBy": s(actor)})
     for route, permission in bootstrap_route_requirements(admin_routes).items():
         items.append({"pk": s(f"ROUTE#{route}"), "sk": s("META"), "permissions": {"SS": [permission]},
                       "updatedAt": s(at), "updatedBy": s(actor)})
@@ -142,13 +160,16 @@ def bootstrap_authz_items(at: str, admin_routes: list[str], actor: str = BOOTSTR
 
 def permission_uses(items: list[dict]) -> dict[str, int]:
     """Permission -> its number of uses (docs/design/authorization.md §5): role grants
-    (ROLE#<role> / PERM#<name>), direct grants (USER#<sub> / PERM#<name>) and route
+    (ROLE#<role> / PERM#<name>), direct grants (USER#<sub> / PERM#<name>), default grants
+    (DEFAULTS / PERM#<name>), role exclusions (ROLE#<role> / EXCL#<name>) and route
     requirements (ROUTE#<key> / META naming it). `authenticated` is never counted."""
     counts: dict[str, int] = {}
     for item in items:
         pk, sk = item["pk"]["S"], item["sk"]["S"]
-        if pk.startswith(("ROLE#", "USER#")) and sk.startswith("PERM#"):
+        if (pk.startswith(("ROLE#", "USER#")) or pk == "DEFAULTS") and sk.startswith("PERM#"):
             names = [sk[len("PERM#"):]]
+        elif pk.startswith("ROLE#") and sk.startswith("EXCL#"):
+            names = [sk[len("EXCL#"):]]
         elif pk.startswith("ROUTE#") and sk == "META":
             names = item.get("permissions", {}).get("SS", [])
         else:
@@ -580,10 +601,12 @@ class Deployer:
         def scan_uses() -> list[dict]:
             return self.scan(
                 table,
-                "(begins_with(sk, :perm) AND (begins_with(pk, :role) OR begins_with(pk, :user)))"
+                "(begins_with(sk, :perm) AND (begins_with(pk, :role) OR begins_with(pk, :user) OR pk = :defaults))"
+                " OR (begins_with(sk, :excl) AND begins_with(pk, :role))"
                 " OR (sk = :meta AND begins_with(pk, :route))",
                 "pk, sk, #p", {"#p": "permissions"},
                 {":perm": {"S": "PERM#"}, ":role": {"S": "ROLE#"}, ":user": {"S": "USER#"},
+                 ":defaults": {"S": "DEFAULTS"}, ":excl": {"S": "EXCL#"},
                  ":meta": {"S": "META"}, ":route": {"S": "ROUTE#"}})
 
         def set_uses(name: str, count: int, expected: int | None) -> bool:

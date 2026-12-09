@@ -418,7 +418,48 @@ async function accountFacts(deps: ReviewDeps, app: ApplicationItem) {
     mfaEnabled: (user.UserMFASettingList ?? []).length > 0,
     signInMethod,
     isResearcher: groups.includes(RESEARCHER),
+    // Roles that exclude the researcher permission: approving would grant nothing usable (409 `excluded`).
+    researcherExcludedBy: await researcherExcludedBy(deps, groups),
   };
+}
+
+/** The permission approval gives (through the `researcher` role), which a role may exclude (docs/design/equipment.md §2). */
+const RESEARCHER_PERMISSION = 'researcher';
+
+/**
+ * The roles among `groups` that exclude the researcher permission
+ * (ROLE#<group>/EXCL#researcher), read by key, strongly consistently.
+ */
+async function researcherExcludedBy(deps: ReviewDeps, groups: readonly string[]): Promise<string[]> {
+  const found = await Promise.all(
+    groups.map(async (g) => {
+      const { Item } = (await deps.db.send(
+        new GetCommand({ TableName: deps.authzTable, Key: { pk: `ROLE#${g}`, sk: `EXCL#${RESEARCHER_PERMISSION}` }, ConsistentRead: true }),
+      )) as { Item?: Item };
+      return Item ? g : undefined;
+    }),
+  );
+  return found.filter((g): g is string => g !== undefined).sort();
+}
+
+/** 409 `excluded` if the applicant is in a role that excludes the researcher permission; undefined otherwise. */
+async function refuseExcluded(deps: ReviewDeps, app: ApplicationItem): Promise<Result | undefined> {
+  let groups: string[];
+  try {
+    groups = await groupsOf(deps, usernameOf(app));
+  } catch (err) {
+    // The error's name only: Cognito messages may quote the username.
+    console.error('researcher: approval stopped; reading the applicant\'s roles failed', { id: app.id, error: errName(err) });
+    throw new HttpError(502, 'role_change_failed', 'The applicant\'s roles could not be read. Nothing was recorded; try again.');
+  }
+  const excludedBy = await researcherExcludedBy(deps, groups);
+  if (excludedBy.length === 0) return undefined;
+  const roles = excludedBy.map((r) => `"${r}"`).join(', ');
+  return json(409, {
+    error: 'excluded',
+    message: `The applicant is in ${excludedBy.length === 1 ? 'the role' : 'the roles'} ${roles}, which ${excludedBy.length === 1 ? 'excludes' : 'exclude'} the researcher permission, so approving would grant nothing usable. Nothing changed. Remove them from ${excludedBy.length === 1 ? 'that role' : 'those roles'} first, or reject the application.`,
+    excludedBy,
+  });
 }
 
 async function profileOf(deps: ReviewDeps, sub: string) {
@@ -531,6 +572,10 @@ async function decide(deps: ReviewDeps, principal: Principal, event: APIGatewayP
     throw new HttpError(409, 'stale_version', 'The applicant has submitted a new version since you opened it. Reload it and review again.');
   }
 
+  if (decision === 'approve') {
+    const refused = await refuseExcluded(deps, app);
+    if (refused) return refused;
+  }
   const added = decision === 'approve' ? await addToResearcherRole(deps, app) : false;
 
   const at = new Date(now).toISOString();

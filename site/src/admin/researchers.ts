@@ -52,7 +52,7 @@ export interface Detail {
   versions: { version: number; submittedAt: string; noticeVersion: string; noticeAcceptedAt: string; form: ApplicationForm; current: boolean }[];
   changedSinceLastRejection: { rejectedVersion: number; fields: string[] } | null;
   otherApplications: Summary[];
-  account: { createdAt: string | null; ageDays: number | null; emailVerified: boolean; mfaEnabled: boolean; signInMethod: string; isResearcher: boolean } | null;
+  account: { createdAt: string | null; ageDays: number | null; emailVerified: boolean; mfaEnabled: boolean; signInMethod: string; isResearcher: boolean; researcherExcludedBy?: string[] } | null;
 }
 
 export type ResubmissionChoice = 'edit' | 'after_days' | 'banned';
