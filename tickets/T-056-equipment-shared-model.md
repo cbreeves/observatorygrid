@@ -2,7 +2,7 @@
 id: T-056
 title: Equipment schemas, validation and optics math in shared/
 milestone: M8 Observers and equipment
-status: todo
+status: done
 depends: []
 size: M
 model: sonnet
@@ -26,8 +26,8 @@ Design: `docs/design/equipment.md` §3 (items, including camera timing and speed
 - The API, storage and UI (T-057, T-058).
 
 ## Acceptance criteria
-- [ ] Validation and `computeCapabilities` match the design, with the tests in Scope 3.
-- [ ] `tools/ci.sh` passes.
+- [x] Validation and `computeCapabilities` match the design, with the tests in Scope 3.
+- [x] `tools/ci.sh` passes.
 
 ## Verify
 ```bash
@@ -40,3 +40,9 @@ tools/ci.sh
 -
 
 ## Progress log
+- 2026-12-09: Added `shared/equipment/` (`types.ts`, `validate.ts`, `capabilities.ts`, single entry `index.ts`) and tests `shared/test/equipment-validate.test.ts`, `equipment-capabilities.test.ts`.
+  - Verification: `npm --prefix api test` (440 pass), `npm --prefix site test` (via ci.sh), `tools/ci.sh` → CI OK.
+  - Decisions: `validateItem(input)`, `validateSite(input)`, `validateProfile(input)` and `validateTrain(input, items, sites)` return `{ ok, value } | { ok: false, errors }` with every field error (codes: required, invalid, too_long, too_low, too_high, too_many, duplicate, missing_item, wrong_kind, size_mismatch). A guider requires a guide camera and vice versa. A mono camera's `bayer` is dropped. Summary `filters` is an empty array for an unfiltered train. A camera whose `timing` isn't entered gives timing `unknown` even with a timing device (the camera may be the better source). A video time inserter counts as class `pc-gps-pps`.
+  - Limiting magnitude: closed-form SNR 10 / 60 s model, constants in `LIMMAG`, Bortle table `BORTLE_TO_SQM` (rough mid-range values), documented in code; worked example 80 mm / QE 80% / 3.5 e- / SQM 21 / seeing 3" → 16.6. Needs QE, read noise, sky brightness and seeing (the design lists the first three; seeing is also an input, so it is also listed in `missing`); a missing obstruction counts as none.
+  - Deviation: the ticket's example FOV "about 211×141 arcmin" is 210.3×140.6 by the §4.1 formula; tests assert 210.3×140.6 (hand-checked in the comment).
+  - Config: `shared/tsconfig.json` includes `equipment/*.ts`; `site/tsconfig.json` gains `allowImportingTsExtensions` (shared/ imports use `.ts`, as api's tsconfig already allows), no check loosened.
