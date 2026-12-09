@@ -44,6 +44,29 @@ Parameters:
       Version id of the Researcher Privacy Notice in effect (the version in
       site/src/legal/researcherNotice.ts). Applications that accepted another
       version are refused (docs/design/researcher-applications.md section 9).
+  InboxNotifyAddress:
+    Type: String
+    Default: ''
+    AllowedPattern: '^$|^[^\s@]+@[^\s@]+\.[^\s@]+$'
+    Description: >-
+      Operations address that is emailed (topic and link only, at most every 10
+      minutes) when a contact message arrives (docs/design/contact-inbox.md
+      section 4). Empty: no notifications.
+  InboxReplyTo:
+    Type: String
+    Default: ''
+    AllowedPattern: '^$|^[^\s@]+@[^\s@]+\.[^\s@]+$'
+    Description: >-
+      Reply-To address of contact acknowledgements and of admin replies; senders'
+      answers arrive there (section 2, decision 3). Empty: admin replies are
+      refused.
+  InboxIssueRepository:
+    Type: String
+    Default: cbreeves/observatorygrid
+    AllowedPattern: '^[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9._-]{1,100}$'
+    Description: >-
+      The public GitHub repository (owner/name) whose issue URLs the Inbox
+      accepts on a message (section 2, decision 2).
 
 Resources:
   # ---------------------------------------------------------------- KMS keys
@@ -54,9 +77,9 @@ Resources:
     UpdateReplacePolicy: Retain
     Metadata:
       com.aws.cloudformation.Context:
-        why: Encrypts the profile, auth, authz and applications tables at rest and the refresh tokens stored in sessions.
+        why: Encrypts the profile, auth, authz, applications and inbox tables at rest and the refresh tokens stored in sessions.
         must:
-          - Outlive ProfileTable, AuthzTable and ApplicationsTable, which are retained and unreadable without this key.
+          - Outlive ProfileTable, AuthzTable, ApplicationsTable and InboxTable, which are retained and unreadable without this key.
     Properties:
       Description: ObservatoryGrid API data (DynamoDB tables and stored refresh tokens)
       EnableKeyRotation: true
@@ -339,6 +362,76 @@ Resources:
         RecoveryPeriodInDays: 30
       DeletionProtectionEnabled: true
 
+  InboxTable:
+    Type: AWS::DynamoDB::Table
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: >-
+          Contact messages and the admin Inbox (docs/design/contact-inbox.md §5;
+          layout in api/src/lib/inbox.ts): MSG#<ref> items (the message, admin
+          replies), rate counters per account and per HMAC of the source IP,
+          the daily HMAC salt, and the notification debounce. Private: only
+          InboxFunction reads it; the auth function may delete a user's
+          messages and rewrite a deleted admin's authorSub on replies.
+        must:
+          - Keep the key schema; changing it replaces the table.
+          - Never store an IP address; rate counters and salts expire (ttl) within 48 hours.
+          - Keep senderSub and the by-sender index, through which account erasure finds a user's messages.
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: pk
+          AttributeType: S
+        - AttributeName: sk
+          AttributeType: S
+        - AttributeName: status
+          AttributeType: S
+        - AttributeName: createdAt
+          AttributeType: S
+        - AttributeName: senderSub
+          AttributeType: S
+      KeySchema:
+        - AttributeName: pk
+          KeyType: HASH
+        - AttributeName: sk
+          KeyType: RANGE
+      GlobalSecondaryIndexes:
+        # The Inbox list, newest first per status. Sparse: only messages carry status.
+        - IndexName: by-status
+          KeySchema:
+            - AttributeName: status
+              KeyType: HASH
+            - AttributeName: createdAt
+              KeyType: RANGE
+          Projection:
+            ProjectionType: INCLUDE
+            NonKeyAttributes: [id, topic, subject, senderKind, priority]
+        # Account erasure: the messages a user sent signed in. Sparse.
+        - IndexName: by-sender
+          KeySchema:
+            - AttributeName: senderSub
+              KeyType: HASH
+            - AttributeName: createdAt
+              KeyType: RANGE
+          Projection:
+            ProjectionType: KEYS_ONLY
+      # Retention (§5): closed messages a year after closing, spam after 30
+      # days; rate counters and salts after 48 hours.
+      TimeToLiveSpecification:
+        AttributeName: ttl
+        Enabled: true
+      SSESpecification:
+        SSEEnabled: true
+        SSEType: KMS
+        KMSMasterKeyId: !Ref DataKey
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+        # The privacy policy promises deleted accounts leave backups within 30 days.
+        RecoveryPeriodInDays: 30
+      DeletionProtectionEnabled: true
+
   # ---------------------------------------------------------------- Logs
 
   AuthLogGroup:
@@ -381,6 +474,12 @@ Resources:
     Type: AWS::Logs::LogGroup
     Properties:
       LogGroupName: /observatorygrid/api/researcher
+      RetentionInDays: !Ref LogRetentionDays
+
+  InboxLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: /observatorygrid/api/inbox
       RetentionInDays: !Ref LogRetentionDays
 
   AccessLogGroup:
@@ -536,6 +635,34 @@ Resources:
                     dynamodb:LeadingKeys: ['USER#*']
                   ForAllValues:StringEquals:
                     dynamodb:Attributes: [pk, sk, reviewerSub]
+                  # ForAllValues is true when the key is absent; Null requires it present.
+                  'Null':
+                    dynamodb:Attributes: 'false'
+              # Contact messages (docs/design/contact-inbox.md §5): the messages
+              # a user sent signed in, found through the by-sender index, are
+              # deleted with their replies...
+              - Sid: ErasureInboxMessages
+                Effect: Allow
+                Action: [dynamodb:Query, dynamodb:DeleteItem]
+                Resource: !GetAtt InboxTable.Arn
+                Condition:
+                  ForAllValues:StringLike:
+                    dynamodb:LeadingKeys: ['MSG#*']
+              - Sid: ErasureInboxBySender
+                Effect: Allow
+                Action: dynamodb:Query
+                Resource: !Sub ${InboxTable.Arn}/index/by-sender
+              # ...and a deleted admin's authorSub on replies to other people's
+              # messages is rewritten (PartiQL UPDATE: never creates an item).
+              - Sid: ErasureInboxReplyRewrite
+                Effect: Allow
+                Action: dynamodb:PartiQLUpdate
+                Resource: !GetAtt InboxTable.Arn
+                Condition:
+                  ForAllValues:StringLike:
+                    dynamodb:LeadingKeys: ['MSG#*']
+                  ForAllValues:StringEquals:
+                    dynamodb:Attributes: [pk, sk, authorSub]
                   # ForAllValues is true when the key is absent; Null requires it present.
                   'Null':
                     dynamodb:Attributes: 'false'
@@ -806,6 +933,90 @@ Resources:
                   StringEquals:
                     kms:ViaService: !Sub dynamodb.${AWS::Region}.amazonaws.com
 
+  InboxRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: { Service: lambda.amazonaws.com }
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals:
+                aws:SourceAccount: !Ref AWS::AccountId
+      Policies:
+        - PolicyName: inbox
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Sid: Logs
+                Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                Resource: !Sub ${InboxLogGroup.Arn}:*
+              # Messages, replies, rate counters, the daily salt and the
+              # notification debounce (docs/design/contact-inbox.md §5). No
+              # DeleteItem: messages leave by retention (TTL) or account erasure.
+              - Sid: Inbox
+                Effect: Allow
+                Action:
+                  - dynamodb:GetItem
+                  - dynamodb:Query
+                  - dynamodb:PutItem
+                  - dynamodb:UpdateItem
+                Resource: !GetAtt InboxTable.Arn
+              - Sid: InboxList
+                Effect: Allow
+                Action: dynamodb:Query
+                Resource: !Sub ${InboxTable.Arn}/index/by-status
+              # Feature flags for the public POST /api/contact (docs/design/feature-flags.md §4):
+              # AuthzStore's cache reads only CONFIG/VERSION and the declared
+              # FLAG#<name> items, by key. No other AuthzTable item, no index.
+              - Sid: ReadFeatureFlags
+                Effect: Allow
+                Action: dynamodb:GetItem
+                Resource: !GetAtt AuthzTable.Arn
+                Condition:
+                  ForAllValues:StringLike:
+                    dynamodb:LeadingKeys: [CONFIG, 'FLAG#*']
+              # The audit entry put with every admin change, in the same
+              # transaction (authorization.md §5). Only AUDIT# items, only these
+              # attributes: this function can never write authorization data.
+              - Sid: AuthzAuditEntries
+                Effect: Allow
+                Action: dynamodb:PutItem
+                Resource: !GetAtt AuthzTable.Arn
+                Condition:
+                  ForAllValues:StringLike:
+                    dynamodb:LeadingKeys: ['AUDIT#*']
+                  ForAllValues:StringEquals:
+                    dynamodb:Attributes: [pk, sk, at, actorSub, action, target, targetSub, before, after]
+                  # ForAllValues is true when the key is absent; Null requires it present.
+                  'Null':
+                    dynamodb:Attributes: 'false'
+              # Acknowledgements, notifications and replies (§2 decision 3):
+              # only the domain identity and the shared configuration set.
+              - Sid: InboxEmail
+                Effect: Allow
+                Action: ses:SendEmail
+                Resource:
+                  - !ImportValue observatorygrid-email-identity-arn
+                  - !Sub
+                    - arn:${AWS::Partition}:ses:${AWS::Region}:${AWS::AccountId}:configuration-set/${Set}
+                    - Set: !ImportValue observatorygrid-email-configuration-set
+              - Sid: UsageCounters
+                Effect: Allow
+                Action: dynamodb:UpdateItem
+                Resource: !GetAtt UsageTable.Arn
+              - Sid: TableEncryptionViaDynamoDB
+                Effect: Allow
+                # The tables use the data key; DynamoDB uses it on the caller's behalf.
+                Action: [kms:Decrypt, kms:Encrypt, kms:GenerateDataKey, kms:DescribeKey]
+                Resource: !GetAtt DataKey.Arn
+                Condition:
+                  StringEquals:
+                    kms:ViaService: !Sub dynamodb.${AWS::Region}.amazonaws.com
+
   UsageCollectRole:
     Type: AWS::IAM::Role
     Properties:
@@ -1011,6 +1222,7 @@ Resources:
           # Account erasure only (see AuthRole).
           AUTHZ_TABLE: !Ref AuthzTable
           APPLICATIONS_TABLE: !Ref ApplicationsTable
+          INBOX_TABLE: !Ref InboxTable
 
   AuthorizerFunction:
     Type: AWS::Lambda::Function
@@ -1083,6 +1295,33 @@ Resources:
           EMAIL_FROM: !ImportValue observatorygrid-email-from
           EMAIL_CONFIGURATION_SET: !ImportValue observatorygrid-email-configuration-set
 
+  InboxFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      Description: Contact form (public and signed-in submit, rate limits, acknowledgements) and the admin Inbox
+      Runtime: nodejs24.x
+      Architectures: [arm64]
+      Handler: index.handler
+      Code: ../api/dist/inbox
+      MemorySize: 256
+      Timeout: 10
+      Role: !GetAtt InboxRole.Arn
+      LoggingConfig:
+        LogGroup: !Ref InboxLogGroup
+        LogFormat: JSON
+      Environment:
+        Variables:
+          INBOX_TABLE: !Ref InboxTable
+          # Feature flag states and audit entries only (see InboxRole).
+          AUTHZ_TABLE: !Ref AuthzTable
+          USAGE_TABLE: !Ref UsageTable
+          SITE_ORIGIN: !Sub https://${DomainName}
+          EMAIL_FROM: !ImportValue observatorygrid-email-from
+          EMAIL_CONFIGURATION_SET: !ImportValue observatorygrid-email-configuration-set
+          INBOX_NOTIFY_ADDRESS: !Ref InboxNotifyAddress
+          INBOX_REPLY_TO: !Ref InboxReplyTo
+          INBOX_ISSUE_REPOSITORY: !Ref InboxIssueRepository
+
   UsageCollectFunction:
     Type: AWS::Lambda::Function
     Properties:
@@ -1150,7 +1389,7 @@ Resources:
           FUNCTION_NAMES: !Sub >-
             {"auth":"${AuthFunction}","authorizer":"${AuthorizerFunction}",
             "profile":"${ProfileFunction}","admin":"${AdminFunction}",
-            "researcher":"${ResearcherFunction}",
+            "researcher":"${ResearcherFunction}","inbox":"${InboxFunction}",
             "usage-collect":"${UsageCollectFunction}"}
 
   # ---------------------------------------------------------------- HTTP API
@@ -1178,6 +1417,9 @@ Resources:
       - ResearcherSubmitRoute
       - ResearcherResubmitRoute
       - ResearcherWithdrawRoute
+      - ContactRoute
+      - ContactSignedInRoute
+      - InboxReplyRoute
     Properties:
       ApiId: !Ref HttpApi
       StageName: $default
@@ -1199,6 +1441,11 @@ Resources:
         POST /api/researcher/application: { ThrottlingBurstLimit: 5, ThrottlingRateLimit: 1 }
         PUT /api/researcher/application: { ThrottlingBurstLimit: 5, ThrottlingRateLimit: 1 }
         POST /api/researcher/application/withdraw: { ThrottlingBurstLimit: 5, ThrottlingRateLimit: 1 }
+        # Contact form (docs/design/contact-inbox.md §4): sends email; the
+        # per-IP and per-account limits are in the function.
+        POST /api/contact: { ThrottlingBurstLimit: 5, ThrottlingRateLimit: 1 }
+        POST /api/contact/me: { ThrottlingBurstLimit: 5, ThrottlingRateLimit: 1 }
+        POST /api/admin/inbox/{id}/replies: { ThrottlingBurstLimit: 5, ThrottlingRateLimit: 1 }
       AccessLogSettings:
         DestinationArn: !GetAtt AccessLogGroup.Arn
         Format: >-
@@ -1259,6 +1506,15 @@ Resources:
       IntegrationUri: !GetAtt UsageReadFunction.Arn
       PayloadFormatVersion: '2.0'
       TimeoutInMillis: 15000
+
+  InboxIntegration:
+    Type: AWS::ApiGatewayV2::Integration
+    Properties:
+      ApiId: !Ref HttpApi
+      IntegrationType: AWS_PROXY
+      IntegrationUri: !GetAtt InboxFunction.Arn
+      PayloadFormatVersion: '2.0'
+      TimeoutInMillis: 10000
 
   JweAuthorizer:
     Type: AWS::ApiGatewayV2::Authorizer
@@ -1688,6 +1944,71 @@ Resources:
       AuthorizerId: !Ref JweAuthorizer
       Target: !Sub integrations/${UsageReadIntegration}
 
+  # Contact form (docs/design/contact-inbox.md §4): public (anyone, signed out) and signed in.
+  ContactRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: POST /api/contact
+      Target: !Sub integrations/${InboxIntegration}
+  ContactSignedInRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: POST /api/contact/me
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${InboxIntegration}
+  # Admin Inbox (§4): inbox:manage in the route map and in code; the admin floor adds admin and MFA.
+  InboxListRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: GET /api/admin/inbox
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${InboxIntegration}
+  InboxCountRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: GET /api/admin/inbox/count
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${InboxIntegration}
+  InboxGetRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: GET /api/admin/inbox/{id}
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${InboxIntegration}
+  InboxUpdateRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: PUT /api/admin/inbox/{id}
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${InboxIntegration}
+  InboxReplyRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: POST /api/admin/inbox/{id}/replies
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${InboxIntegration}
+  InboxIssueRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: PUT /api/admin/inbox/{id}/issue
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${InboxIntegration}
+
   AdminInvokePermission:
     Type: AWS::Lambda::Permission
     Properties:
@@ -1719,6 +2040,15 @@ Resources:
     Type: AWS::Lambda::Permission
     Properties:
       FunctionName: !Ref ResearcherFunction
+      Action: lambda:InvokeFunction
+      Principal: apigateway.amazonaws.com
+      SourceAccount: !Ref AWS::AccountId
+      SourceArn: !Sub arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${HttpApi}/*
+
+  InboxInvokePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref InboxFunction
       Action: lambda:InvokeFunction
       Principal: apigateway.amazonaws.com
       SourceAccount: !Ref AWS::AccountId
@@ -1765,3 +2095,5 @@ Outputs:
     Value: !Ref AuthzTable
   ApplicationsTableName:
     Value: !Ref ApplicationsTable
+  InboxTableName:
+    Value: !Ref InboxTable

@@ -9,7 +9,7 @@ CloudFormation templates for ObservatoryGrid:
 | `email.yaml` | `us-east-2` | SES domain identity (Easy DKIM, `mail.` MAIL FROM), TLS-only configuration set with bounce/complaint suppression, and an opt-in-only contact list for updates. |
 | `identity.yaml` | `us-east-2` | Cognito user pool (email sign-in, mail through SES), optional Google/Facebook/Apple federation, and a confidential app client whose secret is kept in Secrets Manager. |
 | `artifacts.yaml` | `us-east-2` | Private bucket for packaged Lambda code. |
-| `api.yaml` | `us-east-2` | HTTP API, auth/profile/authorizer/usage-collect/admin/researcher Lambdas, KMS keys (RSA for JWE, symmetric for data), and DynamoDB tables for profiles, sessions, authorization data, usage counts and researcher applications. The admin Lambda serves `/api/admin/*` (permissions, roles, users, route requirements, audit; `docs/design/authorization.md` §9; feature flag states, `docs/design/feature-flags.md` §6, using `ResearcherNoticeVersion` for the `researchers` flag's `everyone` precondition). The researcher Lambda serves `/api/researcher/*` (applications; `docs/design/researcher-applications.md` §5); the parameter `ResearcherNoticeVersion` (default `2026-12-09`, the approved notice) is the Researcher Privacy Notice version applications must have accepted (and, while it ends in `-draft`, the admin API refuses to turn `researchers` on for everyone). |
+| `api.yaml` | `us-east-2` | HTTP API, auth/profile/authorizer/usage-collect/admin/researcher Lambdas, KMS keys (RSA for JWE, symmetric for data), and DynamoDB tables for profiles, sessions, authorization data, usage counts and researcher applications. The admin Lambda serves `/api/admin/*` (permissions, roles, users, route requirements, audit; `docs/design/authorization.md` §9; feature flag states, `docs/design/feature-flags.md` §6, using `ResearcherNoticeVersion` for the `researchers` flag's `everyone` precondition). The researcher Lambda serves `/api/researcher/*` (applications; `docs/design/researcher-applications.md` §5); the parameter `ResearcherNoticeVersion` (default `2026-12-09`, the approved notice) is the Researcher Privacy Notice version applications must have accepted (and, while it ends in `-draft`, the admin API refuses to turn `researchers` on for everyone). The inbox Lambda serves the contact form (`POST /api/contact`, public, and `POST /api/contact/me`) and the admin Inbox (`/api/admin/inbox*`, permission `inbox:manage`), storing messages in `InboxTable` (`docs/design/contact-inbox.md` §4, §5); parameters `InboxNotifyAddress` (operations address told about new messages; empty: none), `InboxReplyTo` (Reply-To of acknowledgements and replies; empty: replies are refused) and `InboxIssueRepository` (default `cbreeves/observatorygrid`, the repository issue links must point to). |
 | `deploy.py` | | Runs the deployment steps below. |
 
 `deploy.py` runs every deployment step below. It uses only the Python standard
@@ -179,6 +179,16 @@ CloudFormation's 51,200-byte inline limit, so the deploy stages it in the same
 bucket under `templates/api/`. `--authorizer-cache-seconds` sets how long
 API Gateway caches authorizer results (template default 0).
 
+`--inbox-notify-address ADDRESS` and `--inbox-reply-to ADDRESS` set the
+contact Inbox's `InboxNotifyAddress` (emailed, at most every 10 minutes, the
+topic and a link when a message arrives) and `InboxReplyTo` (the Reply-To of
+acknowledgements and admin replies, where senders' answers arrive). Each is
+passed only when given, so later deploys keep the stack's values; `''` clears
+one. On the first deploy both default to empty: no notifications, and admin
+replies are refused until `InboxReplyTo` is set. Both must be addresses SES
+may send to (in the SES sandbox, verified ones). Everything the contact
+routes do is behind the `contact` flag.
+
 ### 6. Route `/api/*` through CloudFront
 
 ```sh
@@ -197,7 +207,7 @@ python3 infrastructure/deploy.py authz-bootstrap --admin-email you@example.com
 Run it right after the `api` step that ships the authorizer enforcement
 (T-003): until the route requirements exist, the authorizer denies every
 protected route. Run it again after an `api` deploy that adds routes it seeds
-(such as the usage read routes, or the researcher application routes), and whenever you are locked out of the admin
+(such as the usage read routes, the researcher application routes, or the contact and Inbox routes), and whenever you are locked out of the admin
 screens. It is idempotent, and `--dry-run` prints its changes without making
 them (the lookups still run).
 
@@ -227,6 +237,14 @@ and says what to do. It reads the table name from the API stack's
    grant `DEFAULTS / PERM#observer` (every signed-in user is an observer), and
    the exclusions `ROLE#admin / EXCL#observer` and `ROLE#admin / EXCL#researcher`
    (admins are neither observers nor researchers; `docs/design/equipment.md` §2);
+   and `POST /api/contact/me` → `authenticated`, and `PERM#inbox:manage`
+   with the role grant `admin → inbox:manage`, and the six Inbox routes
+   `GET /api/admin/inbox`, `GET /api/admin/inbox/count`,
+   `GET /api/admin/inbox/{id}`, `PUT /api/admin/inbox/{id}`,
+   `POST /api/admin/inbox/{id}/replies` and `PUT /api/admin/inbox/{id}/issue`
+   → `inbox:manage` instead of `admin` (the authorizer adds `admin` and MFA to
+   every `/api/admin/*` route; `docs/design/contact-inbox.md` §4).
+   `POST /api/contact` is public and needs no requirement;
 3. adds the user to `admin`, sets their `tokensValidAfter` to now, writes an
    audit entry (actor `bootstrap`) and increments `CONFIG/VERSION`;
 4. recounts each permission's uses, as `authz-uses` does (below). The
