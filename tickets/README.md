@@ -145,6 +145,11 @@ M13 Photometry    docs/design/photometry.md
                   T-099 ─► T-103 In-memory calibration (opus)
                   T-103+T-102+T-100 ─► T-104 Photometry engine + state, exports (opus) ─► T-105 Light-curve UI (+T-101)
                   T-104+T-105+T-085 ─► T-106 Deploy photometry (human) · T-105+T-087 ─► T-107 Help: light curves
+M14 Contact       docs/design/contact-inbox.md
+                  T-109 Inbox API: submit, rate limits, admin routes, replies, issue link (opus) ─┬─► T-110 Contact form (+T-087)
+                                                                                                └─► T-111 Admin Inbox + GitHub dialog (+T-089)
+                  T-108 Approve Privacy row (human) ─► T-112 Apply it (+T-060)
+                  T-110+T-111+T-112 ─► T-114 Deploy contact (human) · T-110+T-111+T-087 ─► T-113 Help: contact, Inbox
 ```
 The scheduler waits for every running ticket, including ones it did not launch, and only one scheduler runs at a time; a second `parallel` exits, since the running one picks up newly committed tickets by itself.
 
