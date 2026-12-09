@@ -65,6 +65,7 @@ class GeneratedOutput(unittest.TestCase):
         self.assertEqual(auth["AUTH_TABLE"], "og-local-AuthTable")
         names = json.loads(self.env["UsageReadFunction"]["FUNCTION_NAMES"])
         self.assertEqual(names["auth"], "AuthFunction")
+        self.assertEqual(names["researcher"], "ResearcherFunction")
 
     def test_every_route_with_its_authorization(self):
         routes = of_type("AWS::ApiGatewayV2::Route")

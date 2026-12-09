@@ -133,8 +133,12 @@ test('a failed fetch does not throw', async () => {
 });
 
 // /admin is the private admin area: deliberately not a counted page (like the not-found route), and not in the API's allow-list (T-008 log).
-// /researcher is the signed-in application page: not counted either until the allow-list learns it (T-021 follow-up).
-const NOT_COUNTED = ['/admin', '/researcher'];
+const NOT_COUNTED = ['/admin'];
+
+test('/researcher views are counted by pattern', () => {
+  mount('/researcher?x=secret');
+  expect(bodies()).toEqual([{ page: '/researcher', signedIn: false, entry: true }]);
+});
 
 test('every route in App.tsx maps to a page the API allow-list accepts', () => {
   const source = readFileSync(resolve(process.cwd(), 'src/App.tsx'), 'utf8');
