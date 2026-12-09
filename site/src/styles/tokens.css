@@ -1,0 +1,47 @@
+/* Design tokens (docs/design/ui.md §4). The only file where raw lengths for spacing, type and
+   control sizes may appear; stylelint enforces that everywhere else. */
+:root {
+  /* Loosely follows N.I.N.A.'s default "Persian Faint" color schema. */
+  --bg: #263238;
+  --sidebar-bg: #2a2c31;
+  --border: #3f4141;
+  --text: #bdc3c7;
+  --heading: #ecf0f1;
+  --text-muted: #9e9e9e;
+  --accent: #00bca6;
+  --selected-bg: #007063;
+  --code-bg: #2c3438;
+  --hover-bg: #353d42;
+  --danger: #ef9a9a;
+
+  /* Spacing: every margin, padding and gap. */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 24px;
+  --space-6: 32px;
+
+  /* Type. */
+  --font-xs: 12px;
+  --font-sm: 13px;
+  --font-md: 14px;
+  --font-lg: 16px;
+  --font-xl: 18px;
+  --font-2xl: 22px;
+  --line-app: 20px;
+  --font-read: 15px;
+  --line-read: 1.6;
+
+  /* Controls and layout. */
+  --control-h: 28px;
+  --control-h-sm: 24px;
+  --row-h: 32px;
+  --label-w: 11rem;
+  --control-w: 28rem;
+  --radius: 3px;
+  --topbar-h: 48px;
+  --sidebar-w: 14rem;
+
+  color-scheme: dark;
+}

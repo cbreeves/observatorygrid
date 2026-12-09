@@ -15,7 +15,7 @@ Thanks for your interest. By contributing you agree that your code is released u
 ## Building and testing
 
 ```bash
-tools/ci.sh        # deps, API typecheck/tests/bundle, site build, cfn-lint, tooling tests
+tools/ci.sh        # deps, API typecheck/tests/bundle, site build/tests, site CSS lint, cfn-lint, tooling tests
 tools/check.sh     # quick check of only the areas you changed
 ```
 

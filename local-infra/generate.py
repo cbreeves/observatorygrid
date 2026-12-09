@@ -30,7 +30,8 @@ HOSTING_TEMPLATE = ROOT / "infrastructure" / "hosting.yaml"
 DEFAULT_OUT = Path(__file__).resolve().parent / ".generated"
 
 REGION = "us-east-1"
-SITE_ORIGIN = "http://localhost:5173"
+# up.sh --https sets OG_LOCAL_HTTPS=1: the site is then served on https (the API checks Origin against this).
+SITE_ORIGIN = ("https" if os.environ.get("OG_LOCAL_HTTPS") == "1" else "http") + "://localhost:5173"
 DUMMY_ENV = {"AWS_ACCESS_KEY_ID": "local", "AWS_SECRET_ACCESS_KEY": "local", "AWS_REGION": REGION, "AWS_DEFAULT_REGION": REGION}
 
 # Emulator endpoints as the Lambda containers see them (compose service names on the og-local network).

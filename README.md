@@ -12,6 +12,8 @@ Monorepo for observatorgrid.space, an online marketplace for amateur astronomers
 - `infrastructure/` — CloudFormation templates for AWS hosting, email,
   identity, and the API. See
   [infrastructure/README.md](infrastructure/README.md) for deployment.
+- `local-infra/` — the whole stack on one machine with emulators (no AWS):
+  see [local-infra/README.md](local-infra/README.md).
 - `tickets/` — work is planned and delivered as tickets; see
   [tickets/README.md](tickets/README.md) and the rules in [CLAUDE.md](CLAUDE.md).
 - `tools/` — `ci.sh` (the gate every change passes), `check.sh` (quick

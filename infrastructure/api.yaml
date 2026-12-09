@@ -721,11 +721,14 @@ Resources:
                 Action: dynamodb:GetItem
                 Resource: !GetAtt ProfileTable.Arn
               # Review routes (§5): approval adds the applicant to the `researcher`
-              # group; the detail view reads account facts and current groups.
+              # group, and removes it again if the approval cannot be recorded
+              # (authorization.md §12); the detail view reads account facts and
+              # current groups.
               - Sid: ReviewApplicants
                 Effect: Allow
                 Action:
                   - cognito-idp:AdminAddUserToGroup
+                  - cognito-idp:AdminRemoveUserFromGroup
                   - cognito-idp:AdminGetUser
                   - cognito-idp:AdminListGroupsForUser
                 Resource: !ImportValue observatorygrid-user-pool-arn

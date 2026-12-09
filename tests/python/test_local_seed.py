@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from datetime import timedelta
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -246,6 +247,48 @@ class CommandLine(unittest.TestCase):
             out = self.run_seed("--dry-run", "--gen", tmp)
             self.assertEqual(out.returncode, 1)
             self.assertIn("generate.py", out.stderr)
+
+
+class SyntheticMetrics(unittest.TestCase):
+    END = seed.datetime(2026, 12, 9, 12, 0, tzinfo=seed.timezone.utc)
+
+    def test_deterministic_and_well_formed(self):
+        a = seed.synthetic_metrics(["AuthFunction", "ProfileFunction"], self.END, days=1)
+        self.assertEqual(a, seed.synthetic_metrics(["ProfileFunction", "AuthFunction"], self.END, days=1))
+        self.assertEqual({m["MetricName"] for m in a}, {"Invocations", "Duration", "Errors"})
+        for m in a:
+            self.assertIn(m["Dimensions"][0]["Value"], ("AuthFunction", "ProfileFunction"))
+            self.assertLessEqual(m["Timestamp"], self.END)
+            self.assertGreater(m["Timestamp"], self.END - timedelta(days=1, minutes=1))
+        inv = [m for m in a if m["MetricName"] == "Invocations"]
+        self.assertTrue(inv)
+        self.assertTrue(all(m["Value"] >= 1 for m in inv))
+        errors = {(m["Dimensions"][0]["Value"], m["Timestamp"]): m["Value"] for m in a if m["MetricName"] == "Errors"}
+        calls = {(m["Dimensions"][0]["Value"], m["Timestamp"]): m["Value"] for m in inv}
+        self.assertTrue(all(errors[k] <= calls[k] for k in calls), "no more errors than invocations")
+        for m in (m for m in a if m["MetricName"] == "Duration"):
+            s = m["StatisticValues"]
+            self.assertLessEqual(s["Minimum"], s["Maximum"])
+            self.assertGreater(s["SampleCount"], 0)
+
+    def test_seven_days_cover_the_window(self):
+        data = seed.synthetic_metrics(["AuthorizerFunction"], self.END)
+        stamps = [m["Timestamp"] for m in data if m["MetricName"] == "Invocations"]
+        self.assertGreater(self.END - min(stamps), timedelta(days=6, hours=23))
+
+    def test_functions_come_from_the_generated_environment(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            generated = seed.read_generated(generated_dir(Path(tmp)))
+        names = seed.metric_functions(generated["env"])
+        self.assertIn("UsageReadFunction", names)
+        self.assertIn("AuthFunction", names)
+
+    def test_dry_run_metrics_needs_no_network(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            generated_dir(Path(tmp))
+            out = subprocess.run([sys.executable, str(SEED), "--dry-run", "--metrics", "--gen", tmp], capture_output=True, text=True)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertIn("synthetic metric data points", out.stdout)
 
 
 if __name__ == "__main__":
