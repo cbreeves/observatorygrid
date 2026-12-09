@@ -3,7 +3,7 @@
 
 export const LEGAL = {
   /** Effective date shown on both documents (ISO 8601). Bump when either changes. */
-  effective: '2026-12-08',
+  effective: '2026-12-09',
   /** Where privacy requests, deletion help, and legal notices go. */
   contactEmail: 'privacy@observatorygrid.space',
   /** Jurisdiction whose law governs the Terms, for example "the State of Colorado". */

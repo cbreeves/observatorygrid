@@ -24,6 +24,9 @@ vi.mock('../auth/AuthContext', () => ({
   }),
 }));
 
+// uPlot needs a canvas and matchMedia, which jsdom lacks; the Usage tab's tests (usage.test.tsx) cover the charts.
+vi.mock('./usage/Chart', () => ({ default: () => null }));
+
 import AdminPage from './AdminPage';
 import PermissionsTab from './PermissionsTab';
 import RolesTab from './RolesTab';
@@ -59,7 +62,7 @@ test('tabs are shown by permission', () => {
   render(<AdminPage />);
   expect(screen.getAllByRole('tab').map((t) => t.textContent)).toEqual(['Permissions', 'Roles', 'Users', 'Routes', 'Audit']);
   cleanup();
-  held = ['authenticated', 'usage:read'];
+  held = ['authenticated'];
   render(<AdminPage />);
   expect(screen.queryAllByRole('tab')).toHaveLength(0);
   expect(screen.getByText(/nothing to manage/i)).toBeTruthy();

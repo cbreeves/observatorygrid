@@ -1,6 +1,11 @@
 import { Link } from 'react-router';
 import { usePageTitle } from '../usePageTitle';
 import { LEGAL, effectiveDate } from './details';
+import { isDraftVersion, RESEARCHER_NOTICE } from './researcherNotice';
+
+// The researcher row appears only once the Researcher Privacy Notice is approved (T-023):
+// a draft notice is not in effect, so the policy must not point to it.
+const researcherNoticeInEffect = !isDraftVersion(RESEARCHER_NOTICE.version);
 
 export default function Privacy() {
   usePageTitle('Privacy Policy');
@@ -52,9 +57,25 @@ export default function Privacy() {
               <td>Your browser</td>
               <td>Security, abuse prevention, and troubleshooting, kept in logs for 30 days</td>
             </tr>
+            {researcherNoticeInEffect && (
+              <tr>
+                <td>Researcher application, if you apply to become a researcher</td>
+                <td>You</td>
+                <td>
+                  Covered by the <Link to="/privacy/researchers">Researcher Privacy Notice</Link>, which explains
+                  what is collected and who can see it
+                </td>
+              </tr>
+            )}
           </tbody>
         </table>
       </div>
+      <p>
+        <strong>Usage counts.</strong> To see how ObservatoryGrid is used, we count page views and feature use in total,
+        for example how many times a page was viewed each day, and which other websites people arrived from (the
+        site&rsquo;s name only). These counts contain no cookies, identifiers, IP addresses, or anything else that links
+        them to you or to your other visits, and they are not shared with anyone.
+      </p>
       <p>
         If you sign in with Google, Facebook, or Apple, we receive only your email address and name from them. We do
         not receive your contacts, posts, or other account data, and we do not post on your behalf. Facebook&rsquo;s
