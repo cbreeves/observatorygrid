@@ -2,7 +2,7 @@
 id: T-007
 title: GET /api/me and invisible re-token in the site
 milestone: M1 Authorization
-status: todo
+status: done
 depends: [T-002, T-003]
 size: M
 model: sonnet
@@ -36,9 +36,9 @@ Design: `docs/design/authorization.md` §4.1 (the requirements list is the spec)
 The admin UI (T-008) and usage beacons (T-012).
 
 ## Acceptance criteria
-- [ ] `GET /api/me` works, with a test.
-- [ ] Every behaviour in Scope 3 implemented and tested.
-- [ ] `tools/ci.sh` runs the site tests, and passes.
+- [x] `GET /api/me` works, with a test.
+- [x] Every behaviour in Scope 3 implemented and tested.
+- [x] `tools/ci.sh` runs the site tests, and passes.
 
 ## Verify
 ```bash
@@ -50,3 +50,11 @@ tools/ci.sh
 -
 
 ## Progress log
+
+### 2026-12-09
+- API: `GET /api/me` in `api/src/handlers/profile.ts` (`auth: 'authenticated'`) returns `{ sub, permissions }` (sorted) from the authorizer context; `GetMeRoute` added to `infrastructure/api.yaml` with `JweAuthorizer`. `deploy.py` already seeds the `GET /api/me` → `authenticated` requirement, so no deploy doc change. Test: `api/test/me.test.ts`.
+- Site: added devDependencies vitest, jsdom, @testing-library/react (all MIT), `npm test`, `site tests` steps in `tools/ci.sh` and `tools/check.sh`.
+- `site/src/auth`: `ApiError.authorizerRejection` (401/403 without `error`), `NoAccessError` (`no_access`, "You don't have access to this"); `call()` retries only authorizer rejections once after refresh; `accept()` no longer awaits the profile, which loads together with `/api/me` in the background (`loadAccount`); context exposes `permissions` and `has(p)`. Sign-out only on refresh 401/404 (unchanged).
+- Tests: `site/src/auth/AuthContext.test.tsx` (7 tests: all five required cases plus /me loading and sign-out on refresh failure).
+- Verification: `npm --prefix site test` pass; `tools/ci.sh` → CI OK.
+- Deviations: none. Pages already display `err.message` from `call()` failures, so the no-access text appears in place of the action's result; no new UI added.

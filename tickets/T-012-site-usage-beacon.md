@@ -2,7 +2,7 @@
 id: T-012
 title: Site usage beacon
 milestone: M2 Usage
-status: todo
+status: done
 depends: [T-011, T-007]
 size: S
 model: sonnet
@@ -38,8 +38,8 @@ Design: `docs/design/usage-counting.md` §3, §4 (Site), §8 decision 1 (GPC/DNT
 Privacy Policy text (T-014).
 
 ## Acceptance criteria
-- [ ] Beacon behaviour as above, with the tests in Scope 5.
-- [ ] `tools/ci.sh` passes.
+- [x] Beacon behaviour as above, with the tests in Scope 5.
+- [x] `tools/ci.sh` passes.
 
 ## Verify
 ```bash
@@ -48,6 +48,8 @@ tools/ci.sh
 ```
 
 ## Follow-ups
--
+- `tools/check.sh --area site` fails its typecheck step (`npm --prefix site exec -- tsc -b` looks for `tsconfig.json` in the repo root); `tools/ci.sh` and `tsc -b` run inside `site/` pass.
 
 ## Progress log
+
+- 2026-12-09: Added `site/src/usage/beacon.ts` (`sendView`, `useUsageBeacon`) and called the hook once in `App.tsx`; tests in `site/src/usage/beacon.test.tsx` (11). Earlier interrupted run had left no changes. Decisions: no beacon until auth status is known (signed-out, or signed-in with permissions loaded), so an admin's first view is never counted; redirect routes (`/blog`, `/guides/...`) send nothing and the entry flag passes to the page they lead to; unmatched paths report `other`. The allow-list test reads `api/src/lib/usage-pages.ts` as text so the site build doesn't depend on api sources. Verify: `npm --prefix site test` 18 passed; `tools/ci.sh` CI OK. Deviation: none.
