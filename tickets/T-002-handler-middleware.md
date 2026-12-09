@@ -2,7 +2,7 @@
 id: T-002
 title: Handler middleware and route consistency check
 milestone: M1 Authorization
-status: todo
+status: done
 depends: [T-000]
 size: M
 model: sonnet
@@ -33,10 +33,10 @@ Design: `docs/design/authorization.md` §8. No Lambda layer and no new dependenc
 Authorization data (T-001, T-003), usage counting (T-011), and changes to what any route does.
 
 ## Acceptance criteria
-- [ ] Middleware with the behaviours above, and tests for each.
-- [ ] Profile and auth handlers use it; existing tests still pass unchanged.
-- [ ] The route consistency test passes, and fails if a route is added to only one side (shown in the Progress log).
-- [ ] `tools/ci.sh` passes.
+- [x] Middleware with the behaviours above, and tests for each.
+- [x] Profile and auth handlers use it; existing tests still pass unchanged.
+- [x] The route consistency test passes, and fails if a route is added to only one side (shown in the Progress log).
+- [x] `tools/ci.sh` passes.
 
 ## Verify
 ```bash
@@ -48,3 +48,10 @@ tools/ci.sh
 -
 
 ## Progress log
+
+### 2026-12-09
+- Added `api/src/lib/middleware.ts` (`api(routes, options?)`): routing/404, principal from authorizer context (absent `permissions` = just authenticated), `auth`/`require`/`options.require` -> 403 `forbidden`, misconfigured route (auth/require but no authorizer context) -> 500 `internal` with an error log naming the route, `csrf` -> `assertSameSite`, one `readJson` for POST/PUT/PATCH/DELETE, errors via `errorResult` (all keep `error`), one JSON log line per request (route, status, durationMs, sub).
+- Moved `profile.ts` and `auth.ts` onto it; both export their `routes` table. Auth routes declare no `auth`; all former `assertSameSite` routes declare `csrf: true`. `options.mapError` carries auth's `cognitoError` mapping.
+- Tests: `api/test/middleware.test.ts` (each behaviour), `api/test/routes.test.ts` (RouteKey regex over `infrastructure/api.yaml` vs handler tables, JweAuthorizer routes must declare `auth`; also tests that adding a route to only one side, or a JWE route without `auth`, fails). Real-file check: renaming `GET /api/auth/providers` in api.yaml made the test fail with "…providers-x is in api.yaml but in no handler" and "…providers is in a handler but not in api.yaml"; reverted.
+- Verify: `npm --prefix api test` 27 pass; `tools/ci.sh` -> CI OK.
+- Deviations: (1) added a route option `body: false` so routes that never read a body (mfa/setup, refresh, logout) don't start rejecting malformed bodies, keeping behaviour unchanged. (2) `HttpError` in `lib/http.ts` now uses explicit fields instead of constructor parameter properties, since node's strip-types mode (used by the tests) can't load the latter; behaviour identical. (3) The only existing test (`jwe.test.ts`) is unchanged.

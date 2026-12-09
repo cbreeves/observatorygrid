@@ -1,0 +1,64 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import type { Routes } from '../src/lib/middleware.ts';
+import { routes as authRoutes } from '../src/handlers/auth.ts';
+import { routes as profileRoutes } from '../src/handlers/profile.ts';
+
+const template = new URL('../../infrastructure/api.yaml', import.meta.url);
+
+/** The route resources of the template: key, and whether they use the JWE authorizer. */
+export function templateRoutes(text: string): { key: string; jwe: boolean }[] {
+  const found: { key: string; jwe: boolean }[] = [];
+  // Each route resource starts at a two-space-indented name and runs to the next one.
+  for (const block of text.split(/^(?=  [A-Za-z0-9]+:\s*$)/m)) {
+    const key = /^\s+RouteKey:\s*(.+?)\s*$/m.exec(block)?.[1];
+    if (key) found.push({ key, jwe: /AuthorizerId:\s*!Ref JweAuthorizer\b/.test(block) });
+  }
+  return found;
+}
+
+const handlerTables: Record<string, Routes> = { auth: authRoutes, profile: profileRoutes };
+
+/** Returns problems found; empty when the template and the handler tables agree. */
+export function compare(tpl: { key: string; jwe: boolean }[], tables: Record<string, Routes>): string[] {
+  const problems: string[] = [];
+  const code = new Map<string, Routes[string]>();
+  for (const [name, table] of Object.entries(tables)) {
+    for (const [key, route] of Object.entries(table)) {
+      if (code.has(key)) problems.push(`${key} is declared by more than one handler (${name})`);
+      code.set(key, route);
+    }
+  }
+  const inTemplate = new Set(tpl.map((r) => r.key));
+  for (const key of code.keys()) if (!inTemplate.has(key)) problems.push(`${key} is in a handler but not in api.yaml`);
+  for (const r of tpl) {
+    const route = code.get(r.key);
+    if (!route) problems.push(`${r.key} is in api.yaml but in no handler`);
+    else if (r.jwe && route.auth === undefined) problems.push(`${r.key} uses JweAuthorizer but declares no auth`);
+  }
+  return problems;
+}
+
+const tpl = templateRoutes(readFileSync(template, 'utf8'));
+
+test('the template has routes to compare', () => {
+  assert.ok(tpl.length >= 18, `found only ${tpl.length}`);
+  assert.ok(tpl.some((r) => r.jwe));
+});
+
+test('api.yaml routes and handler route tables agree, and JWE routes declare auth', () => {
+  assert.deepEqual(compare(tpl, handlerTables), []);
+});
+
+test('a route added to only one side fails', () => {
+  const extraTemplate = [...tpl, { key: 'GET /api/new', jwe: false }];
+  assert.deepEqual(compare(extraTemplate, handlerTables), ['GET /api/new is in api.yaml but in no handler']);
+  const extraCode = { ...handlerTables, extra: { 'GET /api/other': { handle: () => ({ statusCode: 200 }) } } as Routes };
+  assert.deepEqual(compare(tpl, extraCode), ['GET /api/other is in a handler but not in api.yaml']);
+});
+
+test('a JWE route without auth fails', () => {
+  const noAuth = { ...profileRoutes, 'GET /api/profile': { handle: () => ({ statusCode: 200 }) } } as Routes;
+  assert.deepEqual(compare(tpl, { auth: authRoutes, profile: noAuth }), ['GET /api/profile uses JweAuthorizer but declares no auth']);
+});
