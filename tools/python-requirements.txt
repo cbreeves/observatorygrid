@@ -1,0 +1,3 @@
+# SPDX-License-Identifier: Apache-2.0
+# Python packages for tools/.venv (tools/bootstrap-venv.sh). Development tooling only, never deployed.
+cfn-lint>=1,<2   # MIT-0; CloudFormation template linter (tools/ci.sh, tools/check.sh)

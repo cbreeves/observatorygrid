@@ -1,0 +1,70 @@
+# Tickets
+
+Each `T-XXX-*.md` file is one unit of work that a headless Claude Code session can complete on its own, following the ticket protocol in `../CLAUDE.md`. New tickets start from `TEMPLATE.md`.
+
+## Running
+```bash
+T=tools/tickets/tickets.py
+$T status            # board (· todo  ▶ in-progress  ✔ done  ✖ blocked  ! needs-attention)
+$T ready             # tickets whose dependencies are done
+$T run T-001 --bg    # launch one ticket headless in the background (own git worktree)
+$T next --bg         # launch the first ready ticket
+$T parallel -j 2 --max 4 --bg   # keep 2 running at once, 4 tickets total
+$T ps                # what's running
+$T tail T-001 -f     # follow a run
+$T set T-001 todo    # reset a ticket by hand (commits the status change)
+$T merge T-001       # retry only the merge of a ticket that is done in its worktree
+tools/tickets/board.py --watch 30 --open   # HTML kanban of the same board, refreshed every 30 s
+```
+Options for `run`/`next`/`parallel`: `--mode` (permission mode, default `auto`), `--model` (overrides the ticket's `model:`), `--budget <USD>`, `--force` (`run`/`next`), `--in-place`.
+
+The runner finds the Claude Code CLI as `$CLAUDE_BIN`, `claude` on PATH, or the newest VS Code extension's bundled binary.
+
+Raw logs: `tickets/runs/<id>/<timestamp>.jsonl`; CI logs of merges: `tickets/runs/<id>/<timestamp>-ci.log` (all gitignored).
+
+## Ticket format
+Frontmatter (one `key: value` per line):
+
+| Key | Values |
+| --- | --- |
+| `id` | `T-XXX`, same as the file name prefix |
+| `title` | short imperative title; used in commit messages |
+| `milestone` | e.g. `M1 Accounts`; the board filters by it |
+| `status` | `todo`, `in-progress`, `done`, `blocked`, `needs-attention` |
+| `depends` | `[T-001, T-004]` or `[]` |
+| `size` | `S`, `M`, `L` |
+| `model` | `sonnet` (default) or `opus` |
+| `human_input` | `none` or `required` (the human does it; the runner never launches it) |
+
+Body sections: Goal, Background (optional), Scope, Out of scope, Acceptance criteria (checkboxes), Verify (shell commands), Follow-ups, Progress log.
+
+## Rules
+- Every run gets its own git worktree (`.worktrees/T-XXX`, branch `ticket/T-XXX`). A ticket the agent marks `done` is merged into your current branch only after `tools/ci.sh` passes on the combination of both. Conflicts are resolved by a Claude session (45 min limit) and re-tested.
+- Worktrees start from `HEAD`: a ticket file must be committed before it can run.
+- `needs-attention`: the session ended without a final status (crash, budget, usage limit) or CI/merge failed. Read the log, fix, then `run` or `merge` again. The parallel scheduler stops launching after one.
+- `human_input: required` tickets are done by you: deployments, anything needing AWS credentials or the console, and decisions. Mark them with `tools/tickets/tickets.py set T-XXX done`.
+- Keep your own uncommitted edits out of files tickets touch.
+- Models: `sonnet` by default; `opus` for authentication, the authorizer, KMS/JWE, Cognito and IAM. Escalate a stuck ticket with `--model opus`.
+
+## Milestones and dependencies
+```
+M0 Foundations    T-000 Prerequisites (human)
+M1 Authorization  docs/design/authorization.md
+                  T-000 ─┬─► T-001 Authz table & library (opus) ─┬─► T-003 Authorizer enforcement (opus)
+                         │                                       └─► T-004 deploy.py authz-bootstrap
+                         └─► T-002 Handler middleware
+                  T-001+T-002+T-003 ─► T-005 Admin API: permissions/roles/routes/audit (opus)
+                  T-005 ─► T-006 Admin API: users (opus)
+                  T-005 ─► T-010 Account erasure (opus)
+                  T-002+T-003 ─► T-007 /api/me + invisible re-token (adds site tests)
+                  T-005+T-006+T-007 ─► T-008 Admin UI
+                  T-003+T-004+T-008+T-010 ─► T-009 Deploy + bootstrap first admin (human)
+M2 Usage          docs/design/usage-counting.md
+                  T-002 ─► T-011 Usage counting API
+                  T-011+T-007 ─► T-012 Site usage beacon
+                  T-003+T-004+T-011 ─► T-013 Usage read API: counters + Lambda metrics (opus)
+                  T-014 Approve Privacy Policy addition (human)
+                  T-008+T-013 ─► T-015 Admin UI Usage tab
+                  T-009+T-012+T-014+T-015 ─► T-016 Deploy usage (human)
+```
+Add each new ticket here with its dependencies, grouped by milestone. Deploy coupling: T-003 must go live together with T-004's bootstrap run (T-009 does both).
