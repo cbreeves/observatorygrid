@@ -9,7 +9,7 @@ CloudFormation templates for ObservatoryGrid:
 | `email.yaml` | `us-east-2` | SES domain identity (Easy DKIM, `mail.` MAIL FROM), TLS-only configuration set with bounce/complaint suppression, and an opt-in-only contact list for updates. |
 | `identity.yaml` | `us-east-2` | Cognito user pool (email sign-in, mail through SES), optional Google/Facebook/Apple federation, and a confidential app client whose secret is kept in Secrets Manager. |
 | `artifacts.yaml` | `us-east-2` | Private bucket for packaged Lambda code. |
-| `api.yaml` | `us-east-2` | HTTP API, auth/profile/authorizer/usage-collect/admin Lambdas, KMS keys (RSA for JWE, symmetric for data), and DynamoDB tables for profiles, sessions, authorization data and usage counts. The admin Lambda serves `/api/admin/*` (permissions, roles, users, route requirements, audit; `docs/design/authorization.md` §9). |
+| `api.yaml` | `us-east-2` | HTTP API, auth/profile/authorizer/usage-collect/admin/researcher Lambdas, KMS keys (RSA for JWE, symmetric for data), and DynamoDB tables for profiles, sessions, authorization data, usage counts and researcher applications. The admin Lambda serves `/api/admin/*` (permissions, roles, users, route requirements, audit; `docs/design/authorization.md` §9). The researcher Lambda serves `/api/researcher/*` (applications; `docs/design/researcher-applications.md` §5); the parameter `ResearcherNoticeVersion` (default `2026-12-draft`) is the Researcher Privacy Notice version applications must have accepted. |
 | `deploy.py` | | Runs the deployment steps below. |
 
 `deploy.py` runs every deployment step below. It uses only the Python standard
@@ -173,7 +173,7 @@ python3 infrastructure/deploy.py authz-bootstrap --admin-email you@example.com
 Run it right after the `api` step that ships the authorizer enforcement
 (T-003): until the route requirements exist, the authorizer denies every
 protected route. Run it again after an `api` deploy that adds routes it seeds
-(such as the usage read routes), and whenever you are locked out of the admin
+(such as the usage read routes, or the researcher application routes), and whenever you are locked out of the admin
 screens. It is idempotent, and `--dry-run` prints its changes without making
 them (the lookups still run).
 
@@ -182,13 +182,18 @@ The user must already exist, be confirmed, and have TOTP MFA enabled
 and says what to do. It reads the table name from the API stack's
 `AuthzTableName` output and the user pool from the identity stack, then:
 
-1. creates the Cognito group `admin` if missing;
+1. creates the Cognito groups `admin` and `researcher` if missing;
 2. puts, without overwriting anything that exists (`attribute_not_exists(pk)`):
    `PERM#admin`, the role grant `admin → admin`, `GET /api/profile`,
    `PATCH /api/profile` and `GET /api/me` → `authenticated`, and every
    `/api/admin/*` route in `api.yaml` → `admin`; and `PERM#usage:read`, the
    role grant `admin → usage:read`, and `GET /api/usage/counters` and
    `GET /api/usage/lambda` → `usage:read` (`docs/design/usage-counting.md` §4);
+   and `PERM#researcher` with the role grant `researcher → researcher`,
+   `PERM#researchers:review` with the role grant `admin → researchers:review`,
+   and the four applicant routes `GET`, `POST` and `PUT /api/researcher/application`
+   and `POST /api/researcher/application/withdraw` → `authenticated`
+   (`docs/design/researcher-applications.md` §4, §5);
 3. adds the user to `admin`, sets their `tokensValidAfter` to now, writes an
    audit entry (actor `bootstrap`) and increments `CONFIG/VERSION`.
 

@@ -73,6 +73,15 @@ BOOTSTRAP_ACTOR = "bootstrap"
 BOOTSTRAP_AUTHENTICATED_ROUTES = ["GET /api/profile", "PATCH /api/profile", "GET /api/me"]
 # Usage read routes (docs/design/usage-counting.md §4): their own permission, granted to admin.
 BOOTSTRAP_USAGE_READ_ROUTES = ["GET /api/usage/counters", "GET /api/usage/lambda"]
+# Researcher applications, applicant routes (docs/design/researcher-applications.md §4, §5).
+BOOTSTRAP_RESEARCHER_ROUTES = ["GET /api/researcher/application", "POST /api/researcher/application",
+                               "PUT /api/researcher/application",
+                               "POST /api/researcher/application/withdraw"]
+# Cognito groups (roles) the bootstrap creates, with their descriptions.
+BOOTSTRAP_GROUPS = {
+    "admin": "Administrators (full access to the admin API)",
+    "researcher": "Approved researchers (added on approval of a researcher application)",
+}
 
 
 class DeployError(Exception):
@@ -369,16 +378,17 @@ class Deployer:
         now = datetime.now(timezone.utc)
         at = now.isoformat(timespec="milliseconds").replace("+00:00", "Z")
 
-        group = self.capture(["aws", "cognito-idp", "get-group", "--region", REGION,
-                              "--user-pool-id", pool, "--group-name", "admin"])
-        if group.returncode == 0:
-            print("Cognito group admin exists.")
-        elif "ResourceNotFoundException" in group.stderr:
-            self.run(["aws", "cognito-idp", "create-group", "--region", REGION,
-                      "--user-pool-id", pool, "--group-name", "admin",
-                      "--description", "Administrators (full access to the admin API)"])
-        else:
-            raise DeployError(f"get-group failed: {group.stderr.strip()}")
+        for name, description in BOOTSTRAP_GROUPS.items():
+            group = self.capture(["aws", "cognito-idp", "get-group", "--region", REGION,
+                                  "--user-pool-id", pool, "--group-name", name])
+            if group.returncode == 0:
+                print(f"Cognito group {name} exists.")
+            elif "ResourceNotFoundException" in group.stderr:
+                self.run(["aws", "cognito-idp", "create-group", "--region", REGION,
+                          "--user-pool-id", pool, "--group-name", name,
+                          "--description", description])
+            else:
+                raise DeployError(f"get-group failed: {group.stderr.strip()}")
 
         def s(v: str) -> dict:
             return {"S": v}
@@ -392,7 +402,16 @@ class Deployer:
                                    "description": s("Read site and app usage counts and Lambda metrics"),
                                    "createdAt": s(at), "createdBy": s(BOOTSTRAP_ACTOR)})
         self.put_if_absent(table, {"pk": s("ROLE#admin"), "sk": s("PERM#usage:read"), **granted})
+        self.put_if_absent(table, {"pk": s("PERM#researcher"), "sk": s("META"),
+                                   "description": s("Approved researcher (researcher features)"),
+                                   "createdAt": s(at), "createdBy": s(BOOTSTRAP_ACTOR)})
+        self.put_if_absent(table, {"pk": s("ROLE#researcher"), "sk": s("PERM#researcher"), **granted})
+        self.put_if_absent(table, {"pk": s("PERM#researchers:review"), "sk": s("META"),
+                                   "description": s("Review researcher applications and change resubmission terms"),
+                                   "createdAt": s(at), "createdBy": s(BOOTSTRAP_ACTOR)})
+        self.put_if_absent(table, {"pk": s("ROLE#admin"), "sk": s("PERM#researchers:review"), **granted})
         requirements = {r: "authenticated" for r in BOOTSTRAP_AUTHENTICATED_ROUTES}
+        requirements.update({r: "authenticated" for r in BOOTSTRAP_RESEARCHER_ROUTES})
         requirements.update({r: "admin" for r in self.api_routes("/api/admin/")})
         requirements.update({r: "usage:read" for r in BOOTSTRAP_USAGE_READ_ROUTES})
         for route, permission in requirements.items():

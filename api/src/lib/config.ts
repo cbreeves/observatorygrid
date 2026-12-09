@@ -21,5 +21,7 @@ export const config = {
   get jweKeyId() { return required('JWE_KEY_ID'); },
   get contactList() { return required('CONTACT_LIST'); },
   get contactTopic() { return required('CONTACT_TOPIC'); },
+  get applicationsTable() { return required('APPLICATIONS_TABLE'); },
+  get researcherNoticeVersion() { return required('RESEARCHER_NOTICE_VERSION'); },
   get sessionDays() { return Number(process.env.SESSION_DAYS ?? '30'); },
 };
