@@ -17,6 +17,7 @@ Steps (run in the order given):
     identity      Cognito user pool and app client (refuses until SES is verified)
     artifacts     Lambda code bucket
     api           test, build, package, and deploy the API
+    authz-bootstrap  make --admin-email the first admin (idempotent; lockout recovery)
     foundation    certificate hosting site
     app           email identity artifacts api hosting site
 
@@ -27,11 +28,14 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import shlex
 import shutil
 import subprocess
 import sys
 import time
+import uuid
+from datetime import datetime, timezone
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -62,6 +66,11 @@ GROUPS = {
     "foundation": ["certificate", "hosting", "site"],
     "app": ["email", "identity", "artifacts", "api", "hosting", "site"],
 }
+
+
+BOOTSTRAP_ACTOR = "bootstrap"
+# Route requirements the bootstrap writes (docs/design/authorization.md §6).
+BOOTSTRAP_AUTHENTICATED_ROUTES = ["GET /api/profile", "PATCH /api/profile", "GET /api/me"]
 
 
 class DeployError(Exception):
@@ -287,8 +296,129 @@ class Deployer:
                     capabilities=["CAPABILITY_IAM"])
 
 
+    # -- authz-bootstrap -------------------------------------------------
+
+    def capture(self, cmd: list[str]) -> subprocess.CompletedProcess:
+        """Run a read-only AWS CLI command quietly, keeping its exit code and stderr."""
+        return subprocess.run(cmd, cwd=ROOT, env=self.env, capture_output=True, text=True)
+
+    def put_if_absent(self, table: str, item: dict) -> None:
+        """put-item that never overwrites an existing item."""
+        cmd = ["aws", "dynamodb", "put-item", "--region", REGION, "--table-name", table,
+               "--item", json.dumps(item), "--condition-expression", "attribute_not_exists(pk)"]
+        print(f"\n$ {shlex.join(cmd)}", flush=True)
+        if self.args.dry_run:
+            print("  (dry run: not executed)")
+            return
+        result = self.capture(cmd)
+        if result.returncode == 0:
+            print("  created")
+        elif "ConditionalCheckFailedException" in result.stderr:
+            print("  already present: left as it is")
+        else:
+            raise DeployError(f"put-item failed: {result.stderr.strip()}")
+
+    def api_routes(self, prefix: str) -> list[str]:
+        """Route keys in api.yaml whose path starts with `prefix`."""
+        text = (INFRA / "api.yaml").read_text()
+        keys = re.findall(r"^\s*RouteKey:\s*(.+?)\s*$", text, re.M)
+        return sorted({k for k in keys if k.split(" ", 1)[-1].startswith(prefix)})
+
+    def step_authz_bootstrap(self) -> None:
+        self.heading("Authorization bootstrap")
+        email = self.args.admin_email
+        if self.args.review:
+            raise DeployError("authz-bootstrap has no change sets; use --dry-run to preview it")
+        if not email:
+            raise DeployError("authz-bootstrap needs --admin-email")
+        if '"' in email or "\\" in email:
+            raise DeployError("--admin-email contains characters that are not allowed")
+        table = self.output("api", "AuthzTableName")
+        pool = self.output("identity", "UserPoolId")
+
+        listing = self.capture([
+            "aws", "cognito-idp", "list-users", "--region", REGION, "--user-pool-id", pool,
+            "--filter", f'email = "{email}"', "--output", "json"])
+        if listing.returncode != 0:
+            raise DeployError(f"list-users failed: {listing.stderr.strip()}")
+        users = json.loads(listing.stdout or "{}").get("Users", [])
+        if not users:
+            raise DeployError(
+                f"no user with email {email} in the user pool. Register and confirm the "
+                "account on the site first, enable an authenticator app (TOTP) in its "
+                "profile, then run this step again.")
+        if len(users) > 1:
+            raise DeployError(f"{len(users)} users have the email {email}; refusing to guess")
+        username = users[0]["Username"]
+        sub = next((a["Value"] for a in users[0].get("Attributes", []) if a["Name"] == "sub"), None)
+        if not sub:
+            raise DeployError("the user has no sub attribute")
+
+        detail = self.capture([
+            "aws", "cognito-idp", "admin-get-user", "--region", REGION, "--user-pool-id", pool,
+            "--username", username, "--output", "json"])
+        if detail.returncode != 0:
+            raise DeployError(f"admin-get-user failed: {detail.stderr.strip()}")
+        if "SOFTWARE_TOKEN_MFA" not in json.loads(detail.stdout or "{}").get("UserMFASettingList", []):
+            raise DeployError(
+                f"{email} has no TOTP authenticator enabled, and admin requires MFA. Sign in "
+                "to the site, set up an authenticator app in the profile, then run this step again.")
+
+        now = datetime.now(timezone.utc)
+        at = now.isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+        group = self.capture(["aws", "cognito-idp", "get-group", "--region", REGION,
+                              "--user-pool-id", pool, "--group-name", "admin"])
+        if group.returncode == 0:
+            print("Cognito group admin exists.")
+        elif "ResourceNotFoundException" in group.stderr:
+            self.run(["aws", "cognito-idp", "create-group", "--region", REGION,
+                      "--user-pool-id", pool, "--group-name", "admin",
+                      "--description", "Administrators (full access to the admin API)"])
+        else:
+            raise DeployError(f"get-group failed: {group.stderr.strip()}")
+
+        def s(v: str) -> dict:
+            return {"S": v}
+
+        granted = {"grantedAt": s(at), "grantedBy": s(BOOTSTRAP_ACTOR)}
+        self.put_if_absent(table, {"pk": s("PERM#admin"), "sk": s("META"),
+                                   "description": s("Full access to the admin API and UI"),
+                                   "createdAt": s(at), "createdBy": s(BOOTSTRAP_ACTOR)})
+        self.put_if_absent(table, {"pk": s("ROLE#admin"), "sk": s("PERM#admin"), **granted})
+        requirements = {r: "authenticated" for r in BOOTSTRAP_AUTHENTICATED_ROUTES}
+        requirements.update({r: "admin" for r in self.api_routes("/api/admin/")})
+        for route, permission in requirements.items():
+            self.put_if_absent(table, {"pk": s(f"ROUTE#{route}"), "sk": s("META"),
+                                       "permissions": {"SS": [permission]},
+                                       "updatedAt": s(at), "updatedBy": s(BOOTSTRAP_ACTOR)})
+
+        self.run(["aws", "cognito-idp", "admin-add-user-to-group", "--region", REGION,
+                  "--user-pool-id", pool, "--username", username, "--group-name", "admin"])
+        # Milliseconds since the epoch, like the authorizer's clock (api/src/lib/authz.ts).
+        self.run(["aws", "dynamodb", "update-item", "--region", REGION, "--table-name", table,
+                  "--key", json.dumps({"pk": s(f"USER#{sub}"), "sk": s("META")}),
+                  "--update-expression", "SET tokensValidAfter = :t",
+                  "--expression-attribute-values",
+                  json.dumps({":t": {"N": str(int(now.timestamp() * 1000))}})])
+        # The audit entry and the version bump go together, as AuthzStore.writeWithAudit does.
+        audit = {"pk": s(f"AUDIT#{at[:7]}"), "sk": s(f"{at}#{uuid.uuid4()}"), "at": s(at),
+                 "actorSub": s(BOOTSTRAP_ACTOR), "action": s("bootstrap"),
+                 "target": s(f"user:{sub}"), "targetSub": s(sub)}
+        self.run(["aws", "dynamodb", "transact-write-items", "--region", REGION,
+                  "--transact-items", json.dumps([
+                      {"Put": {"TableName": table, "Item": audit,
+                               "ConditionExpression": "attribute_not_exists(pk)"}},
+                      {"Update": {"TableName": table,
+                                  "Key": {"pk": s("CONFIG"), "sk": s("VERSION")},
+                                  "UpdateExpression": "ADD #v :one",
+                                  "ExpressionAttributeNames": {"#v": "version"},
+                                  "ExpressionAttributeValues": {":one": {"N": "1"}}}}])])
+        print(f"\nDone: {email} is an admin. Their next API call picks up the new group.")
+
+
 STEP_NAMES = ["lint", "certificate", "hosting", "site", "email", "email-status",
-              "identity", "artifacts", "api"]
+              "identity", "artifacts", "api", "authz-bootstrap"]
 
 
 def parse_args(argv: list[str]) -> argparse.Namespace:
@@ -322,6 +452,9 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     api = p.add_argument_group("api step")
     api.add_argument("--authorizer-cache-seconds", type=int,
                      help="seconds API Gateway caches authorizer results (template default 0)")
+
+    az = p.add_argument_group("authz-bootstrap step")
+    az.add_argument("--admin-email", help="email of the (confirmed, MFA-enabled) user to make admin")
     return p.parse_args(argv)
 
 

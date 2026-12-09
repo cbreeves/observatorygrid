@@ -2,7 +2,7 @@
 id: T-004
 title: deploy.py authz-bootstrap step
 milestone: M1 Authorization
-status: todo
+status: done
 depends: [T-001]
 size: M
 model: sonnet
@@ -37,9 +37,9 @@ Design: `docs/design/authorization.md` §6. CLAUDE.md rule 2: the session writes
 Running it (T-009) and usage seeds (T-013 adds them).
 
 ## Acceptance criteria
-- [ ] The step works as described, under test with the fake `aws`.
-- [ ] The README section matches the script.
-- [ ] `tools/ci.sh` passes.
+- [x] The step works as described, under test with the fake `aws`.
+- [x] The README section matches the script.
+- [x] `tools/ci.sh` passes.
 
 ## Verify
 ```bash
@@ -48,6 +48,12 @@ tools/ci.sh
 ```
 
 ## Follow-ups
--
+- T-003: compare `tokensValidAfter` (ms) with the token's `iat` (seconds) using matching units.
+- T-005/T-009: rerun `authz-bootstrap` after the API gains `/api/admin/*` routes, so they get their `admin` requirement.
 
 ## Progress log
+
+### 2026-12-09
+- Added `authz-bootstrap` (`--admin-email`) to `infrastructure/deploy.py`, a README section (§7) and the `--admin-email` option row, and `tests/python/test_deploy_bootstrap.py` (fake `aws` on PATH; checks commands, no-MFA and unknown-email refusal, conditional puts on re-run, dry-run issues no mutating command).
+- Verify: `tools/.venv/bin/python -I -m unittest discover -s tests/python -t tests/python -p 'test_deploy_bootstrap.py'` → 9 OK; `tools/ci.sh` → CI OK. Never run against AWS.
+- Decisions: `tokensValidAfter` is written in epoch **milliseconds** (the unit of `AuthzStore`'s clock); T-003's authorizer must compare in the same unit (token `iat` is in seconds). `--review` is refused (no change sets); `--dry-run` still runs the read-only lookups. Existing items are detected by the `ConditionalCheckFailedException` of `attribute_not_exists(pk)` puts. No `/api/admin/*` routes exist in `api.yaml` yet, so none are written until T-005 adds them; rerun the step after that deploy.
