@@ -11,7 +11,9 @@ It passes only if:
     and every service in REQUIRED_SERVICES has one (a service without one would go to AWS);
   - there is no global AWS_ENDPOINT_URL pointing elsewhere;
   - the credentials are the dummies and no profile, session token or role is set;
-  - the AWS config and credentials files are /dev/null, and the region is us-east-1.
+  - the AWS config and credentials files are /dev/null, and the region is us-east-1;
+  - in a SAM env.json, every function that verifies Cognito tokens (has USER_POOL_ID) reads the JWKS
+    from a local COGNITO_JWKS_URI, not from AWS.
 Standard library only; never makes a network call.
 """
 import json
@@ -77,6 +79,12 @@ def check_env_json(path: str) -> list[str]:
     problems = []
     for function, env in data.items():
         problems += check_environment(env, where=f"{path}[{function}]")
+        # Without COGNITO_JWKS_URI, token verification fetches the JWKS from cognito-idp.amazonaws.com.
+        if "USER_POOL_ID" in env:
+            if not env.get("COGNITO_JWKS_URI"):
+                problems.append(f"{path}[{function}]: COGNITO_JWKS_URI is not set (verification would fetch keys from AWS)")
+            else:
+                problems += [f"{path}[{function}]: {p}" for p in check_url("COGNITO_JWKS_URI", env["COGNITO_JWKS_URI"])]
     if not data:
         problems.append(f"{path} has no functions")
     return problems

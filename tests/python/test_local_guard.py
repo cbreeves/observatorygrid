@@ -93,6 +93,22 @@ class Guard(unittest.TestCase):
             self.assertTrue(guard.check_env_json(str(Path(tmp) / "bad.json")))
             self.assertTrue(guard.check_env_json(str(Path(tmp) / "empty.json")))
 
+    def test_env_json_token_verification_reads_local_jwks(self):
+        base = {k: v for k, v in good_env().items() if k not in ("AWS_CONFIG_FILE", "AWS_SHARED_CREDENTIALS_FILE")}
+        local = "http://moto-shim:5001/us-east-1_x/.well-known/jwks.json"
+        cases = {
+            "local.json": ({**base, "USER_POOL_ID": "us-east-1_x", "COGNITO_JWKS_URI": local}, True),
+            "no-pool.json": (base, True),  # a function that verifies no tokens needs no JWKS
+            "missing.json": ({**base, "USER_POOL_ID": "us-east-1_x"}, False),
+            "aws.json": ({**base, "USER_POOL_ID": "us-east-1_x", "COGNITO_JWKS_URI":
+                          "https://cognito-idp.us-east-1.amazonaws.com/us-east-1_x/.well-known/jwks.json"}, False),
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            for name, (env, ok) in cases.items():
+                (Path(tmp) / name).write_text(json.dumps({"AuthFunction": env}))
+                problems = guard.check_env_json(str(Path(tmp) / name))
+                self.assertEqual(problems == [], ok, (name, problems))
+
     def test_generated_env_passes(self):
         gen_spec = importlib.util.spec_from_file_location("og_gen2", ROOT / "local-infra" / "generate.py")
         gen = importlib.util.module_from_spec(gen_spec)

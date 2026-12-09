@@ -4,13 +4,23 @@
 # template, the API bundle (esbuild, watching for changes) and `sam local start-api` on :3000.
 # Stays in the foreground; Ctrl-C stops SAM and the watcher (down.sh stops the emulators).
 # It can never reach AWS: lib.sh sources env.sh and runs guard.py first.
-#   local-infra/up.sh [--no-sam]    (--no-sam: stop after the emulators and the generated files)
+#   local-infra/up.sh [--no-sam] [--flags off]
+#     --no-sam     stop after the emulators are up and seeded
+#     --flags off  seed no feature-flag states (every flag off); default: every flag on for everyone
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 ROOT="$OG_ROOT"
 GEN="$LI_DIR/.generated"
 NO_SAM=0
-[ "${1:-}" = "--no-sam" ] && NO_SAM=1
+SEED_ARGS=()
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --no-sam) NO_SAM=1 ;;
+    --flags) SEED_ARGS+=(--flags "${2:?--flags needs on or off}"); shift ;;
+    *) echo "usage: local-infra/up.sh [--no-sam] [--flags on|off]" >&2; exit 2 ;;
+  esac
+  shift
+done
 
 command -v docker >/dev/null || { echo "docker is not installed" >&2; exit 1; }
 docker info >/dev/null 2>&1 || { echo "docker is not usable by this user (see docs/design/local-infra.md §8)" >&2; exit 1; }
@@ -34,11 +44,12 @@ done
 
 mkdir -p "$GEN"
 "$ROOT/tools/.venv/bin/python" "$LI_DIR/generate.py"
+# The emulators were just started from nothing, so the stack is empty and this seeds it (seed.py is
+# idempotent: on a stack that has its data it creates nothing). It also writes the emulators' ids into
+# env.json and prints the users and their password.
+"$LI_DIR/.venv/bin/python" "$LI_DIR/seed.py" ${SEED_ARGS[@]+"${SEED_ARGS[@]}"}
 python3 "$LI_DIR/guard.py" --env-json "$GEN/env.json" || exit 1
-
-echo "NOTE: the stack is unseeded (seeding is T-033): the tables, user pool and keys do not exist yet,"
-echo "      so API calls that need them fail until then."
-[ "$NO_SAM" = 1 ] && { echo "emulators are up (--no-sam)."; exit 0; }
+[ "$NO_SAM" = 1 ] && { echo "emulators are up and seeded (--no-sam)."; exit 0; }
 
 # The bundle is built in watch mode; SAM runs each invocation in a fresh container, so the next
 # request uses the new code.
@@ -51,7 +62,8 @@ for _ in $(seq 1 60); do
   sleep 1
 done
 
-"$LI_DIR/.venv/bin/sam" local start-api \
+# sam_local.py is `sam` with HTTP API request headers lower-cased, as API Gateway sends them.
+"$LI_DIR/.venv/bin/python" "$LI_DIR/sam_local.py" local start-api \
   --template "$GEN/template.yaml" \
   --env-vars "$GEN/env.json" \
   --docker-network og-local \

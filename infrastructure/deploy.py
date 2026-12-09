@@ -86,6 +86,56 @@ BOOTSTRAP_GROUPS = {
     "admin": "Administrators (full access to the admin API)",
     "researcher": "Approved researchers (added on approval of a researcher application)",
 }
+# Permissions the bootstrap creates (PERM#<name> / META), with their descriptions, and the
+# roles each is granted to (ROLE#<group> / PERM#<name>). Order is the order of the writes.
+BOOTSTRAP_PERMISSIONS = {
+    "admin": "Full access to the admin API and UI",
+    "usage:read": "Read site and app usage counts and Lambda metrics",
+    "researcher": "Approved researcher (researcher features)",
+    "researchers:review": "Review researcher applications and change resubmission terms",
+}
+BOOTSTRAP_GRANTS = {
+    "admin": ["admin"],
+    "usage:read": ["admin"],
+    "researcher": ["researcher"],
+    "researchers:review": ["admin"],
+}
+
+
+def api_route_keys(prefix: str, api_yaml: Path | None = None) -> list[str]:
+    """Route keys in api.yaml whose path starts with `prefix`."""
+    text = (api_yaml or INFRA / "api.yaml").read_text()
+    keys = re.findall(r"^\s*RouteKey:\s*(.+?)\s*$", text, re.M)
+    return sorted({k for k in keys if k.split(" ", 1)[-1].startswith(prefix)})
+
+
+def bootstrap_route_requirements(admin_routes: list[str]) -> dict[str, str]:
+    """Route key -> the permission the bootstrap requires for it (docs/design/authorization.md §6)."""
+    requirements = {r: "authenticated" for r in BOOTSTRAP_AUTHENTICATED_ROUTES}
+    requirements.update({r: "authenticated" for r in BOOTSTRAP_RESEARCHER_ROUTES})
+    requirements.update({r: "admin" for r in admin_routes})
+    requirements.update({r: "usage:read" for r in BOOTSTRAP_USAGE_READ_ROUTES})
+    requirements.update({r: "researchers:review" for r in BOOTSTRAP_REVIEW_ROUTES})
+    return requirements
+
+
+def bootstrap_authz_items(at: str, admin_routes: list[str], actor: str = BOOTSTRAP_ACTOR) -> list[dict]:
+    """The AuthzTable items (DynamoDB JSON) the bootstrap puts if absent: permissions, their
+    grants to roles, and route requirements. local-infra/seed.py writes the same items."""
+    def s(v: str) -> dict:
+        return {"S": v}
+
+    granted = {"grantedAt": s(at), "grantedBy": s(actor)}
+    items = []
+    for perm, description in BOOTSTRAP_PERMISSIONS.items():
+        items.append({"pk": s(f"PERM#{perm}"), "sk": s("META"), "description": s(description),
+                      "createdAt": s(at), "createdBy": s(actor)})
+        for role in BOOTSTRAP_GRANTS[perm]:
+            items.append({"pk": s(f"ROLE#{role}"), "sk": s(f"PERM#{perm}"), **granted})
+    for route, permission in bootstrap_route_requirements(admin_routes).items():
+        items.append({"pk": s(f"ROUTE#{route}"), "sk": s("META"), "permissions": {"SS": [permission]},
+                      "updatedAt": s(at), "updatedBy": s(actor)})
+    return items
 
 
 class DeployError(Exception):
@@ -352,9 +402,7 @@ class Deployer:
 
     def api_routes(self, prefix: str) -> list[str]:
         """Route keys in api.yaml whose path starts with `prefix`."""
-        text = (INFRA / "api.yaml").read_text()
-        keys = re.findall(r"^\s*RouteKey:\s*(.+?)\s*$", text, re.M)
-        return sorted({k for k in keys if k.split(" ", 1)[-1].startswith(prefix)})
+        return api_route_keys(prefix)
 
     def step_authz_bootstrap(self) -> None:
         self.heading("Authorization bootstrap")
@@ -414,32 +462,8 @@ class Deployer:
         def s(v: str) -> dict:
             return {"S": v}
 
-        granted = {"grantedAt": s(at), "grantedBy": s(BOOTSTRAP_ACTOR)}
-        self.put_if_absent(table, {"pk": s("PERM#admin"), "sk": s("META"),
-                                   "description": s("Full access to the admin API and UI"),
-                                   "createdAt": s(at), "createdBy": s(BOOTSTRAP_ACTOR)})
-        self.put_if_absent(table, {"pk": s("ROLE#admin"), "sk": s("PERM#admin"), **granted})
-        self.put_if_absent(table, {"pk": s("PERM#usage:read"), "sk": s("META"),
-                                   "description": s("Read site and app usage counts and Lambda metrics"),
-                                   "createdAt": s(at), "createdBy": s(BOOTSTRAP_ACTOR)})
-        self.put_if_absent(table, {"pk": s("ROLE#admin"), "sk": s("PERM#usage:read"), **granted})
-        self.put_if_absent(table, {"pk": s("PERM#researcher"), "sk": s("META"),
-                                   "description": s("Approved researcher (researcher features)"),
-                                   "createdAt": s(at), "createdBy": s(BOOTSTRAP_ACTOR)})
-        self.put_if_absent(table, {"pk": s("ROLE#researcher"), "sk": s("PERM#researcher"), **granted})
-        self.put_if_absent(table, {"pk": s("PERM#researchers:review"), "sk": s("META"),
-                                   "description": s("Review researcher applications and change resubmission terms"),
-                                   "createdAt": s(at), "createdBy": s(BOOTSTRAP_ACTOR)})
-        self.put_if_absent(table, {"pk": s("ROLE#admin"), "sk": s("PERM#researchers:review"), **granted})
-        requirements = {r: "authenticated" for r in BOOTSTRAP_AUTHENTICATED_ROUTES}
-        requirements.update({r: "authenticated" for r in BOOTSTRAP_RESEARCHER_ROUTES})
-        requirements.update({r: "admin" for r in self.api_routes("/api/admin/")})
-        requirements.update({r: "usage:read" for r in BOOTSTRAP_USAGE_READ_ROUTES})
-        requirements.update({r: "researchers:review" for r in BOOTSTRAP_REVIEW_ROUTES})
-        for route, permission in requirements.items():
-            self.put_if_absent(table, {"pk": s(f"ROUTE#{route}"), "sk": s("META"),
-                                       "permissions": {"SS": [permission]},
-                                       "updatedAt": s(at), "updatedBy": s(BOOTSTRAP_ACTOR)})
+        for item in bootstrap_authz_items(at, self.api_routes("/api/admin/")):
+            self.put_if_absent(table, item)
 
         self.run(["aws", "cognito-idp", "admin-add-user-to-group", "--region", REGION,
                   "--user-pool-id", pool, "--username", username, "--group-name", "admin"])

@@ -46,7 +46,7 @@ ENDPOINTS = {
 }
 
 # Values of the stack exports api.yaml imports. The ids Moto creates are random on every start, so
-# the seed (T-033) rewrites the user pool ids and the secret ARN in env.json.
+# local-infra/seed.py rewrites the user pool ids, the secret ARN and the API id in env.json.
 LOCAL_IMPORTS = {
     "observatorygrid-user-pool-id": "us-east-1_localpoolplaceholder",
     "observatorygrid-user-pool-client-id": "localclientplaceholder",
@@ -213,6 +213,11 @@ def tables_json(template: dict, resolver: Resolver) -> dict:
     return out
 
 
+def jwks_uri(user_pool_id: str) -> str:
+    """The user pool's JWKS as Moto serves it, seen from the Lambda containers."""
+    return f"{ENDPOINTS['AWS_ENDPOINT_URL_COGNITO_IDENTITY_PROVIDER']}/{user_pool_id}/.well-known/jwks.json"
+
+
 def functions(template: dict, resolver: Resolver) -> dict:
     """logical id -> {properties, env} for every Lambda function."""
     out = {}
@@ -224,6 +229,10 @@ def functions(template: dict, resolver: Resolver) -> dict:
         env = {}
         for name, value in p.get("Environment", {}).get("Variables", {}).items():
             env[name] = SITE_ORIGIN if name == "SITE_ORIGIN" else str(resolver.resolve(f"{lid}.Environment.{name}", value))
+        if "USER_POOL_ID" in env:
+            # Token verification reads the emulator's JWKS (lib/cognito.ts). SAM applies env.json only to
+            # variables the template declares, so it is declared here; seed.py fills in the pool id.
+            env["COGNITO_JWKS_URI"] = jwks_uri(env["USER_POOL_ID"])
         env.update(DUMMY_ENV)
         env.update(ENDPOINTS)
         out[lid] = {"properties": p, "env": env}

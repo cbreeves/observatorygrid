@@ -187,7 +187,7 @@ local-infra/smoke.sh    end-to-end checks against the running stack (§7)
 
 | User | Roles | Notes |
 | --- | --- | --- |
-| `admin@observatorygrid.test` | `admin` | MFA marked on (§3) |
+| `admin@observatorygrid.test` | `admin` | real TOTP MFA on (§2.2: Moto runs it); `up.sh` prints the secret |
 | `reviewer@observatorygrid.test` | (role with `researchers:review`) | |
 | `researcher@observatorygrid.test` | `researcher` | an approved application |
 | `applicant@observatorygrid.test` | — | a pending application |
