@@ -14,6 +14,7 @@ export const config = {
   get cognitoDomain() { return required('COGNITO_DOMAIN'); },
   get authTable() { return required('AUTH_TABLE'); },
   get profileTable() { return required('PROFILE_TABLE'); },
+  get authzTable() { return required('AUTHZ_TABLE'); },
   get dataKeyId() { return required('DATA_KEY_ID'); },
   get jweKeyId() { return required('JWE_KEY_ID'); },
   get contactList() { return required('CONTACT_LIST'); },
