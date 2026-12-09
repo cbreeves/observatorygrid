@@ -212,6 +212,8 @@ let cognito: FakeCognito;
 let usage: string[];
 let clock: number;
 let errors: unknown[][];
+let sent: { input: Item }[];
+let sendFails: boolean;
 const originalError = console.error;
 
 beforeEach(() => {
@@ -219,6 +221,8 @@ beforeEach(() => {
   cognito = new FakeCognito(db.log);
   usage = [];
   errors = [];
+  sent = [];
+  sendFails = false;
   clock = Date.parse(NOW);
   process.env.USAGE_TABLE = 'usage';
   setUsageWriter(async ({ sk, n }) => {
@@ -244,6 +248,18 @@ function deps(): ResearcherDeps {
     userPoolId: 'pool',
     authzTable: 'authz',
     store: new AuthzStore({ db: db.client, table: 'authz', clock: () => clock }),
+    mailer: {
+      client: {
+        send: async (cmd: unknown) => {
+          if (sendFails) throw awsError('MessageRejected');
+          sent.push(cmd as { input: Item });
+          return {};
+        },
+      },
+      from: 'ObservatoryGrid <no-reply@example.test>',
+      configurationSet: 'observatorygrid',
+      siteOrigin: 'https://example.test',
+    },
   };
 }
 
@@ -833,4 +849,105 @@ test('terms change only on a rejected application, validated, without a message,
   assert.equal(res.body.error, 'conflict');
   assert.deepEqual(auditEntries(), []);
   assert.deepEqual(decisionItems(app), []);
+});
+
+
+// ------------------------------------------------------------ decision emails
+
+function mail(i = 0) {
+  const input = sent[i].input as {
+    FromEmailAddress: string;
+    ConfigurationSetName: string;
+    Destination: { ToAddresses: string[] };
+    Content: { Simple: { Subject: { Data: string }; Body: { Text: { Data: string } } } };
+  };
+  return { input, subject: input.Content.Simple.Subject.Data, text: input.Content.Simple.Body.Text.Data };
+}
+
+test('email: approval goes to the applicant with the configuration set and a link to /researcher', async () => {
+  pending();
+  const res = await decide('app-1', { decision: 'approve', version: 1, note: 'SECRET-NOTE' });
+  assert.equal(res.status, 200, res.raw);
+  assert.equal(res.body.emailSent, true);
+  assert.equal(sent.length, 1);
+  const m = mail();
+  assert.deepEqual(m.input.Destination.ToAddresses, ['ada@example.test']);
+  assert.equal(m.input.ConfigurationSetName, 'observatorygrid');
+  assert.equal(m.input.FromEmailAddress, 'ObservatoryGrid <no-reply@example.test>');
+  assert.equal(m.subject, 'Your researcher application was approved');
+  assert.equal(
+    m.text,
+    [
+      'Hello Ada Lovelace,',
+      '',
+      'Your researcher application on ObservatoryGrid has been approved.',
+      'You now have the researcher role. Visit the link below to get started:',
+      '',
+      'https://example.test/researcher',
+      '',
+      'You receive this email because of an action on your ObservatoryGrid account.',
+      '',
+    ].join('\n'),
+  );
+  assert.ok(!m.text.includes('SECRET-NOTE'));
+});
+
+test('email: rejection with "edit" includes the reviewer message and never the note', async () => {
+  pending();
+  const res = await decide('app-1', { decision: 'reject', version: 1, resubmission: 'edit', message: 'Please add your ORCID iD.', note: 'SECRET-NOTE' });
+  assert.equal(res.body.emailSent, true);
+  const m = mail();
+  assert.equal(m.subject, 'Your researcher application was not approved');
+  assert.ok(m.text.includes('The reviewer wrote:\n\nPlease add your ORCID iD.\n'));
+  assert.ok(m.text.includes('You can edit your application and resubmit it:\n\nhttps://example.test/researcher'));
+  assert.ok(!m.text.includes('SECRET-NOTE'));
+});
+
+test('email: rejection without a message has no reviewer section', async () => {
+  pending();
+  await decide('app-1', { decision: 'reject', version: 1, resubmission: 'edit' });
+  assert.ok(!mail().text.includes('reviewer wrote'));
+});
+
+test('email: rejection "after_days" names the date; "banned" says no further applications', async () => {
+  pending();
+  await decide('app-1', { decision: 'reject', version: 1, resubmission: 'after_days', days: 10 });
+  assert.ok(mail(0).text.includes('You can apply again from 2026-12-19:\n\nhttps://example.test/researcher'));
+
+  db.apps = [];
+  pending();
+  await decide('app-1', { decision: 'reject', version: 1, resubmission: 'banned' });
+  const text = mail(1).text;
+  assert.ok(text.includes("You can't submit further applications."));
+  assert.ok(text.includes('https://example.test/researcher'));
+});
+
+test('email: a send failure does not undo the decision; the reviewer is told', async () => {
+  const app = pending();
+  sendFails = true;
+  const res = await decide('app-1', { decision: 'approve', version: 1 });
+  assert.equal(res.status, 200, res.raw);
+  assert.equal(res.body.emailSent, false);
+  assert.equal(appItem(app).status, 'approved');
+  assert.equal(errors.length, 1);
+  const logged = JSON.stringify(errors);
+  assert.ok(logged.includes('email not sent') && logged.includes('MessageRejected'));
+  assert.ok(!logged.includes('ada@example.test') && !logged.includes('Ada'));
+});
+
+test('email: an applicant with no address on file leaves the decision in place', async () => {
+  const app = pending();
+  db.profiles = [{ sub: APPLICANT, givenName: 'Ada' }];
+  const res = await decide('app-1', { decision: 'approve', version: 1 });
+  assert.equal(res.status, 200, res.raw);
+  assert.equal(res.body.emailSent, false);
+  assert.equal(appItem(app).status, 'approved');
+  assert.equal(sent.length, 0);
+});
+
+test('email: no email is sent when the decision fails', async () => {
+  pending();
+  cognito.fail = 'AdminAddUserToGroup';
+  await decide('app-1', { decision: 'approve', version: 1 });
+  assert.equal(sent.length, 0);
 });

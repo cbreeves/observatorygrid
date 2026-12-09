@@ -2,7 +2,7 @@
 id: T-019
 title: Researcher application decision emails
 milestone: M3 Researchers
-status: todo
+status: done
 depends: [T-018]
 size: S
 model: sonnet
@@ -23,8 +23,8 @@ Design: `docs/design/researcher-applications.md` §7. SES identity and configura
 4. Tests: each template's text, the message included only when present, the internal note never included, and a send failure not failing the decision.
 
 ## Acceptance criteria
-- [ ] Emails as above, with tests.
-- [ ] `tools/ci.sh` passes.
+- [x] Emails as above, with tests.
+- [x] `tools/ci.sh` passes.
 
 ## Verify
 ```bash
@@ -36,3 +36,12 @@ tools/ci.sh
 -
 
 ## Progress log
+
+### 2026-12-09
+- The branch held no earlier work (only untracked `tools/.venv`), so this was done from scratch.
+- `api/src/lib/researcher-email.ts`: plain-text approved/rejected templates (rejected covers edit / after <date> / banned; reviewer message only when given; the note never reaches the module) plus `sendEmail` (SES v2 `SendEmail`, shared configuration set and from-address).
+- `researcher-review.ts`: after the decision is recorded, `notifyApplicant` sends the email. Failure (or no address on file) is logged by error name only and does not undo the decision. The decision response gains `emailSent: boolean` so the reviewer UI can show "decision saved; email not sent" (the UI itself is out of scope).
+- Config: `EMAIL_FROM`, `EMAIL_CONFIGURATION_SET` (new), `SITE_ORIGIN` (existing) now set on ResearcherFunction from the email stack's exports. IAM: `ses:SendEmail` on the domain identity ARN and the configuration set ARN only.
+- Tests (api/test/researcher-review.test.ts): approved and rejected texts, each resubmission option, message only when present, note never included, send failure and missing address not failing the decision, no email when the decision fails.
+- Verify: `npm --prefix api test` 309 pass; `tools/ci.sh` CI OK.
+- Deviations: none.
