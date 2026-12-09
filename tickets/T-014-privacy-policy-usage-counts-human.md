@@ -2,7 +2,7 @@
 id: T-014
 title: Approve the Privacy Policy addition on usage counts (human)
 milestone: M2 Usage
-status: todo
+status: done
 depends: []
 size: S
 human_input: required
