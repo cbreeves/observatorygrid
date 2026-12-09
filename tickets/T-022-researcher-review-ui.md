@@ -3,7 +3,7 @@ id: T-022
 title: Admin UI Researchers tab
 milestone: M3 Researchers
 status: todo
-depends: [T-018, T-008]
+depends: [T-018, T-008, T-026]
 size: M
 model: sonnet
 human_input: none
@@ -14,7 +14,7 @@ human_input: none
 Reviewers work through researcher applications in the admin UI: a queue, a detail view, and approve or reject with a resubmission option and optional messages.
 
 ## Background
-Design: `docs/design/researcher-applications.md` §8 (Researchers tab) and §3. API from T-018; admin shell and tab pattern from T-008. The tab is shown to users with `researchers:review`, with or without `admin`.
+Design: `docs/design/researcher-applications.md` §8 (Researchers tab) and §3. Register the tab in the navigation registry (T-026, `docs/design/feature-flags.md` §5) with `access: { feature: 'researchers', permission: 'researchers:review' }`, and the header's pending count with the same access. No direct permission or flag checks. API from T-018; admin shell and tab pattern from T-008. The tab is shown to users with `researchers:review`, with or without `admin`.
 
 ## Scope
 1. **Header:** a pending count for users with `researchers:review` (fetched on load, and after each decision).

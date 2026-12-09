@@ -594,6 +594,16 @@ Resources:
                 Effect: Allow
                 Action: [dynamodb:GetItem, dynamodb:UpdateItem]
                 Resource: !GetAtt ProfileTable.Arn
+              # Feature flags for the public GET /api/features (docs/design/feature-flags.md §4):
+              # AuthzStore's cache reads only CONFIG/VERSION and the declared
+              # FLAG#<name> items, by key. No other AuthzTable item, no index.
+              - Sid: ReadFeatureFlags
+                Effect: Allow
+                Action: dynamodb:GetItem
+                Resource: !GetAtt AuthzTable.Arn
+                Condition:
+                  ForAllValues:StringLike:
+                    dynamodb:LeadingKeys: [CONFIG, 'FLAG#*']
               - Sid: UsageCounters
                 Effect: Allow
                 Action: dynamodb:UpdateItem
@@ -734,6 +744,24 @@ Resources:
                 Effect: Allow
                 Action: dynamodb:UpdateItem
                 Resource: !GetAtt UsageTable.Arn
+              # Feature flags for the public POST /api/usage/view (docs/design/feature-flags.md §4):
+              # AuthzStore's cache reads only CONFIG/VERSION and the declared
+              # FLAG#<name> items, by key. No other AuthzTable item, no index.
+              - Sid: ReadFeatureFlags
+                Effect: Allow
+                Action: dynamodb:GetItem
+                Resource: !GetAtt AuthzTable.Arn
+                Condition:
+                  ForAllValues:StringLike:
+                    dynamodb:LeadingKeys: [CONFIG, 'FLAG#*']
+              - Sid: TableEncryptionViaDynamoDB
+                Effect: Allow
+                # AuthzTable uses the data key; DynamoDB uses it on the caller's behalf.
+                Action: [kms:Decrypt, kms:DescribeKey]
+                Resource: !GetAtt DataKey.Arn
+                Condition:
+                  StringEquals:
+                    kms:ViaService: !Sub dynamodb.${AWS::Region}.amazonaws.com
 
   AdminRole:
     Type: AWS::IAM::Role
@@ -937,6 +965,8 @@ Resources:
           CONTACT_LIST: !ImportValue observatorygrid-email-contact-list
           CONTACT_TOPIC: !ImportValue observatorygrid-email-updates-topic
           USAGE_TABLE: !Ref UsageTable
+          # Feature flag states only (see ProfileRole).
+          AUTHZ_TABLE: !Ref AuthzTable
 
   ResearcherFunction:
     Type: AWS::Lambda::Function
@@ -979,6 +1009,8 @@ Resources:
         Variables:
           SITE_ORIGIN: !Sub https://${DomainName}
           USAGE_TABLE: !Ref UsageTable
+          # Feature flag states only (see UsageCollectRole).
+          AUTHZ_TABLE: !Ref AuthzTable
 
   AdminFunction:
     Type: AWS::Lambda::Function
@@ -1265,6 +1297,14 @@ Resources:
       RouteKey: PATCH /api/profile
       AuthorizationType: CUSTOM
       AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${ProfileIntegration}
+  # Public: the feature flags on for everyone (docs/design/feature-flags.md §5).
+  # No authorizer; the stage's default throttle.
+  FeaturesRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: GET /api/features
       Target: !Sub integrations/${ProfileIntegration}
 
   # Researcher applications, applicant routes (docs/design/researcher-applications.md §5).

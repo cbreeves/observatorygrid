@@ -8,6 +8,7 @@
 //   USER#<sub>       META          tokensValidAfter
 //   USER#<sub>       PERM#<name>   grantedAt, grantedBy
 //   ROUTE#<routeKey> META          permissions (string set), updatedAt, updatedBy
+//   FLAG#<name>      META          state (off|roles|everyone), roles (string set), updatedAt, updatedBy
 //   CONFIG           VERSION       version
 //   AUDIT#<yyyy-mm>  <iso>#<id>    actorSub, action, target, targetSub?, before?, after?
 // GSI by-perm (sk -> pk, projects `permissions`); sparse GSIs audit-by-actor
@@ -21,6 +22,7 @@ import {
   TransactWriteCommand,
   type TransactWriteCommandInput,
 } from '@aws-sdk/lib-dynamodb';
+import { type FlagStates, type FlagState, parseFlagState } from './flags.ts';
 
 export type DocClient = Pick<DynamoDBDocumentClient, 'send'>;
 
@@ -113,6 +115,8 @@ export interface AuthzSnapshot {
   routes: ReadonlyMap<string, readonly string[]>;
   /** Role (Cognito group) -> granted permissions. */
   roleGrants: RoleGrants;
+  /** Stored states of the flags the store was asked to read (FLAG#<name>); absent means off. */
+  flags: FlagStates;
 }
 
 export interface AuthzUser {
@@ -146,6 +150,16 @@ export interface AuthzStoreOptions {
   checkIntervalMs?: number;
   /** Error log; must not log tokens or profile data. Defaults to console.error. */
   logError?: (message: string, err: unknown) => void;
+  /**
+   * Flags whose FLAG# states the snapshot carries: the declared ones (FLAG_NAMES).
+   * Read by key, so a stale state of an undeclared flag is never loaded. Default none.
+   */
+  flagNames?: readonly string[];
+  /**
+   * `flags` loads only CONFIG/VERSION and the flag states (routes and role grants
+   * stay empty): for functions with flagged public routes, whose IAM allows nothing more.
+   */
+  load?: 'all' | 'flags';
 }
 
 // DynamoDB allows 100 items in one transaction; two go to the audit entry and the version bump.
@@ -157,6 +171,8 @@ export class AuthzStore {
   readonly #clock: () => number;
   readonly #interval: number;
   readonly #logError: (message: string, err: unknown) => void;
+  readonly #flagNames: readonly string[];
+  readonly #flagsOnly: boolean;
   #snapshot: AuthzSnapshot | undefined;
   #checkedAt = -Infinity;
   // GSI reads are eventually consistent, so the reload right after a version
@@ -171,6 +187,8 @@ export class AuthzStore {
     this.#clock = opts.clock ?? Date.now;
     this.#interval = opts.checkIntervalMs ?? 10_000;
     this.#logError = opts.logError ?? ((message, err) => console.error(message, err));
+    this.#flagNames = [...(opts.flagNames ?? [])];
+    this.#flagsOnly = opts.load === 'flags';
   }
 
   /**
@@ -201,8 +219,12 @@ export class AuthzStore {
       const version = await this.#readVersion();
       if (this.#snapshot && version === this.#snapshot.version && !this.#confirm) return;
       const changed = this.#snapshot !== undefined && version !== this.#snapshot.version;
-      const [routes, roleGrants] = await Promise.all([this.#loadRoutes(), this.#loadRoleGrants()]);
-      this.#snapshot = { version, routes, roleGrants };
+      const [routes, roleGrants, flags] = await Promise.all([
+        this.#flagsOnly ? new Map<string, readonly string[]>() : this.#loadRoutes(),
+        this.#flagsOnly ? new Map<string, Set<string>>() : this.#loadRoleGrants(),
+        this.#loadFlags(),
+      ]);
+      this.#snapshot = { version, routes, roleGrants, flags };
       this.#confirm = changed;
     } catch (err) {
       this.#logError(
@@ -218,6 +240,21 @@ export class AuthzStore {
     );
     const v = Item?.version;
     return typeof v === 'number' ? v : 0;
+  }
+
+  // One consistent GetItem per declared flag (there are few): the GSI does not
+  // project `state`, and reading by key skips stale states of undeclared flags.
+  async #loadFlags(): Promise<Map<string, FlagState>> {
+    const flags = new Map<string, FlagState>();
+    const items = await Promise.all(
+      this.#flagNames.map((name) =>
+        this.#db
+          .send(new GetCommand({ TableName: this.#table, Key: { pk: `FLAG#${name}`, sk: 'META' }, ConsistentRead: true }))
+          .then(({ Item }) => ({ name, Item })),
+      ),
+    );
+    for (const { name, Item } of items) if (Item) flags.set(name, parseFlagState(Item));
+    return flags;
   }
 
   async #queryAll(input: Omit<QueryCommandInput, 'TableName' | 'ExclusiveStartKey'>): Promise<Record<string, unknown>[]> {

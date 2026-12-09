@@ -3,7 +3,7 @@ id: T-016
 title: Deploy usage counting and the Usage tab (human)
 milestone: M2 Usage
 status: todo
-depends: [T-009, T-012, T-014, T-015]
+depends: [T-009, T-012, T-014, T-015, T-029]
 size: S
 human_input: required
 ---
@@ -13,6 +13,7 @@ human_input: required
 Usage counting and the Usage tab are live, together with the Privacy Policy addition, and they collect nothing identifying.
 
 ## Scope
+0. Usage counting is behind the `usage-counting` flag (`docs/design/feature-flags.md` §8). If everything is already deployed by T-009, skip step 1; turn the flag on (`everyone`) in Admin → Features, then check.
 1. Review, then deploy:
    ```bash
    python3 infrastructure/deploy.py api --review

@@ -133,11 +133,12 @@ test('a failed fetch does not throw', async () => {
 });
 
 // /admin is the private admin area: deliberately not a counted page (like the not-found route), and not in the API's allow-list (T-008 log).
-const NOT_COUNTED = '/admin';
+// /researcher is the signed-in application page: not counted either until the allow-list learns it (T-021 follow-up).
+const NOT_COUNTED = ['/admin', '/researcher'];
 
 test('every route in App.tsx maps to a page the API allow-list accepts', () => {
   const source = readFileSync(resolve(process.cwd(), 'src/App.tsx'), 'utf8');
-  const paths = [...source.matchAll(/<Route\s+path="([^"]+)"/g)].map((m) => m[1]).filter((p) => p !== '*' && p !== NOT_COUNTED);
+  const paths = [...source.matchAll(/<Route\s+path="([^"]+)"/g)].map((m) => m[1]).filter((p) => p !== '*' && !NOT_COUNTED.includes(p));
   expect(paths.length).toBeGreaterThanOrEqual(9);
   // The API's allow-list, read as text (the site build must not depend on api/ sources).
   const allow = readFileSync(resolve(process.cwd(), '../api/src/lib/usage-pages.ts'), 'utf8');

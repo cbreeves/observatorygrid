@@ -3,7 +3,7 @@ id: T-009
 title: Deploy authorization and bootstrap the first admin (human)
 milestone: M1 Authorization
 status: todo
-depends: [T-003, T-004, T-008, T-010]
+depends: [T-003, T-004, T-008, T-010, T-028, T-029]
 size: S
 human_input: required
 ---
@@ -31,6 +31,7 @@ Design: `docs/design/authorization.md` §6. T-003 denies unmapped routes, so the
    - [ ] Add the test account to a new role while it is signed in; its next action succeeds after a short wait, without a reload or prompt.
    - [ ] The Audit tab shows each change.
    - [ ] Deleting the test account removes it, and its audit entries show `deleted-user-…`.
+   - [ ] Everything merged shipped dark: the Features tab shows every flag off; there is no Researcher link, `/researcher` is not found, and no `/api/usage/view` request is sent (browser dev tools, Network tab).
 5. Record the results below, then `tools/tickets/tickets.py set T-009 done`.
 
 ## Acceptance criteria
