@@ -2,7 +2,7 @@
 id: T-015
 title: Admin UI Usage tab: counters and Lambda execution charts
 milestone: M2 Usage
-status: todo
+status: done
 depends: [T-008, T-013]
 size: M
 model: sonnet
@@ -46,9 +46,9 @@ Design: `docs/design/usage-counting.md` §4.1 (the spec for this tab). API from 
 API changes (report them under Follow-ups) and observability beyond this view.
 
 ## Acceptance criteria
-- [ ] Both sections as above, against the T-013 API, with the tests in Scope 5.
-- [ ] uPlot only in the admin chunk.
-- [ ] `tools/ci.sh` passes.
+- [x] Both sections as above, against the T-013 API, with the tests in Scope 5.
+- [x] uPlot only in the admin chunk.
+- [x] `tools/ci.sh` passes.
 
 ## Verify
 ```bash
@@ -58,6 +58,14 @@ tools/ci.sh
 ```
 
 ## Follow-ups
--
+- Lambda charts are drawn per function and not yet exercised in a real browser against deployed data; a human should eyeball the dark-theme colours and the hover readout after the first deploy.
+- The Lambda API refuses windows with a `to` in the future only past one bucket; the UI never produces them, so nothing to change.
 
 ## Progress log
+
+### 2026-12-09 (T-015 run, continued after an interrupted one that left nothing on the branch)
+- Added `site/src/admin/UsageTab.tsx` (Site and app + Lambda execution sections, tables with totals, refresh, loading/empty/error states), `usage/Chart.tsx` (uPlot wrapper: title, axis labels with units and the zone name, legend with live hover values, series differ by colour and dash), `usage/model.ts` (URL state, window and bucket rules, data transforms), `usage/metricWindow.ts` (copy of `api/src/lib/metric-window.ts`) and `usage/useQueryState.ts`. `AdminPage` gained the `Usage` tab (`usage:read`) and keeps the chosen tab in `?tab=`; CSS in `styles.css`.
+- New dependency: `uplot` 1.6.32, MIT, no dependencies of its own (allowed by CLAUDE.md rule 1). Imported only in `usage/Chart.tsx`; the build shows its code and CSS only in the `AdminPage-*` chunk, not in `index-*`.
+- Tests: `usage.test.tsx` (bucket rules compared with the API's own `metric-window.ts` over a table of windows and all periods, disabled reasons, auto-switch, gaps vs zeros, time zones, URL round trip and fallbacks, tab visibility, loading/empty/error, refresh). `admin.test.tsx`: the old "usage:read shows no tabs" assertion is now "no permissions show no tabs" since the Usage tab exists; Chart is mocked there (jsdom has no canvas/matchMedia).
+- Deviations: none from the ticket. A custom Lambda window with no valid bucket shows the API's refusal reason and does not call the API.
+- Verify: `npm --prefix site test` (48 passed), `npm --prefix site run build` (ok), `tools/ci.sh` (CI OK).
