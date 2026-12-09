@@ -80,11 +80,30 @@ python3 infrastructure/deploy.py email
 python3 infrastructure/deploy.py email-status --wait   # until DKIM verifies, usually minutes
 ```
 
-The account's SES is in the **sandbox** in `us-east-2`: it can only send to
-verified addresses, 200 a day. Until production access is granted, only
-verified recipients receive verification codes, so registration works only for
-them. Request production access in the SES console (Account dashboard →
-Request production access) before opening registration.
+#### SES production access (one-time, before opening registration)
+
+A new account's SES is in the **sandbox** in `us-east-2`: it sends only to
+verified addresses, 200 a day. Cognito sends through SES (`DEVELOPER` mode), so
+until production access is granted **email/password sign-ups never receive
+their verification code**. The user stays `UNCONFIRMED`, and SES shows nothing
+sent. Social sign-ins are unaffected because the provider has already verified
+the address. `email-status` prints a warning while the account is in the sandbox.
+
+Request access in the SES console (Account dashboard → Request production
+access), or:
+
+```sh
+aws sesv2 put-account-details --region us-east-2 \
+  --production-access-enabled --mail-type TRANSACTIONAL \
+  --website-url https://observatorygrid.space \
+  --use-case-description "Account verification codes, password resets and opt-in updates for observatorygrid.space users; bounces and complaints are suppressed by the configuration set."
+aws sesv2 get-account --region us-east-2 --query ProductionAccessEnabled   # true once approved
+```
+
+AWS reviews the request, usually within a day. To test registration before
+then, verify the test recipient (`aws sesv2 create-email-identity --region
+us-east-2 --email-identity you@example.com`, then click the link AWS sends) and
+sign up again.
 
 The apex MX and SPF records belong to Google Workspace and are not changed. The
 existing SPF already includes `amazonses.com`. A DMARC record is not created;
@@ -152,7 +171,9 @@ python3 infrastructure/deploy.py api
 
 This runs `npm ci`, the tests, and the esbuild bundle in `api/`, packages
 `api.yaml` into the artifacts bucket (`api/dist/api.packaged.yaml`), and
-deploys it with `CAPABILITY_IAM`. `--authorizer-cache-seconds` sets how long
+deploys it with `CAPABILITY_IAM`. The packaged template is larger than
+CloudFormation's 51,200-byte inline limit, so the deploy stages it in the same
+bucket under `templates/api/`. `--authorizer-cache-seconds` sets how long
 API Gateway caches authorizer results (template default 0).
 
 ### 6. Route `/api/*` through CloudFront

@@ -9,3 +9,4 @@ Things only you can do or decide. Delete lines as you finish them. Coding follow
 
 ## Deployments
 - Tickets never deploy (CLAUDE.md rule 2). When a ticket changes `infrastructure/` or `api/`, its log says which `python3 infrastructure/deploy.py ...` steps you need to run; consider `--review` first.
+- Request SES production access in `us-east-2` before opening registration: until then email/password sign-ups get no verification code (`infrastructure/README.md`, Application stacks → 1. Email).

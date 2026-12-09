@@ -38,6 +38,6 @@ Design: `docs/design/authorization.md` §6. T-003 denies unmapped routes, so the
 - [ ] All checks above pass.
 
 ## Follow-ups
--
+- Test `deploy.py authz-bootstrap`: no test covers it, so its `tokensValidAfter` was written in milliseconds while the authorizer compares it with the token's `iat` in seconds (fixed 2026-12-09). Every token looked stale and the admin got 403 on every authorized route. Add a `tests/python` test that stubs the AWS CLI calls and checks the bootstrap's DynamoDB arguments, at least that `tokensValidAfter` is epoch seconds (e.g. within a few seconds of `time.time()`).
 
 ## Progress log

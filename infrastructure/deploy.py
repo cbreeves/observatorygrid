@@ -98,6 +98,7 @@ class Deployer:
         self.env = dict(os.environ, AWS_PROFILE=args.profile)
         # Preview modes leave stacks unchanged, so later steps may find missing outputs.
         self.preview = args.dry_run or args.review
+        self._sandbox_checked = False
 
     # -- command helpers -------------------------------------------------
 
@@ -152,12 +153,16 @@ class Deployer:
         return self._zone_id
 
     def deploy(self, step: str, template: Path, params: list[str] | None = None,
-               region: str = REGION, capabilities: list[str] | None = None) -> None:
+               region: str = REGION, capabilities: list[str] | None = None,
+               s3_bucket: str | None = None) -> None:
         cmd = [
             "aws", "cloudformation", "deploy", "--region", region,
             "--stack-name", STACKS[step],
             "--template-file", str(template.relative_to(ROOT)),
         ]
+        if s3_bucket:
+            # Templates over 51,200 bytes must be staged in S3 before deploying.
+            cmd += ["--s3-bucket", s3_bucket, "--s3-prefix", f"templates/{step}"]
         if params:
             cmd += ["--parameter-overrides", *params]
         if capabilities:
@@ -231,11 +236,23 @@ class Deployer:
             ])
             status = json.loads(raw) if raw else None
             print(f"SES {DOMAIN}: {status or 'identity not found'}", flush=True)
+            self.warn_if_sandbox()
             if status and status.get("verified"):
                 return True
             if not wait or time.monotonic() >= deadline:
                 return False
             time.sleep(30)
+
+    def warn_if_sandbox(self) -> None:
+        if self._sandbox_checked:
+            return
+        self._sandbox_checked = True
+        raw = self.query(["aws", "sesv2", "get-account", "--region", REGION,
+                          "--query", "ProductionAccessEnabled", "--output", "json"])
+        if raw and raw.strip() == "false":
+            print("WARNING: SES is in the sandbox: email/password sign-ups get no "
+                  "verification code until production access is granted "
+                  "(infrastructure/README.md, SES production access).", flush=True)
 
     def step_identity(self) -> None:
         self.heading("Identity (Cognito)")
@@ -308,7 +325,7 @@ class Deployer:
         if self.args.authorizer_cache_seconds is not None:
             params.append(f"AuthorizerCacheSeconds={self.args.authorizer_cache_seconds}")
         self.deploy("api", ROOT / "api" / "dist" / "api.packaged.yaml", params or None,
-                    capabilities=["CAPABILITY_IAM"])
+                    capabilities=["CAPABILITY_IAM"], s3_bucket=bucket)
 
 
     # -- authz-bootstrap -------------------------------------------------
@@ -426,12 +443,14 @@ class Deployer:
 
         self.run(["aws", "cognito-idp", "admin-add-user-to-group", "--region", REGION,
                   "--user-pool-id", pool, "--username", username, "--group-name", "admin"])
-        # Milliseconds since the epoch, like the authorizer's clock (api/src/lib/authz.ts).
+        # Epoch SECONDS: the authorizer compares it with the token's `iat`, as the admin
+        # API's tokensValidAfter does (api/src/handlers/admin.ts). Milliseconds here
+        # would make every token look stale forever.
         self.run(["aws", "dynamodb", "update-item", "--region", REGION, "--table-name", table,
                   "--key", json.dumps({"pk": s(f"USER#{sub}"), "sk": s("META")}),
                   "--update-expression", "SET tokensValidAfter = :t",
                   "--expression-attribute-values",
-                  json.dumps({":t": {"N": str(int(now.timestamp() * 1000))}})])
+                  json.dumps({":t": {"N": str(int(now.timestamp()))}})])
         # The audit entry and the version bump go together, as AuthzStore.writeWithAudit does.
         audit = {"pk": s(f"AUDIT#{at[:7]}"), "sk": s(f"{at}#{uuid.uuid4()}"), "at": s(at),
                  "actorSub": s(BOOTSTRAP_ACTOR), "action": s("bootstrap"),
