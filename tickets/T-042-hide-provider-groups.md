@@ -2,7 +2,7 @@
 id: T-042
 title: Hide Cognito's provider groups from role editing
 milestone: M7 Follow-ups
-status: todo
+status: done
 depends: [T-038]
 size: S
 model: sonnet
@@ -30,8 +30,8 @@ T-009 follow-up. Cognito puts every federated user in a group named `<user-pool-
 - Changing how federated users are created.
 
 ## Acceptance criteria
-- [ ] Provider groups never appear as roles and can't be removed through the admin API (tests).
-- [ ] `tools/ci.sh` passes.
+- [x] Provider groups never appear as roles and can't be removed through the admin API (tests).
+- [x] `tools/ci.sh` passes.
 
 ## Verify
 ```bash
@@ -44,3 +44,7 @@ tools/ci.sh
 -
 
 ## Progress log
+
+- 2026-12-09: Added `providerOf` helper in `api/src/handlers/admin.ts` (pool id from the configured `userPoolId` dependency, i.e. `lib/config.ts`; matches `<pool id>_<anything>`). `GET roles` omits provider groups; `GET users/{sub}` returns `providerGroups` separately; `PUT users/{sub}/roles` ignores provider groups the user already has, never removes them (omission included), and answers 400 `provider_group` when asked to add one; role create/describe/delete/permissions answer 400 for provider-group names; audit before/after contain roles only. Users tab shows "Signs in with <Provider>" read-only. Tests added in `api/test/admin.test.ts` and `site/src/admin/admin.test.tsx`.
+  - Verify: `npm --prefix api test` (379 pass), `npm --prefix site test` (171 pass), `tools/ci.sh` (CI OK).
+  - Deviation/interpretation: "asking to remove" can only happen by omission in a roles list, which is treated as "leave alone"; listing an already-held provider group is ignored rather than 400.
