@@ -6,6 +6,7 @@ export default function Footer() {
       <span>© {new Date().getFullYear()} ObservatoryGrid</span>
       <Link to="/terms">Terms</Link>
       <Link to="/privacy">Privacy</Link>
+      <Link to="/privacy/researchers">Researcher privacy</Link>
     </footer>
   );
 }

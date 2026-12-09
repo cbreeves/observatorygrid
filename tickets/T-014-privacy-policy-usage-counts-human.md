@@ -2,7 +2,7 @@
 id: T-014
 title: Approve the Privacy Policy addition on usage counts (human)
 milestone: M2 Usage
-status: todo
+status: done
 depends: []
 size: S
 human_input: required
@@ -21,9 +21,10 @@ Design: `docs/design/usage-counting.md` §7 has the proposed paragraph; §2 expl
 3. Commit, then `tools/tickets/tickets.py set T-014 done`.
 
 ## Acceptance criteria
-- [ ] Wording approved and applied; effective date bumped.
+- [x] Wording approved and applied; effective date bumped.
 
 ## Follow-ups
 -
 
 ## Progress log
+- 2026-12-09: §7 wording approved by the human as written. Applied verbatim to `site/src/legal/Privacy.tsx` (after the "What we collect" table); `LEGAL.effective` bumped to 2026-12-09.

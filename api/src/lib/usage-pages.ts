@@ -14,6 +14,7 @@ export const USAGE_PAGES: readonly UsagePage[] = [
   { pattern: '/profile' },
   { pattern: '/terms' },
   { pattern: '/privacy' },
+  { pattern: '/privacy/researchers' },
   { pattern: '/blog' },
   { pattern: '/blog/:slug', publicContent: true },
   { pattern: '/guides/establishing-the-static-foundation' },
