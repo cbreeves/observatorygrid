@@ -2,7 +2,7 @@
 id: T-023
 title: Approve the Researcher Privacy Notice and policy row (human)
 milestone: M3 Researchers
-status: todo
+status: done
 depends: [T-020]
 size: S
 human_input: required
