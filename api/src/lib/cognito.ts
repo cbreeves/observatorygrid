@@ -2,6 +2,7 @@ import { createHmac } from 'node:crypto';
 import { CognitoIdentityProviderClient, DescribeUserPoolClientCommand } from '@aws-sdk/client-cognito-identity-provider';
 import { GetSecretValueCommand, SecretsManagerClient } from '@aws-sdk/client-secrets-manager';
 import { CognitoJwtVerifier } from 'aws-jwt-verify';
+import { SimpleJwksCache } from 'aws-jwt-verify/jwk';
 import { config } from './config.ts';
 
 export const cognito = new CognitoIdentityProviderClient({});
@@ -47,25 +48,54 @@ export async function secretHash(username: string): Promise<string> {
     .digest('base64');
 }
 
-let accessVerifier: ReturnType<typeof makeAccessVerifier> | undefined;
-let idVerifier: ReturnType<typeof makeIdVerifier> | undefined;
+export interface VerifierSettings {
+  userPoolId: string;
+  clientId: string;
+  /** COGNITO_JWKS_URI; undefined in AWS. */
+  jwksUri: string | undefined;
+}
 
-function makeAccessVerifier() {
-  return CognitoJwtVerifier.create({ userPoolId: config.userPoolId, clientId: config.clientId, tokenUse: 'access' });
+/**
+ * The JWKS cache for COGNITO_JWKS_URI, or undefined when the setting is absent
+ * (always, in AWS): then aws-jwt-verify derives the JWKS address from the user
+ * pool and fetches it itself, exactly as without this setting. When present,
+ * every key lookup reads that URI instead (over http or https: aws-jwt-verify's
+ * own fetcher refuses http). Issuer, client, token_use, expiry and signature are
+ * checked the same way in both cases (docs/design/local-infra.md §2.2).
+ */
+export function jwksCacheFor(jwksUri: string | undefined): SimpleJwksCache | undefined {
+  if (!jwksUri) return undefined;
+  return new SimpleJwksCache({
+    fetcher: {
+      async fetch() {
+        const response = await fetch(jwksUri);
+        if (!response.ok) throw new Error(`JWKS fetch returned ${response.status}`);
+        return response.arrayBuffer();
+      },
+    },
+  });
 }
-function makeIdVerifier() {
-  return CognitoJwtVerifier.create({ userPoolId: config.userPoolId, clientId: config.clientId, tokenUse: 'id' });
+
+export function makeVerifiers(s: VerifierSettings) {
+  const jwksCache = jwksCacheFor(s.jwksUri);
+  const extra = jwksCache ? { jwksCache } : undefined;
+  return {
+    access: CognitoJwtVerifier.create({ userPoolId: s.userPoolId, clientId: s.clientId, tokenUse: 'access' }, extra),
+    id: CognitoJwtVerifier.create({ userPoolId: s.userPoolId, clientId: s.clientId, tokenUse: 'id' }, extra),
+  };
 }
+
+let verifiers: ReturnType<typeof makeVerifiers> | undefined;
+const getVerifiers = () =>
+  (verifiers ??= makeVerifiers({ userPoolId: config.userPoolId, clientId: config.clientId, jwksUri: config.cognitoJwksUri }));
 
 /** Verifies a Cognito access token's signature, issuer, client, token_use, and expiry. */
 export function verifyAccessToken(token: string) {
-  accessVerifier ??= makeAccessVerifier();
-  return accessVerifier.verify(token);
+  return getVerifiers().access.verify(token);
 }
 
 export function verifyIdToken(token: string) {
-  idVerifier ??= makeIdVerifier();
-  return idVerifier.verify(token);
+  return getVerifiers().id.verify(token);
 }
 
 export interface TokenSet {

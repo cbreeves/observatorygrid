@@ -26,4 +26,10 @@ export const config = {
   get applicationsTable() { return required('APPLICATIONS_TABLE'); },
   get researcherNoticeVersion() { return required('RESEARCHER_NOTICE_VERSION'); },
   get sessionDays() { return Number(process.env.SESSION_DAYS ?? '30'); },
+  /**
+   * Where to read the user pool's JWKS from instead of the address aws-jwt-verify
+   * derives from the pool. Never set in AWS; set only by local-infra, whose Cognito
+   * emulator serves the keys over http (docs/design/local-infra.md §2.2, §3).
+   */
+  get cognitoJwksUri() { return process.env.COGNITO_JWKS_URI || undefined; },
 };
