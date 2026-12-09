@@ -161,6 +161,37 @@ Resources:
         SSEType: KMS
         KMSMasterKeyId: !Ref DataKey
 
+  UsageTable:
+    Type: AWS::DynamoDB::Table
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: >-
+          Daily usage counters (page views, visits, referrer hosts, API calls, feature events).
+          Holds no personal data: only totals such as "/blog/:slug viewed 41 times on a day",
+          never a user ID, IP address, User-Agent or any per-person record, so it uses
+          AWS-owned encryption, has no TTL, and is outside account erasure.
+          See docs/design/usage-counting.md.
+        must:
+          - Keep the key schema (pk DAY#<UTC date>, sk <kind>#<parts>); changing it replaces the table.
+          - Never store anything that identifies a person.
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: pk
+          AttributeType: S
+        - AttributeName: sk
+          AttributeType: S
+      KeySchema:
+        - AttributeName: pk
+          KeyType: HASH
+        - AttributeName: sk
+          KeyType: RANGE
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+      DeletionProtectionEnabled: true
+
   AuthzTable:
     Type: AWS::DynamoDB::Table
     DeletionPolicy: Retain
@@ -252,6 +283,12 @@ Resources:
       LogGroupName: /observatorygrid/api/profile
       RetentionInDays: !Ref LogRetentionDays
 
+  UsageCollectLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: /observatorygrid/api/usage-collect
+      RetentionInDays: !Ref LogRetentionDays
+
   AccessLogGroup:
     Type: AWS::Logs::LogGroup
     Properties:
@@ -302,6 +339,10 @@ Resources:
                 Effect: Allow
                 Action: [dynamodb:GetItem, dynamodb:PutItem, dynamodb:UpdateItem, dynamodb:DeleteItem]
                 Resource: !GetAtt AuthTable.Arn
+              - Sid: UsageCounters
+                Effect: Allow
+                Action: dynamodb:UpdateItem
+                Resource: !GetAtt UsageTable.Arn
               - Sid: SessionsByUser
                 Effect: Allow
                 Action: dynamodb:Query
@@ -390,6 +431,10 @@ Resources:
                 Effect: Allow
                 Action: [dynamodb:GetItem, dynamodb:UpdateItem]
                 Resource: !GetAtt ProfileTable.Arn
+              - Sid: UsageCounters
+                Effect: Allow
+                Action: dynamodb:UpdateItem
+                Resource: !GetAtt UsageTable.Arn
               - Sid: TableEncryptionViaDynamoDB
                 Effect: Allow
                 # The tables use the data key; DynamoDB uses it on the caller's behalf.
@@ -404,6 +449,32 @@ Resources:
                 Resource: !Sub
                   - arn:${AWS::Partition}:ses:${AWS::Region}:${AWS::AccountId}:contact-list/${List}
                   - List: !ImportValue observatorygrid-email-contact-list
+
+  UsageCollectRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: { Service: lambda.amazonaws.com }
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals:
+                aws:SourceAccount: !Ref AWS::AccountId
+      Policies:
+        - PolicyName: usage-collect
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Sid: Logs
+                Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                Resource: !Sub ${UsageCollectLogGroup.Arn}:*
+              - Sid: UsageCounters
+                Effect: Allow
+                Action: dynamodb:UpdateItem
+                Resource: !GetAtt UsageTable.Arn
 
   # ---------------------------------------------------------------- Functions
 
@@ -434,6 +505,7 @@ Resources:
           JWE_KEY_ID: !GetAtt JweKey.Arn
           CONTACT_LIST: !ImportValue observatorygrid-email-contact-list
           SESSION_DAYS: '30'
+          USAGE_TABLE: !Ref UsageTable
 
   AuthorizerFunction:
     Type: AWS::Lambda::Function
@@ -474,6 +546,26 @@ Resources:
           PROFILE_TABLE: !Ref ProfileTable
           CONTACT_LIST: !ImportValue observatorygrid-email-contact-list
           CONTACT_TOPIC: !ImportValue observatorygrid-email-updates-topic
+          USAGE_TABLE: !Ref UsageTable
+
+  UsageCollectFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      Description: Public page-view counter; counts daily totals and stores nothing that identifies a visitor
+      Runtime: nodejs24.x
+      Architectures: [arm64]
+      Handler: index.handler
+      Code: ../api/dist/usage-collect
+      MemorySize: 128
+      Timeout: 5
+      Role: !GetAtt UsageCollectRole.Arn
+      LoggingConfig:
+        LogGroup: !Ref UsageCollectLogGroup
+        LogFormat: JSON
+      Environment:
+        Variables:
+          SITE_ORIGIN: !Sub https://${DomainName}
+          USAGE_TABLE: !Ref UsageTable
 
   # ---------------------------------------------------------------- HTTP API
 
@@ -489,7 +581,7 @@ Resources:
   Stage:
     Type: AWS::ApiGatewayV2::Stage
     # RouteSettings can only name routes that already exist.
-    DependsOn: [RegisterRoute, ResendRoute, ForgotRoute, LoginRoute, MfaChallengeRoute, DeleteAccountRoute]
+    DependsOn: [RegisterRoute, ResendRoute, ForgotRoute, LoginRoute, MfaChallengeRoute, DeleteAccountRoute, UsageViewRoute]
     Properties:
       ApiId: !Ref HttpApi
       StageName: $default
@@ -505,6 +597,8 @@ Resources:
         POST /api/auth/login: { ThrottlingBurstLimit: 20, ThrottlingRateLimit: 5 }
         POST /api/auth/mfa/challenge: { ThrottlingBurstLimit: 20, ThrottlingRateLimit: 5 }
         POST /api/auth/account/delete: { ThrottlingBurstLimit: 5, ThrottlingRateLimit: 1 }
+        # Public and unauthenticated: keeps inflated counts small.
+        POST /api/usage/view: { ThrottlingBurstLimit: 20, ThrottlingRateLimit: 5 }
       AccessLogSettings:
         DestinationArn: !GetAtt AccessLogGroup.Arn
         Format: >-
@@ -529,6 +623,15 @@ Resources:
       IntegrationUri: !GetAtt ProfileFunction.Arn
       PayloadFormatVersion: '2.0'
       TimeoutInMillis: 10000
+
+  UsageCollectIntegration:
+    Type: AWS::ApiGatewayV2::Integration
+    Properties:
+      ApiId: !Ref HttpApi
+      IntegrationType: AWS_PROXY
+      IntegrationUri: !GetAtt UsageCollectFunction.Arn
+      PayloadFormatVersion: '2.0'
+      TimeoutInMillis: 5000
 
   JweAuthorizer:
     Type: AWS::ApiGatewayV2::Authorizer
@@ -656,6 +759,22 @@ Resources:
       AuthorizerId: !Ref JweAuthorizer
       Target: !Sub integrations/${ProfileIntegration}
 
+  UsageViewRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: POST /api/usage/view
+      Target: !Sub integrations/${UsageCollectIntegration}
+
+  UsageCollectInvokePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref UsageCollectFunction
+      Action: lambda:InvokeFunction
+      Principal: apigateway.amazonaws.com
+      SourceAccount: !Ref AWS::AccountId
+      SourceArn: !Sub arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${HttpApi}/*
+
   AuthInvokePermission:
     Type: AWS::Lambda::Permission
     Properties:
@@ -691,5 +810,7 @@ Outputs:
     Value: !Ref ProfileTable
   AuthTableName:
     Value: !Ref AuthTable
+  UsageTableName:
+    Value: !Ref UsageTable
   AuthzTableName:
     Value: !Ref AuthzTable

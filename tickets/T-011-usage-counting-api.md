@@ -2,7 +2,7 @@
 id: T-011
 title: Usage counting API and counters
 milestone: M2 Usage
-status: todo
+status: done
 depends: [T-002]
 size: M
 model: sonnet
@@ -40,10 +40,10 @@ Design: `docs/design/usage-counting.md` §2 (the rules: count, don't track), §3
 The site beacon (T-012) and reading counters (T-013).
 
 ## Acceptance criteria
-- [ ] Table, function, route, throttle and IAM as above; cfn-lint clean.
-- [ ] Counters written as in §4; the tests in Scope 6 pass.
-- [ ] Nothing identifying is logged or stored (tested).
-- [ ] `tools/ci.sh` passes.
+- [x] Table, function, route, throttle and IAM as above; cfn-lint clean.
+- [x] Counters written as in §4; the tests in Scope 6 pass.
+- [x] Nothing identifying is logged or stored (tested).
+- [x] `tools/ci.sh` passes.
 
 ## Verify
 ```bash
@@ -52,6 +52,15 @@ tools/ci.sh
 ```
 
 ## Follow-ups
--
+- T-005 (if it adds `AdminFunction`): give it `dynamodb:UpdateItem` on `UsageTable` and env `USAGE_TABLE`.
+- T-012: the beacon sends an optional `slug` field next to `page` (the route pattern, e.g. `/blog/:slug`); keep `api/src/lib/usage-pages.ts` in step with the site routes.
 
 ## Progress log
+
+### 2026-12-09
+- Worktree held no earlier work; implemented from scratch.
+- `api/src/lib/usage.ts` (count/flush, injectable writer), `usage-pages.ts` (allow-list), `handlers/usage-collect.ts`; middleware counts `api#<route>#<class>` and flushes; feature events in auth (confirm, sign-in via `establish`, MFA on/off, account delete) and profile PATCH; `build.mjs` bundles `usage-collect`.
+- `api.yaml`: `UsageTable` (AWS-owned encryption, PITR, Retain, deletion protection, metadata), collector function/role/log group/integration/permission, unauthenticated `POST /api/usage/view` with throttle (burst 20, rate 5) and Stage `DependsOn`, `UpdateItem` on `UsageTable` plus `USAGE_TABLE` for auth and profile, output `UsageTableName`.
+- Decisions: the page is sent as a route pattern with an optional separate `slug` (design key `view#/blog/:slug#<slug>`); invalid slug or unknown page counts as `other`; an invalid `referrerHost` is ignored rather than rejected; bots get 204 uncounted; oversize body 413. `AdminFunction` does not exist yet (T-005 adds its own access). No deploy docs changed (no deploy step changes).
+- Tests: `api/test/usage.test.ts` (validation, `other`, bot filter, keys, flush failures, middleware counting, no leakage into logs/writes); `routes.test.ts` includes the new handler.
+- Verify: `npm --prefix api test` pass; `tools/ci.sh` → CI OK.

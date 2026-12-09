@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 import type { Routes } from '../src/lib/middleware.ts';
 import { routes as authRoutes } from '../src/handlers/auth.ts';
 import { routes as profileRoutes } from '../src/handlers/profile.ts';
+import { routes as usageCollectRoutes } from '../src/handlers/usage-collect.ts';
 
 const template = new URL('../../infrastructure/api.yaml', import.meta.url);
 
@@ -18,7 +19,7 @@ export function templateRoutes(text: string): { key: string; jwe: boolean }[] {
   return found;
 }
 
-const handlerTables: Record<string, Routes> = { auth: authRoutes, profile: profileRoutes };
+const handlerTables: Record<string, Routes> = { auth: authRoutes, profile: profileRoutes, 'usage-collect': usageCollectRoutes };
 
 /** Returns problems found; empty when the template and the handler tables agree. */
 export function compare(tpl: { key: string; jwe: boolean }[], tables: Record<string, Routes>): string[] {
@@ -60,5 +61,5 @@ test('a route added to only one side fails', () => {
 
 test('a JWE route without auth fails', () => {
   const noAuth = { ...profileRoutes, 'GET /api/profile': { handle: () => ({ statusCode: 200 }) } } as Routes;
-  assert.deepEqual(compare(tpl, { auth: authRoutes, profile: noAuth }), ['GET /api/profile uses JweAuthorizer but declares no auth']);
+  assert.deepEqual(compare(tpl, { auth: authRoutes, profile: noAuth, 'usage-collect': usageCollectRoutes }), ['GET /api/profile uses JweAuthorizer but declares no auth']);
 });
