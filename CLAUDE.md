@@ -19,7 +19,7 @@ site/            React + Vite single-page app; blog posts are HTML fragments in 
 api/             TypeScript Lambda handlers (src/handlers), shared code (src/lib), node tests (test/),
                  bundled by build.mjs into dist/<handler>/index.mjs
 shared/          plain TypeScript used by both api/ and site/ (researcher form rules), imported by relative
-                 path; no dependencies; its tests (shared/test) run with `npm --prefix api test`
+                 path; one dependency, astronomy-engine (shared/node_modules); its tests (shared/test) run with `npm --prefix api test`
 infrastructure/  CloudFormation templates and deploy.py (see its README)
 design/          design assets (app icon)
 tests/python/    tests of the repo tooling (tools/)
