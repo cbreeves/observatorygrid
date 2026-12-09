@@ -268,6 +268,33 @@ export interface AuthzStoreOptions {
 // DynamoDB allows 100 items in one transaction; two go to the audit entry and the version bump.
 const MAX_TRANSACT_ITEMS = 100;
 
+/**
+ * The Put of one audit entry (AUDIT#<yyyy-mm> / <iso>#<id>), for a transaction
+ * of the caller's. writeWithAudit adds it next to the authorization change and
+ * the version bump; a function whose changes are not authorization data (the
+ * Inbox) puts it next to its own items, without touching CONFIG/VERSION.
+ */
+export function auditPut(table: string, entry: AuditEntry, nowMs: number): TransactItem {
+  if (!entry.actorSub) throw new AuthzError('invalid_audit', 'An audit entry needs the actor sub.');
+  if (!entry.action || !entry.target) throw new AuthzError('invalid_audit', 'An audit entry needs an action and a target.');
+  const at = new Date(nowMs).toISOString();
+  const audit: Record<string, unknown> = {
+    pk: `AUDIT#${at.slice(0, 7)}`,
+    sk: `${at}#${randomUUID()}`,
+    at,
+    actorSub: entry.actorSub,
+    action: entry.action,
+    target: entry.target,
+  };
+  // Omit absent fields: targetSub feeds a sparse index, and the document
+  // client rejects undefined values.
+  if (entry.targetSub) audit.targetSub = entry.targetSub;
+  if (entry.before !== undefined) audit.before = entry.before;
+  if (entry.after !== undefined) audit.after = entry.after;
+  if (entry.pending) audit.status = 'pending';
+  return { Put: { TableName: table, Item: audit, ConditionExpression: 'attribute_not_exists(pk)' } };
+}
+
 export class AuthzStore {
   readonly #db: DocClient;
   readonly #table: string;
@@ -466,31 +493,9 @@ export class AuthzStore {
     if (items.length + 2 > MAX_TRANSACT_ITEMS) {
       throw new AuthzError('too_many_changes', `At most ${MAX_TRANSACT_ITEMS - 2} changes fit in one audited write.`);
     }
-    const at = new Date(this.#clock()).toISOString();
-    const audit: Record<string, unknown> = {
-      pk: `AUDIT#${at.slice(0, 7)}`,
-      sk: `${at}#${randomUUID()}`,
-      at,
-      actorSub: entry.actorSub,
-      action: entry.action,
-      target: entry.target,
-    };
-    // Omit absent fields: targetSub feeds a sparse index, and the document
-    // client rejects undefined values.
-    if (entry.targetSub) audit.targetSub = entry.targetSub;
-    if (entry.before !== undefined) audit.before = entry.before;
-    if (entry.after !== undefined) audit.after = entry.after;
-    if (entry.pending) audit.status = 'pending';
-
-    await this.#db.send(
-      new TransactWriteCommand({
-        TransactItems: [
-          ...items,
-          { Put: { TableName: this.#table, Item: audit, ConditionExpression: 'attribute_not_exists(pk)' } },
-          this.#versionBump(),
-        ],
-      }),
-    );
+    const put = auditPut(this.#table, entry, this.#clock());
+    await this.#db.send(new TransactWriteCommand({ TransactItems: [...items, put, this.#versionBump()] }));
+    const audit = put.Put!.Item as Record<string, unknown>;
     return { pk: String(audit.pk), sk: String(audit.sk) };
   }
 

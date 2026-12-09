@@ -7,7 +7,7 @@ import { visibleItems } from '../features/nav';
 import {
   ITEM_KINDS, computeCapabilities, displayName, validateItem, type Item, type ItemKind, type Site, type Train,
 } from '../../../shared/equipment';
-import { expectNoAxeViolations } from '../test/helpers';
+import { expectNoAxeViolations, expectTabOrder } from '../test/helpers';
 import { fieldsFor } from './fields';
 import type { EquipmentData } from './types';
 
@@ -228,5 +228,18 @@ describe('accessibility', () => {
     await open();
     fireEvent.change(screen.getByLabelText('Add item'), { target: { value: 'camera' } });
     await expectNoAxeViolations(document.body);
+  });
+});
+
+describe('keyboard order', () => {
+  // One tab stop for the tab list (the selected tab), then the panel in reading order; tips come right after their labels.
+  test.each([
+    ['Inventory', ['Inventory', 'Add item', 'Edit Refractor', 'Delete Refractor', 'Edit Mono cam', 'Delete Mono cam']],
+    ['Imaging trains', ['Imaging trains', 'Add train', /^Enter timing/, /^Enter speed/, /^Enter payload/, /^Enter go-to/, /^Enter non-sidereal/, /^Enter portable/, 'Edit Wide field', 'Delete Wide field']],
+    ['Sites', ['Sites', 'Add site', 'Edit Back garden', 'Delete Back garden']],
+    ['Profile', ['Profile', /AAVSO observer code$/, 'AAVSO observer code', 'ExoClock', 'AAVSO', 'IOTA', 'Minor Planet Center', 'Other', /Travel distance$/, 'Travel distance', 'Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Add dates', 'Save profile']],
+  ] as [string, (string | RegExp)[]][])('%s tab', async (tab, order) => {
+    await open(tab);
+    await expectTabOrder(document.body, order);
   });
 });

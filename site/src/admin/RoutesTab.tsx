@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import { useState } from 'react';
-import { Group, Stack } from '../ui';
+import { Group, Stack, Tip } from '../ui';
 import { CheckList, Code, ErrorNote, diff, names, useAdmin, useConfirm, useLoad, type PermissionInfo } from './shared';
 
 interface RouteInfo {
@@ -94,7 +94,7 @@ export default function RoutesTab() {
               {routes.map((r) => {
                 const title = (
                   <>
-                    <Code>{r.routeKey}</Code> {r.unmapped && <strong className="admin-flag">Unmapped</strong>}
+                    <Code>{r.routeKey}</Code> {r.unmapped && <><strong className="admin-flag">Unmapped</strong> <Tip term="unmapped-route" /></>}
                   </>
                 );
                 return (

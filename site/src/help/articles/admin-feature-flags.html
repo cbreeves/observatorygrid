@@ -1,0 +1,25 @@
+<p>This article is for administrators. It explains the <strong>Features</strong> tab.</p>
+
+<h2 id="what">What a feature flag is</h2>
+<p>A <strong>feature flag</strong> is a switch that decides who sees a feature. Everything we build is deployed with every release, so unfinished features stay switched off until they are ready. Turning a flag on is the release. The flags are declared in code; you can't create one here, only change its state.</p>
+
+<h2 id="states">The three states</h2>
+<ul>
+  <li><strong>Off</strong>: nobody. The feature is absent: no menu item, no page, and the API answers "not found".</li>
+  <li><strong>Chosen roles</strong>: signed-in people in at least one role you pick. This is how a feature is tried in real use before release, for example with a <code>beta</code> role holding your test accounts.</li>
+  <li><strong>Everyone</strong>: every visitor, signed in or not. Each page still applies its own permissions.</li>
+</ul>
+<p>Some flags can't be set to Everyone until a precondition holds (for example a legal notice must no longer be a draft). The option is disabled and the reason is shown under it.</p>
+
+<h2 id="change">Changing a flag</h2>
+<ol>
+  <li>Choose a state (and roles, if you chose roles) on the flag's card.</li>
+  <li>Choose <strong>Review change…</strong>. The confirmation names the effect, such as who will see the feature.</li>
+  <li>Confirm. The card shows who last changed it, and when.</li>
+</ol>
+
+<h2 id="delay">Propagation delay</h2>
+<p>A change reaches everyone within about <strong>10 seconds</strong>. During that time some people may see the old state and others the new one. A page they have open keeps working: it retries quietly and then refreshes what it knows. If you flip a flag and still see the old state, wait a moment before assuming something is wrong.</p>
+
+<h2 id="removed">Removal ticket and stale states</h2>
+<p>Each card says which ticket removes the flag once the feature is fully released. If a flag is removed from the code but a state is still stored, it is listed under <strong>Stale states</strong>; it has no effect and can be deleted.</p>

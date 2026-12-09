@@ -95,12 +95,14 @@ export interface FieldGroupProps {
   hint?: ReactNode;
   error?: ReactNode;
   marker?: ReactNode;
+  /** A glossary term: an ⓘ tip after the legend. */
+  tip?: GlossaryKey;
   /** The checkboxes or radios. */
   children: ReactNode;
 }
 
 /** A fieldset of checkboxes or radios: the legend in the label column, the options in the control column. */
-export function FieldGroup({ legend, id, hint, error, marker, children }: FieldGroupProps) {
+export function FieldGroup({ legend, id, hint, error, marker, tip, children }: FieldGroupProps) {
   const hintId = hint ? `${id}-hint` : undefined;
   const errorId = error ? `${id}-error` : undefined;
   return (
@@ -108,6 +110,7 @@ export function FieldGroup({ legend, id, hint, error, marker, children }: FieldG
       <legend className="field-label">
         {legend}
         {marker && <span className="field-marker">{marker}</span>}
+        {tip && <Tip term={tip} />}
       </legend>
       <div className="field-control">
         {children}

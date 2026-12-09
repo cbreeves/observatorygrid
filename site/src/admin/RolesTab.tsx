@@ -313,6 +313,7 @@ export default function RolesTab() {
                       />
                       <CheckList
                         legend={`Excludes: members of ${r.name} never hold these, whatever grants them`}
+                        tip="exclusion"
                         options={data.data!.permissions.filter((p) => !notDefaultable(p.name))}
                         selected={draftExclusions}
                         onChange={setDraftExclusions}

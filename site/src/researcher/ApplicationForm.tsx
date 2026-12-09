@@ -7,6 +7,7 @@ import {
   INSTITUTION_KINDS, LIMITS, OBSERVATION_KINDS, POSITIONS, RESEARCH_AREAS, validateApplication,
   type FieldErrors,
 } from '../../../shared/researcher-application';
+import type { GlossaryKey } from '../help/glossary';
 import { RESEARCHER_NOTICE } from '../legal/researcherNotice';
 import { CheckField, ErrorNote, ErrorSummary, Field, FieldGroup, Group, Stack, type ErrorSummaryItem } from '../ui';
 
@@ -76,8 +77,8 @@ export default function ApplicationForm(p: Props) {
 
   const err = (key: keyof FieldErrors) => (errors[key] ? errorMessage(key, errors[key]!) : undefined);
 
-  const text = (key: keyof Draft & string, label: string, o: { observer?: boolean; max?: number; hint?: string; type?: string; autoComplete?: string; labelText?: string } = {}) => (
-    <Field id={id(key)} label={o.labelText ?? label} marker={o.observer && <Eye />} hint={o.hint} error={err(key as keyof FieldErrors)}>
+  const text = (key: keyof Draft & string, label: string, o: { observer?: boolean; max?: number; hint?: string; type?: string; autoComplete?: string; labelText?: string; tip?: GlossaryKey } = {}) => (
+    <Field id={id(key)} tip={o.tip} label={o.labelText ?? label} marker={o.observer && <Eye />} hint={o.hint} error={err(key as keyof FieldErrors)}>
       <input
         type={o.type ?? 'text'} value={d[key] as string} maxLength={o.max} autoComplete={o.autoComplete ?? 'off'}
         onChange={(e) => set(key, e.target.value as never)}
@@ -85,8 +86,8 @@ export default function ApplicationForm(p: Props) {
     </Field>
   );
 
-  const select = (key: 'institutionKind' | 'country' | 'position', label: string, options: [string, string][], autoComplete?: string) => (
-    <Field id={id(key)} label={label} marker={<Eye />} error={err(key)}>
+  const select = (key: 'institutionKind' | 'country' | 'position', label: string, options: [string, string][], autoComplete?: string, tip?: GlossaryKey) => (
+    <Field id={id(key)} tip={tip} label={label} marker={<Eye />} error={err(key)}>
       <select value={d[key]} autoComplete={autoComplete} onChange={(e) => set(key, e.target.value)}>
         <option value="">Choose…</option>
         {options.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
@@ -94,18 +95,18 @@ export default function ApplicationForm(p: Props) {
     </Field>
   );
 
-  const area = (key: 'nearTermGoals' | 'longTermGoals' | 'notesForReviewers', label: string, max: number, o: { observer?: boolean; hint?: string }) => (
+  const area = (key: 'nearTermGoals' | 'longTermGoals' | 'notesForReviewers', label: string, max: number, o: { observer?: boolean; hint?: string; tip?: GlossaryKey }) => (
     <Field
-      id={id(key)} label={label} marker={o.observer && <Eye />} hint={o.hint} error={err(key)}
+      id={id(key)} tip={o.tip} label={label} marker={o.observer && <Eye />} hint={o.hint} error={err(key)}
       count={<span className="field-hint count" aria-live="off">{d[key].length} / {max}</span>}
     >
       <textarea rows={5} value={d[key]} onChange={(e) => set(key, e.target.value)} />
     </Field>
   );
 
-  const choices = (key: 'researchAreas' | 'observationKinds', legend: string, options: Record<string, string>, required: boolean) => (
+  const choices = (key: 'researchAreas' | 'observationKinds', legend: string, options: Record<string, string>, required: boolean, tip?: GlossaryKey) => (
     <FieldGroup
-      id={id(key)} legend={<>{legend}{required && <span className="field-hint"> (choose at least one)</span>}</>} marker={<Eye />} error={err(key)}
+      id={id(key)} tip={tip} legend={<>{legend}{required && <span className="field-hint"> (choose at least one)</span>}</>} marker={<Eye />} error={err(key)}
     >
       <div className="choice-grid">
         {Object.entries(options).map(([value, label]) => (
@@ -157,7 +158,7 @@ export default function ApplicationForm(p: Props) {
             <p><strong>Account email:</strong> {p.email}</p>
             <p className="field-hint">Change these on your <Link to="/profile">profile</Link>. Your email is not shown to observers.</p>
           </div>
-          {select('institutionKind', 'Kind of institution', Object.entries(INSTITUTION_KINDS))}
+          {select('institutionKind', 'Kind of institution', Object.entries(INSTITUTION_KINDS), undefined, 'institution-kind')}
           {text('institution', 'Institution or organisation', {
             observer: true, max: LIMITS.institution,
             labelText: independent ? 'Affiliation, if any' : 'Institution or organisation',
@@ -168,15 +169,15 @@ export default function ApplicationForm(p: Props) {
         </Group>
 
         <Group title="About you">
-          {select('position', 'Position', Object.entries(POSITIONS))}
+          {select('position', 'Position', Object.entries(POSITIONS), undefined, 'position')}
           {text('title', "Title, as you'd like it shown (optional)", { observer: true, max: LIMITS.title })}
-          {text('orcid', 'ORCID iD (optional, recommended)', { observer: true, max: 19, hint: 'For example 0000-0002-1825-0097' })}
+          {text('orcid', 'ORCID iD (optional, recommended)', { tip: 'orcid', observer: true, max: 19, hint: 'For example 0000-0002-1825-0097' })}
           {text('supervisor', 'Supervisor or PI (optional)', {
-            max: LIMITS.supervisor,
+            tip: 'supervisor', max: LIMITS.supervisor,
             hint: 'Name only, no email. Shown to reviewers only; for students.',
           })}
           <FieldGroup
-            id={id('links')} legend={`Links to your work (optional, up to ${LIMITS.links})`} marker={<Eye />} error={linkErr}
+            id={id('links')} tip="work-links" legend={`Links to your work (optional, up to ${LIMITS.links})`} marker={<Eye />} error={linkErr}
             hint="Publications (ADS, arXiv), a lab or personal page, or an AAVSO, MPC or BAA observer page. Each starts with https://"
           >
             <Stack gap={1}>
@@ -196,14 +197,14 @@ export default function ApplicationForm(p: Props) {
         </Group>
 
         <Group title="Your research">
-          {choices('researchAreas', 'Research areas', RESEARCH_AREAS, true)}
+          {choices('researchAreas', 'Research areas', RESEARCH_AREAS, true, 'research-areas')}
           {area('nearTermGoals', 'Near-term goals: what would you like to observe in the next 6–12 months, and why?', LIMITS.nearTermGoals, {
-            observer: true, hint: `At least ${LIMITS.nearTermGoalsMin} characters.`,
+            tip: 'goals', observer: true, hint: `At least ${LIMITS.nearTermGoalsMin} characters.`,
           })}
-          {area('longTermGoals', 'Long-term goals: where is this work heading?', LIMITS.longTermGoals, { observer: true })}
-          {choices('observationKinds', 'Kinds of observations you expect to request (optional)', OBSERVATION_KINDS, false)}
+          {area('longTermGoals', 'Long-term goals: where is this work heading?', LIMITS.longTermGoals, { tip: 'goals', observer: true })}
+          {choices('observationKinds', 'Kinds of observations you expect to request (optional)', OBSERVATION_KINDS, false, 'observation-kinds')}
           {area('notesForReviewers', 'Anything else reviewers should know (optional)', LIMITS.notesForReviewers, {
-            hint: 'Shown to reviewers only.',
+            tip: 'reviewer-notes', hint: 'Shown to reviewers only.',
           })}
         </Group>
 
