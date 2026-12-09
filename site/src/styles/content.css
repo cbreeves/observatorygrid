@@ -6,7 +6,7 @@
 .post,
 .legal,
 .landing {
-  max-width: 72ch;
+  max-width: var(--read-w);
 }
 
 :is(.post, .legal, .landing) :is(p, ul, ol, dl) {

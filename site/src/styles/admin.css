@@ -2,7 +2,7 @@
 
 .admin {
   width: 100%;
-  max-width: 64rem;
+  max-width: var(--page-w);
 }
 
 .admin h1,
@@ -98,7 +98,7 @@
   display: inline-flex;
   gap: var(--space-2);
   align-items: center;
-  max-width: 24rem;
+  max-width: var(--control-w);
 }
 
 .admin-user-head {

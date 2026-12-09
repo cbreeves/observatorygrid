@@ -44,8 +44,8 @@
 
 /* ------------------------------------------------------------ Profile and MFA */
 
-.profile-page {
-  max-width: 40rem;
+.auth-page {
+  max-width: var(--form-w);
 }
 
 .profile-head {

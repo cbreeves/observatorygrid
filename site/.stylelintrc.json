@@ -22,10 +22,15 @@
         "font-size": [
           "/^var\\(--font-(xs|sm|md|lg|xl|2xl|read)\\)$/",
           "inherit"
+        ],
+        "max-width": [
+          "/^var\\(--(page|form|read|dialog|control|label)-w\\)$/",
+          "100%",
+          "none"
         ]
       },
       {
-        "message": "Use the tokens (docs/design/ui.md §4, §6): 0, auto or var(--space-N) for spacing (negated or in calc() too), var(--font-*) or inherit for font-size. Real exceptions need a stylelint-disable-next-line comment with the reason."
+        "message": "Use the tokens (docs/design/ui.md \u00a74, \u00a76): 0, auto or var(--space-N) for spacing (negated or in calc() too), var(--font-*) or inherit for font-size, var(--page-w|form-w|read-w|dialog-w|control-w|label-w), 100% or none for max-width. Real exceptions need a stylelint-disable-next-line comment with the reason."
       }
     ],
     "no-descending-specificity": null
