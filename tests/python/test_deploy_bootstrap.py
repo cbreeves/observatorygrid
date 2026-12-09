@@ -87,13 +87,20 @@ class BootstrapTest(unittest.TestCase):
         creates = [c for c in calls if c[1] == "create-group"]
         self.assertEqual(len(creates), 1)
         self.assertEqual(creates[0][creates[0].index("--group-name") + 1], "admin")
-        puts = {json.loads(c[c.index("--item") + 1])["pk"]["S"]: json.loads(c[c.index("--item") + 1])
-                for c in calls if c[1] == "put-item"}
+        items = [json.loads(c[c.index("--item") + 1]) for c in calls if c[1] == "put-item"]
+        puts = {(i["pk"]["S"], i["sk"]["S"]): i for i in items}
+        self.assertEqual(len(puts), len(items), "no item is put twice")
         self.assertEqual(set(puts), {
-            "PERM#admin", "ROLE#admin", "ROUTE#GET /api/profile", "ROUTE#PATCH /api/profile",
-            "ROUTE#GET /api/me"})
-        self.assertEqual(puts["ROUTE#GET /api/me"]["permissions"], {"SS": ["authenticated"]})
-        self.assertEqual(puts["ROLE#admin"]["sk"], {"S": "PERM#admin"})
+            ("PERM#admin", "META"), ("ROLE#admin", "PERM#admin"),
+            ("PERM#usage:read", "META"), ("ROLE#admin", "PERM#usage:read"),
+            ("ROUTE#GET /api/profile", "META"), ("ROUTE#PATCH /api/profile", "META"),
+            ("ROUTE#GET /api/me", "META"),
+            ("ROUTE#GET /api/usage/counters", "META"), ("ROUTE#GET /api/usage/lambda", "META")})
+        self.assertEqual(puts[("ROUTE#GET /api/me", "META")]["permissions"], {"SS": ["authenticated"]})
+        for route in ("GET /api/usage/counters", "GET /api/usage/lambda"):
+            self.assertEqual(puts[(f"ROUTE#{route}", "META")]["permissions"], {"SS": ["usage:read"]})
+        self.assertEqual(puts[("ROLE#admin", "PERM#usage:read")]["grantedBy"], {"S": "bootstrap"})
+        self.assertIn("description", puts[("PERM#usage:read", "META")])
         for c in calls:
             if c[1] == "put-item":
                 self.assertEqual(c[c.index("--condition-expression") + 1], "attribute_not_exists(pk)")
@@ -122,6 +129,15 @@ class BootstrapTest(unittest.TestCase):
             finally:
                 deploy.INFRA = original
         self.assertEqual(found, ["GET /api/admin/users", "PUT /api/admin/roles/{role}"])
+
+    def test_usage_read_routes_exist_in_api_yaml(self):
+        sys.path.insert(0, str(DEPLOY.parent))
+        import deploy  # noqa: E402
+        found = deploy.Deployer.api_routes(None, "/api/usage/")
+        for route in deploy.BOOTSTRAP_USAGE_READ_ROUTES:
+            self.assertIn(route, found)
+        # The public collector stays unmapped: it is not behind the authorizer.
+        self.assertNotIn("POST /api/usage/view", deploy.BOOTSTRAP_USAGE_READ_ROUTES)
 
     def test_existing_group_is_not_recreated(self):
         _, calls = self.run_step(group_exists=True)

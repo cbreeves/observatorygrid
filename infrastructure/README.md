@@ -172,7 +172,8 @@ python3 infrastructure/deploy.py authz-bootstrap --admin-email you@example.com
 
 Run it right after the `api` step that ships the authorizer enforcement
 (T-003): until the route requirements exist, the authorizer denies every
-protected route. Run it again whenever you are locked out of the admin
+protected route. Run it again after an `api` deploy that adds routes it seeds
+(such as the usage read routes), and whenever you are locked out of the admin
 screens. It is idempotent, and `--dry-run` prints its changes without making
 them (the lookups still run).
 
@@ -185,7 +186,9 @@ and says what to do. It reads the table name from the API stack's
 2. puts, without overwriting anything that exists (`attribute_not_exists(pk)`):
    `PERM#admin`, the role grant `admin → admin`, `GET /api/profile`,
    `PATCH /api/profile` and `GET /api/me` → `authenticated`, and every
-   `/api/admin/*` route in `api.yaml` → `admin`;
+   `/api/admin/*` route in `api.yaml` → `admin`; and `PERM#usage:read`, the
+   role grant `admin → usage:read`, and `GET /api/usage/counters` and
+   `GET /api/usage/lambda` → `usage:read` (`docs/design/usage-counting.md` §4);
 3. adds the user to `admin`, sets their `tokensValidAfter` to now, writes an
    audit entry (actor `bootstrap`) and increments `CONFIG/VERSION`.
 

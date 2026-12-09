@@ -71,6 +71,8 @@ GROUPS = {
 BOOTSTRAP_ACTOR = "bootstrap"
 # Route requirements the bootstrap writes (docs/design/authorization.md §6).
 BOOTSTRAP_AUTHENTICATED_ROUTES = ["GET /api/profile", "PATCH /api/profile", "GET /api/me"]
+# Usage read routes (docs/design/usage-counting.md §4): their own permission, granted to admin.
+BOOTSTRAP_USAGE_READ_ROUTES = ["GET /api/usage/counters", "GET /api/usage/lambda"]
 
 
 class DeployError(Exception):
@@ -386,8 +388,13 @@ class Deployer:
                                    "description": s("Full access to the admin API and UI"),
                                    "createdAt": s(at), "createdBy": s(BOOTSTRAP_ACTOR)})
         self.put_if_absent(table, {"pk": s("ROLE#admin"), "sk": s("PERM#admin"), **granted})
+        self.put_if_absent(table, {"pk": s("PERM#usage:read"), "sk": s("META"),
+                                   "description": s("Read site and app usage counts and Lambda metrics"),
+                                   "createdAt": s(at), "createdBy": s(BOOTSTRAP_ACTOR)})
+        self.put_if_absent(table, {"pk": s("ROLE#admin"), "sk": s("PERM#usage:read"), **granted})
         requirements = {r: "authenticated" for r in BOOTSTRAP_AUTHENTICATED_ROUTES}
         requirements.update({r: "admin" for r in self.api_routes("/api/admin/")})
+        requirements.update({r: "usage:read" for r in BOOTSTRAP_USAGE_READ_ROUTES})
         for route, permission in requirements.items():
             self.put_if_absent(table, {"pk": s(f"ROUTE#{route}"), "sk": s("META"),
                                        "permissions": {"SS": [permission]},
