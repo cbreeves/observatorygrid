@@ -165,6 +165,7 @@ const SRC = join(__dirname, '..');
 const ALLOWED = new Set([
   'auth/AuthContext.tsx', // the context itself
   'auth/api.ts',
+  'help/index.ts', // the article registry declares each article's access rule (docs/design/help.md §4), enforced by canSee()
   'usage/beacon.ts', // not visibility: an admin's own page views are not counted
 ]);
 

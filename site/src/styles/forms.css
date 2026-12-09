@@ -55,6 +55,10 @@
   margin-bottom: var(--space-5);
 }
 
+.profile-head > .button {
+  margin-inline-start: auto;
+}
+
 .profile-head h1 {
   margin: 0;
 }

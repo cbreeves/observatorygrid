@@ -104,7 +104,7 @@ export default function MfaPanel({ profile, onChange }: { profile: Profile; onCh
           <p className="field-hint">
             Can&rsquo;t scan it? Enter this key instead: <code className="secret">{grouped(enrollment.secret)}</code>
           </p>
-          <Field id="mfa-enroll-code" label="2. Enter the 6-digit code the app shows">
+          <Field id="mfa-enroll-code" label="2. Enter the 6-digit code the app shows" tip="authenticator-app">
             <input
               required
               autoFocus
@@ -135,10 +135,10 @@ export default function MfaPanel({ profile, onChange }: { profile: Profile; onCh
           }
         >
           <p>To turn off two-factor authentication, confirm your password and a current code.</p>
-          <Field id="mfa-disable-password" label="Password">
+          <Field id="mfa-disable-password" label="Password" tip="mfa">
             <input required type="password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} />
           </Field>
-          <Field id="mfa-disable-code" label="Authentication code">
+          <Field id="mfa-disable-code" label="Authentication code" tip="authenticator-app">
             <input
               required
               inputMode="numeric"

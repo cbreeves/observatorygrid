@@ -5,7 +5,7 @@ import { usePageTitle } from '../usePageTitle';
 import { ApiError, apiFetch } from '../auth/api';
 import LegalNotice from '../components/LegalNotice';
 import SocialButtons from '../components/SocialButtons';
-import { ErrorNote, Field, Group, Stack } from '../ui';
+import { ErrorNote, Field, Group, PageHeader, Stack } from '../ui';
 
 type Mode = 'signin' | 'forgot' | 'reset' | 'mfa';
 
@@ -104,7 +104,7 @@ export default function SignIn() {
 
   return (
     <div className="page auth-page">
-      <h1>{mode === 'signin' ? 'Sign in' : mode === 'mfa' ? 'Enter your code' : 'Reset your password'}</h1>
+      <PageHeader title={mode === 'signin' ? 'Sign in' : mode === 'mfa' ? 'Enter your code' : 'Reset your password'} />
 
       {mode === 'mfa' && (
         <form onSubmit={submitMfa}>
@@ -119,7 +119,7 @@ export default function SignIn() {
             }
           >
             <p>Open your authenticator app and enter the 6-digit code for ObservatoryGrid.</p>
-            <Field id="signin-mfa-code" label="Authentication code">
+            <Field id="signin-mfa-code" label="Authentication code" tip="authenticator-app">
               <input
                 required
                 autoFocus
@@ -185,10 +185,10 @@ export default function SignIn() {
         <form onSubmit={submitReset}>
           <Group actions={<button className="button" type="submit" disabled={busy}>Reset password and sign in</button>}>
             {info && <p className="info" role="status">{info}</p>}
-            <Field id="reset-code" label="Reset code">
+            <Field id="reset-code" label="Reset code" tip="reset-code">
               <input required inputMode="numeric" autoComplete="one-time-code" value={code} onChange={(e) => setCode(e.target.value)} />
             </Field>
-            <Field id="reset-password" label="New password" hint="At least 12 characters, with upper- and lowercase letters and a number.">
+            <Field id="reset-password" label="New password" tip="password-rules" hint="At least 12 characters, with upper- and lowercase letters and a number.">
               <input required type="password" minLength={12} autoComplete="new-password" value={password} onChange={(e) => setPassword(e.target.value)} />
             </Field>
             {error && <ErrorNote>{error}</ErrorNote>}
