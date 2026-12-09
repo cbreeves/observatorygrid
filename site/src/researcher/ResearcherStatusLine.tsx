@@ -3,6 +3,7 @@ import { useEffect, useState } from 'react';
 import { Link } from 'react-router';
 import { useAuth } from '../auth/AuthContext';
 import { useNavItems } from '../features/NavRenderers';
+import { Group } from '../ui';
 import type { ApplicationResponse } from './types';
 
 /** One short sentence for the profile page. */
@@ -34,12 +35,11 @@ function StatusPanel({ to }: { to: string }) {
     return () => { live = false; };
   }, [call]);
   return (
-    <section className="panel">
-      <h2>Researcher status</h2>
+    <Group title="Researcher status">
       <p>
         {data ? statusText(data) : 'Researcher status'}.{' '}
         <Link to={to}>{data?.next.isResearcher || data?.current ? 'View details' : 'Apply'}</Link>
       </p>
-    </section>
+    </Group>
   );
 }

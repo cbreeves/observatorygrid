@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // The Usage tab (docs/design/usage-counting.md §4.1): daily counters, and Lambda execution
 // metrics from CloudWatch. Selections live in the URL query so a view can be bookmarked.
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useAuth } from '../auth/AuthContext';
+import { Group, Stack, Toolbar } from '../ui';
 import { ErrorNote, errorText } from './shared';
 import Chart, { type SeriesSpec } from './usage/Chart';
 import { label as periodLabel, PERIODS } from './usage/metricWindow';
@@ -89,13 +90,16 @@ export default function UsageTab() {
   }, [sel, update]);
 
   return (
-    <div className="usage">
-      <div className="usage-bar">
-        <h2>Usage</h2>
-        <button type="button" className="button button-quiet" onClick={() => setTick((t) => t + 1)}>
-          Refresh
-        </button>
-      </div>
+    <Stack className="usage" gap={5}>
+      <Toolbar
+        end={
+          <button type="button" className="button button-quiet" onClick={() => setTick((t) => t + 1)}>
+            Refresh
+          </button>
+        }
+      >
+        <h2 className="usage-title">Usage</h2>
+      </Toolbar>
       <CountersSection sel={sel.counters} onChange={(c) => update({ ...sel, counters: c })} tick={tick} />
       <LambdaSection
         sel={sel.lambda}
@@ -106,7 +110,7 @@ export default function UsageTab() {
         }}
         tick={tick}
       />
-    </div>
+    </Stack>
   );
 }
 
@@ -117,7 +121,6 @@ function CountersSection({ sel, onChange, tick }: { sel: CounterSel; onChange(ne
   const range = counterRange(sel, now);
   const path = 'error' in range ? null : `/usage/counters?from=${range.from}&to=${range.to}&bucket=${sel.bucket}`;
   const { data, error, loading } = useFetch<CounterResponse>(path, tick);
-  const headingId = useId();
 
   const chart = useMemo(() => {
     if (!data) return null;
@@ -126,9 +129,8 @@ function CountersSection({ sel, onChange, tick }: { sel: CounterSel; onChange(ne
   }, [data]);
 
   return (
-    <section aria-labelledby={headingId} className="usage-section">
-      <h3 id={headingId}>Site and app</h3>
-      <div className="usage-controls">
+    <Group title="Site and app">
+      <Toolbar>
         <label>
           Window{' '}
           <select value={sel.win} onChange={(e) => onChange({ ...sel, win: e.target.value })}>
@@ -161,7 +163,7 @@ function CountersSection({ sel, onChange, tick }: { sel: CounterSel; onChange(ne
           </select>
         </label>
         <span className="hint">Counters are daily, in UTC.</span>
-      </div>
+      </Toolbar>
       {'error' in range && <p className="muted">{range.error}</p>}
       <ErrorNote error={error} />
       {loading && !data && <p className="muted">Loading…</p>}
@@ -179,7 +181,7 @@ function CountersSection({ sel, onChange, tick }: { sel: CounterSel; onChange(ne
           <CounterTables data={data} />
         </div>
       )}
-    </section>
+    </Group>
   );
 }
 
@@ -188,7 +190,7 @@ function CounterTables({ data }: { data: CounterResponse }) {
   const apiTotal = sum(data.api.map((a) => a.total));
   return (
     <div className="usage-tables">
-      <table className="admin-table">
+      <table className="table">
         <caption>Top pages</caption>
         <thead>
           <tr>
@@ -227,7 +229,7 @@ function CounterTables({ data }: { data: CounterResponse }) {
         </tfoot>
       </table>
 
-      <table className="admin-table">
+      <table className="table">
         <caption>Top referrer hosts</caption>
         <thead>
           <tr>
@@ -260,7 +262,7 @@ function CounterTables({ data }: { data: CounterResponse }) {
         </tfoot>
       </table>
 
-      <table className="admin-table">
+      <table className="table">
         <caption>API calls by route</caption>
         <thead>
           <tr>
@@ -299,7 +301,7 @@ function CounterTables({ data }: { data: CounterResponse }) {
         </tfoot>
       </table>
 
-      <table className="admin-table">
+      <table className="table">
         <caption>Feature events</caption>
         <thead>
           <tr>
@@ -358,7 +360,6 @@ function LambdaSection({
       ? `/usage/lambda?from=${encodeURIComponent(new Date(range.from).toISOString())}&to=${encodeURIComponent(new Date(range.to).toISOString())}&period=${sel.period}${sel.fn ? `&functions=${encodeURIComponent(sel.fn)}` : ''}`
       : null;
   const { data, error, loading } = useFetch<LambdaResponse>(path, tick);
-  const headingId = useId();
   const zone = browserZone();
 
   // The function names seen so far, so the selector keeps its options after choosing one.
@@ -377,9 +378,8 @@ function LambdaSection({
   const empty = data !== null && shown.every((f) => totalInvocations(f) === 0);
 
   return (
-    <section aria-labelledby={headingId} className="usage-section">
-      <h3 id={headingId}>Lambda execution</h3>
-      <div className="usage-controls">
+    <Group title="Lambda execution">
+      <Toolbar>
         <label>
           Window{' '}
           <select value={sel.win} onChange={(e) => change({ ...sel, win: e.target.value })}>
@@ -425,7 +425,7 @@ function LambdaSection({
             ))}
           </select>
         </label>
-      </div>
+      </Toolbar>
       {notice && (
         <p className="usage-notice" role="status">
           {notice}
@@ -448,7 +448,7 @@ function LambdaSection({
           )}
         </div>
       )}
-    </section>
+    </Group>
   );
 }
 

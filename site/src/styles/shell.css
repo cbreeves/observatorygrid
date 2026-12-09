@@ -6,29 +6,21 @@
   position: sticky;
   top: 0;
   z-index: 10;
-  display: flex;
-  gap: var(--space-5);
-  align-items: center;
+  flex-wrap: nowrap;
   height: var(--topbar-h);
-  padding: 0 var(--space-5);
+  padding: 0 var(--space-4);
   background: var(--sidebar-bg);
   border-bottom: 1px solid var(--border);
 }
 
 .brand {
-  display: flex;
+  display: inline-flex;
   gap: var(--space-2);
   align-items: center;
   color: var(--heading);
   font-size: var(--font-xl);
   font-weight: 700;
   text-decoration: none;
-}
-
-.topnav {
-  display: flex;
-  gap: var(--space-4);
-  align-items: center;
 }
 
 .topnav a {
@@ -42,17 +34,14 @@
 }
 
 .account {
-  display: flex;
-  gap: var(--space-2);
-  align-items: center;
   margin-left: auto;
 }
 
 .avatar {
   display: inline-grid;
   place-items: center;
-  width: 2rem;
-  height: 2rem;
+  width: var(--control-h);
+  height: var(--control-h);
   border-radius: 50%;
   background: var(--selected-bg);
   color: #fff;
@@ -98,7 +87,7 @@
   top: var(--topbar-h);
   height: calc(100vh - var(--topbar-h));
   overflow-y: auto;
-  padding: var(--space-5) var(--space-4);
+  padding: var(--space-3) var(--space-2);
   background: var(--sidebar-bg);
   border-right: 1px solid var(--border);
 }
@@ -118,8 +107,10 @@
 }
 
 .sidebar li a {
-  display: block;
-  padding: var(--space-1) var(--space-2);
+  display: flex;
+  align-items: center;
+  min-height: var(--row-h);
+  padding: 0 var(--space-2);
   border-radius: var(--radius);
   color: var(--text);
   line-height: 1.4;
@@ -137,7 +128,7 @@
 }
 
 .content {
-  padding: var(--space-5) var(--space-6) var(--space-6);
+  padding: var(--space-4) var(--space-5) var(--space-5);
 }
 
 /* ------------------------------------------------------------ App layout and left nav */
@@ -161,8 +152,8 @@
   flex: 0 0 var(--sidebar-w);
   position: sticky;
   top: var(--topbar-h);
-  padding: var(--space-5) var(--space-4);
-  border-right: 1px solid var(--border, currentcolor);
+  padding: var(--space-3) var(--space-2);
+  border-right: 1px solid var(--border);
 }
 
 .leftnav ul {
@@ -171,76 +162,34 @@
   padding: 0;
 }
 
+.leftnav a {
+  display: flex;
+  align-items: center;
+  min-height: var(--row-h);
+  padding: 0 var(--space-3);
+  border-radius: var(--radius);
+  color: var(--text);
+  text-decoration: none;
+}
+
+.leftnav a:hover {
+  background: var(--hover-bg);
+}
+
 .leftnav a.active {
+  background: var(--selected-bg);
+  color: #fff;
   font-weight: 600;
 }
 
 /* ------------------------------------------------------------ Footer */
 
 .site-footer {
-  display: flex;
-  flex-wrap: wrap;
   justify-content: center;
-  gap: var(--space-2) var(--space-4);
-  padding: var(--space-6) var(--space-4);
+  padding: var(--space-3) var(--space-4);
   border-top: 1px solid var(--border);
   color: var(--text-muted);
-  font-size: var(--font-sm);
-}
-
-/* ------------------------------------------------------------ Narrow screens */
-
-@media (width <= 48rem) {
-  .layout {
-    grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: auto 1fr;
-    min-height: 0;
-  }
-
-  .sidebar {
-    position: static;
-    top: 0;
-    height: auto;
-    border-right: none;
-    border-bottom: 1px solid var(--border);
-  }
-
-  .sidebar-heading {
-    margin-top: var(--space-4);
-  }
-
-  .app-layout {
-    flex-direction: column;
-    align-items: stretch;
-  }
-
-  .leftnav {
-    position: static;
-    flex: none;
-    border-right: none;
-    padding: var(--space-3) var(--space-4) 0;
-  }
-
-  .leftnav ul {
-    display: flex;
-    flex-wrap: wrap;
-    gap: var(--space-4);
-  }
-}
-
-@media (width <= 30rem) {
-  .topbar {
-    gap: var(--space-3);
-  }
-
-  .brand {
-    font-size: var(--font-lg);
-  }
-
-  /* Sign in stays reachable from the register page and the landing page. */
-  .account .button-quiet {
-    display: none;
-  }
+  font-size: var(--font-xs);
 }
 
 /* ------------------------------------------------------------ App pages */

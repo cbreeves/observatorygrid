@@ -1,33 +1,19 @@
-/* Admin: the Usage tab. */
+/* Admin: the Usage tab. Layout comes from Stack, Group and Toolbar; this adds what they don't. */
 
-.usage-bar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-4);
-}
-
-.usage-section {
-  margin-bottom: var(--space-6);
-}
-
-.usage-controls {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--space-3) var(--space-4);
-  margin: var(--space-3) 0 var(--space-4);
+.usage-title {
+  margin: 0;
 }
 
 .usage-notice {
-  padding: var(--space-2) var(--space-3);
+  margin: 0;
+  padding: var(--space-1) var(--space-3);
   border-left: 3px solid var(--accent);
   background: var(--code-bg);
 }
 
 .usage-chart {
   max-width: 100%;
-  margin-bottom: var(--space-4);
+  margin-bottom: var(--space-3);
 }
 
 .usage-chart .u-title {
@@ -47,5 +33,15 @@
 .usage-tables {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(22rem, 1fr));
-  gap: var(--space-5);
+  gap: var(--space-4);
+}
+
+.usage .table tfoot th,
+.usage .table tfoot td {
+  border-top: 2px solid var(--border);
+  font-weight: 600;
+}
+
+.usage-function h4 {
+  margin: var(--space-3) 0 var(--space-2);
 }

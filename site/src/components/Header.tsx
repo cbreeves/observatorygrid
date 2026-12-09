@@ -1,19 +1,20 @@
 import { Link } from 'react-router';
 import { useAuth } from '../auth/AuthContext';
 import { TopNav } from '../features/NavRenderers';
+import { Cluster } from '../ui';
 import PendingCount from './PendingCount';
 
 export default function Header() {
   const { status, profile } = useAuth();
   return (
-    <header className="topbar">
+    <Cluster as="header" gap={5} className="topbar">
       <Link to="/" className="brand">
         <img src="/favicon.svg" alt="" width={24} height={24} />
         ObservatoryGrid
       </Link>
       <TopNav />
       <PendingCount />
-      <div className="account">
+      <Cluster gap={2} className="account">
         {status === 'signedIn' && profile ? (
           <Link to="/profile" className="avatar" title={`${profile.givenName} ${profile.familyName}`.trim() || profile.email}>
             <span aria-hidden="true">{profile.initials}</span>
@@ -25,7 +26,7 @@ export default function Header() {
             <Link to="/register" className="button">Register</Link>
           </>
         ) : null}
-      </div>
-    </header>
+      </Cluster>
+    </Cluster>
   );
 }
