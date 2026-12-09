@@ -1,4 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { flagForPath, RETRY_DELAYS_MS } from '../features/propagation';
 import { ApiError, NoAccessError, apiFetch, type LoginResponse, type Me, type Profile, type TokenResponse } from './api';
 
 /** Returned by signIn when the account has MFA on: pass `challenge` to completeMfa with the user's code. */
@@ -132,7 +133,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return () => window.clearTimeout(timer.current);
   }, [refresh]);
 
-  const call = useCallback(
+  const featuresRef = useRef<string[]>([]);
+
+  const callOnce = useCallback(
     async <T,>(path: string, init: { method?: string; body?: unknown } = {}): Promise<T> => {
       const current = token.current?.token ?? (await refresh());
       if (!current) throw new ApiError(401, 'signed_out', 'Your session has ended. Sign in again.');
@@ -152,6 +155,31 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       }
     },
     [refresh],
+  );
+
+  /**
+   * callOnce, plus: a 404 `not_found` from a route behind a flag that /api/me reported as on is most likely
+   * an API instance that has not seen a flag change yet. Wait and retry (about 15 s in all) before giving up;
+   * then re-read /api/me so a flag that really is off disappears from the site. Other errors are untouched.
+   */
+  const call = useCallback(
+    async <T,>(path: string, init: { method?: string; body?: unknown } = {}): Promise<T> => {
+      const flag = flagForPath(path);
+      for (let attempt = 0; ; attempt++) {
+        try {
+          return await callOnce<T>(path, init);
+        } catch (err) {
+          const flagged404 = err instanceof ApiError && err.status === 404 && err.code === 'not_found' && flag && featuresRef.current.includes(flag);
+          if (!flagged404) throw err;
+          if (attempt >= RETRY_DELAYS_MS.length) {
+            if (token.current) await loadAccount(token.current.token).catch(() => undefined);
+            throw err;
+          }
+          await new Promise((resolve) => window.setTimeout(resolve, RETRY_DELAYS_MS[attempt]));
+        }
+      }
+    },
+    [callOnce, loadAccount],
   );
 
   const signIn = useCallback(
@@ -184,6 +212,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [loadAccount]);
 
   const features = status === 'signedIn' ? meFeatures : (publicFeatures ?? []);
+  featuresRef.current = features;
   const ready = status === 'signedIn' ? permissions.length > 0 : status === 'signedOut' && publicFeatures !== undefined;
   const value = useMemo(
     () => ({

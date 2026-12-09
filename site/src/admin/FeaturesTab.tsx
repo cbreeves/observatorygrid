@@ -110,7 +110,8 @@ export default function FeaturesTab() {
     <section aria-labelledby="features-h">
       <Stack gap={5}>
         <h2 id="features-h">Features</h2>
-        <p className="muted">Turn a feature off, on for chosen roles (a beta), or on for everyone. Changes take effect within about 10 seconds.</p>
+        <p className="muted">Turn a feature off, on for chosen roles (a beta), or on for everyone. </p>
+        <p className="muted">Changes reach everyone within about 10 seconds.</p>
         <ErrorNote error={data.error} />
         {notice && <p role="status">{notice}</p>}
         {data.loading && !data.data && <p className="muted">Loading…</p>}
