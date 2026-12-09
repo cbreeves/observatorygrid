@@ -98,6 +98,7 @@ class Deployer:
         self.env = dict(os.environ, AWS_PROFILE=args.profile)
         # Preview modes leave stacks unchanged, so later steps may find missing outputs.
         self.preview = args.dry_run or args.review
+        self._sandbox_checked = False
 
     # -- command helpers -------------------------------------------------
 
@@ -235,11 +236,23 @@ class Deployer:
             ])
             status = json.loads(raw) if raw else None
             print(f"SES {DOMAIN}: {status or 'identity not found'}", flush=True)
+            self.warn_if_sandbox()
             if status and status.get("verified"):
                 return True
             if not wait or time.monotonic() >= deadline:
                 return False
             time.sleep(30)
+
+    def warn_if_sandbox(self) -> None:
+        if self._sandbox_checked:
+            return
+        self._sandbox_checked = True
+        raw = self.query(["aws", "sesv2", "get-account", "--region", REGION,
+                          "--query", "ProductionAccessEnabled", "--output", "json"])
+        if raw and raw.strip() == "false":
+            print("WARNING: SES is in the sandbox: email/password sign-ups get no "
+                  "verification code until production access is granted "
+                  "(infrastructure/README.md, SES production access).", flush=True)
 
     def step_identity(self) -> None:
         self.heading("Identity (Cognito)")
