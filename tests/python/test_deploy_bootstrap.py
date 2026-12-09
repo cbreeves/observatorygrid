@@ -48,6 +48,9 @@ else:
 
 RESEARCHER_ROUTES = ["GET /api/researcher/application", "POST /api/researcher/application",
                      "PUT /api/researcher/application", "POST /api/researcher/application/withdraw"]
+REVIEW_ROUTES = ["GET /api/researcher-applications", "GET /api/researcher-applications/{id}",
+                 "POST /api/researcher-applications/{id}/decision",
+                 "PUT /api/researcher-applications/{id}/resubmission"]
 
 USER = {"Username": "user-1", "Attributes": [{"Name": "sub", "Value": "sub-123"},
                                              {"Name": "email", "Value": "me@example.com"}]}
@@ -106,6 +109,7 @@ class BootstrapTest(unittest.TestCase):
             ("PERM#researcher", "META"), ("ROLE#researcher", "PERM#researcher"),
             ("PERM#researchers:review", "META"), ("ROLE#admin", "PERM#researchers:review"),
             *((f"ROUTE#{k}", "META") for k in RESEARCHER_ROUTES),
+            *((f"ROUTE#{k}", "META") for k in REVIEW_ROUTES),
             *((f"ROUTE#{k}", "META") for k in admin_routes)})
         for k in admin_routes:
             self.assertEqual(puts[(f"ROUTE#{k}", "META")]["permissions"], {"SS": ["admin"]}, k)
@@ -115,6 +119,8 @@ class BootstrapTest(unittest.TestCase):
         self.assertEqual(puts[("ROLE#admin", "PERM#usage:read")]["grantedBy"], {"S": "bootstrap"})
         for route in RESEARCHER_ROUTES:
             self.assertEqual(puts[(f"ROUTE#{route}", "META")]["permissions"], {"SS": ["authenticated"]}, route)
+        for route in REVIEW_ROUTES:
+            self.assertEqual(puts[(f"ROUTE#{route}", "META")]["permissions"], {"SS": ["researchers:review"]}, route)
         for key in [("ROLE#researcher", "PERM#researcher"), ("ROLE#admin", "PERM#researchers:review")]:
             self.assertEqual(puts[key]["grantedBy"], {"S": "bootstrap"}, key)
         for perm in ("researcher", "researchers:review"):
@@ -163,6 +169,12 @@ class BootstrapTest(unittest.TestCase):
         import deploy  # noqa: E402
         self.assertEqual(sorted(deploy.BOOTSTRAP_RESEARCHER_ROUTES), sorted(RESEARCHER_ROUTES))
         self.assertEqual(deploy.Deployer.api_routes(None, "/api/researcher/"), sorted(RESEARCHER_ROUTES))
+
+    def test_review_routes_are_the_review_routes_of_api_yaml(self):
+        sys.path.insert(0, str(DEPLOY.parent))
+        import deploy  # noqa: E402
+        self.assertEqual(sorted(deploy.BOOTSTRAP_REVIEW_ROUTES), sorted(REVIEW_ROUTES))
+        self.assertEqual(deploy.Deployer.api_routes(None, "/api/researcher-applications"), sorted(REVIEW_ROUTES))
 
     def test_existing_group_is_not_recreated(self):
         _, calls = self.run_step(group_exists=True)

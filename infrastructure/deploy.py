@@ -77,6 +77,10 @@ BOOTSTRAP_USAGE_READ_ROUTES = ["GET /api/usage/counters", "GET /api/usage/lambda
 BOOTSTRAP_RESEARCHER_ROUTES = ["GET /api/researcher/application", "POST /api/researcher/application",
                                "PUT /api/researcher/application",
                                "POST /api/researcher/application/withdraw"]
+# Researcher applications, review routes (same design, §4, §5): their own permission, granted to admin.
+BOOTSTRAP_REVIEW_ROUTES = ["GET /api/researcher-applications", "GET /api/researcher-applications/{id}",
+                           "POST /api/researcher-applications/{id}/decision",
+                           "PUT /api/researcher-applications/{id}/resubmission"]
 # Cognito groups (roles) the bootstrap creates, with their descriptions.
 BOOTSTRAP_GROUPS = {
     "admin": "Administrators (full access to the admin API)",
@@ -414,6 +418,7 @@ class Deployer:
         requirements.update({r: "authenticated" for r in BOOTSTRAP_RESEARCHER_ROUTES})
         requirements.update({r: "admin" for r in self.api_routes("/api/admin/")})
         requirements.update({r: "usage:read" for r in BOOTSTRAP_USAGE_READ_ROUTES})
+        requirements.update({r: "researchers:review" for r in BOOTSTRAP_REVIEW_ROUTES})
         for route, permission in requirements.items():
             self.put_if_absent(table, {"pk": s(f"ROUTE#{route}"), "sk": s("META"),
                                        "permissions": {"SS": [permission]},
