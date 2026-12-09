@@ -1039,3 +1039,53 @@ a:focus-visible {
 .observer-preview h3 {
   margin-top: 0;
 }
+
+/* ------------------------------------------------------------ App layout and left nav */
+
+.app-layout {
+  display: flex;
+  align-items: flex-start;
+}
+
+.app-layout > .app-content {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+.leftnav {
+  flex: 0 0 var(--sidebar-width);
+  position: sticky;
+  top: var(--topbar-height);
+  padding: 1.5rem 1.25rem;
+  border-right: 1px solid var(--border, currentColor);
+}
+
+.leftnav ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.leftnav a.active {
+  font-weight: 600;
+}
+
+@media (max-width: 48rem) {
+  .app-layout {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .leftnav {
+    position: static;
+    flex: none;
+    border-right: none;
+    padding: 0.75rem 1.25rem 0;
+  }
+
+  .leftnav ul {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 1rem;
+  }
+}

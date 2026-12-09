@@ -2,7 +2,7 @@
 id: T-026
 title: Site: feature access rule and navigation registry
 milestone: M4 Feature flags
-status: todo
+status: done
 depends: [T-025, T-008]
 size: M
 model: sonnet
@@ -44,9 +44,9 @@ Design: `docs/design/feature-flags.md` §5. Existing gating: the header's Admin 
 The Features admin tab (T-028), and flagging researcher and usage UI (T-029).
 
 ## Acceptance criteria
-- [ ] Access rule, registry and renderers as above; existing nav and tabs moved onto them unchanged in behaviour.
-- [ ] The tests in Scope 7.
-- [ ] `tools/ci.sh` passes.
+- [x] Access rule, registry and renderers as above; existing nav and tabs moved onto them unchanged in behaviour.
+- [x] The tests in Scope 7.
+- [x] `tools/ci.sh` passes.
 
 ## Verify
 ```bash
@@ -55,6 +55,15 @@ tools/ci.sh
 ```
 
 ## Follow-ups
--
+- `admin.test.tsx` "users: effective permissions are marked by source…" is flaky (fails intermittently on the unmodified baseline too: the `dialog` isn't found); it needs a deterministic wait.
+- T-029: set the real `access` of Research Application and of the `/researcher` route (still ungated here, as before); register the Researchers admin tab and Features tab (T-028) in `features/nav.ts` and `COMPONENTS` in `AdminPage.tsx`.
 
 ## Progress log
+
+- 2026-12-09: Earlier run left nothing committed or modified; started from scratch.
+  - `AuthContext` now exposes `features` (from `/api/me` when signed in; `GET /api/features` once per page load when signed out, empty on failure) and `ready`.
+  - New `site/src/features/`: `access.tsx` (`canSee(access, state)` pure form, `useAccess`, `<Gate access|item>`), `nav.ts` (registry, `visibleItems`, `visibleIfAnyIn`), `NavRenderers.tsx` (`TopNav`, `LeftNav`).
+  - Moved onto it: header Admin link, six admin tabs (`AdminPage` keeps only an id→component map), the `/admin` route (`<Gate item="admin">`; lazy chunk only rendered when visible), profile Researcher link (`ResearcherStatusLine`, still also hidden while the notice is a draft). `AppPage` now has `LeftNav` plus CSS (hidden when empty, horizontal above content on narrow screens). Researcher left-nav item uses `feature: 'researchers'` (off by default) so it can't appear early.
+  - Tests: `features/access.test.tsx` (truth table, DOM absence, left nav, visibleIfAnyIn, hidden route -> not-found, chunk not requested, no-direct-checks grep with allow-list: AuthContext, api.ts, usage/beacon.ts (admin page views aren't counted; not visibility)), `auth/features.test.tsx` (signed-out uses /api/features once). Existing admin/status-line test mocks gained `status/permissions/features/ready`.
+  - Deviation: `canSee` takes the visitor state as a second argument (the hook/`Gate` supply it); no profile-page "links list" component, since the only profile item is the researcher status link.
+  - Verify: `npm --prefix site test` and `tools/ci.sh` pass (CI OK). The flaky admin test above passed in the final runs.

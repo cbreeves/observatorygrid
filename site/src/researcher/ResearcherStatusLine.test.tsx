@@ -9,6 +9,7 @@ vi.mock('../legal/researcherNotice', async (orig) => ({
 }));
 vi.mock('../auth/AuthContext', () => ({
   useAuth: () => ({
+    status: 'signedIn', permissions: ['authenticated'], features: ['researchers'], ready: true,
     call: async () => ({
       applicant: { name: 'A', email: 'a@example.org' }, noticeVersion: '2027-01', current: { status: 'pending' },
       next: { canSubmitNew: false, canEdit: false, canWithdraw: true, canSubmitAfter: null, banned: false, isResearcher: false },

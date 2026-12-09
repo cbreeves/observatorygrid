@@ -2,6 +2,8 @@ import { lazy, Suspense, type ReactNode } from 'react';
 import { Navigate, Route, Routes } from 'react-router';
 import { useAuth } from './auth/AuthContext';
 import BlogNav from './components/BlogNav';
+import { Gate } from './features/access';
+import { LeftNav } from './features/NavRenderers';
 import Footer from './components/Footer';
 import Header from './components/Header';
 import NotFound from './components/NotFound';
@@ -20,19 +22,18 @@ import { useUsageBeacon } from './usage/beacon';
 // The admin code is a separate chunk that other visitors never download.
 const AdminPage = lazy(() => import('./admin/AdminPage'));
 
-/** /admin: for admin and usage:read holders; everyone else gets the not-found page. The server enforces access anyway. */
+/** /admin: shown when any admin tab is; everyone else gets the not-found page. The server enforces access anyway. */
 function AdminRoute() {
-  const { status, permissions, has } = useAuth();
-  if (status === 'loading' || (status === 'signedIn' && permissions.length === 0)) {
-    return <main className="content app-content"><p className="muted">Loading…</p></main>;
-  }
-  if (!has('admin') && !has('usage:read')) return <AppPage><NotFound /></AppPage>;
+  const { ready } = useAuth();
+  if (!ready) return <main className="content app-content"><p className="muted">Loading…</p></main>;
   return (
-    <main className="content app-content">
-      <Suspense fallback={<p className="muted">Loading…</p>}>
-        <AdminPage />
-      </Suspense>
-    </main>
+    <Gate item="admin" fallback={<AppPage><NotFound /></AppPage>}>
+      <main className="content app-content">
+        <Suspense fallback={<p className="muted">Loading…</p>}>
+          <AdminPage />
+        </Suspense>
+      </main>
+    </Gate>
   );
 }
 
@@ -46,7 +47,12 @@ function BlogLayout({ children }: { children: ReactNode }) {
 }
 
 function AppPage({ children }: { children: ReactNode }) {
-  return <main className="content app-content">{children}</main>;
+  return (
+    <div className="app-layout">
+      <LeftNav />
+      <main className="content app-content">{children}</main>
+    </div>
+  );
 }
 
 export default function App() {
