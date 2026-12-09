@@ -188,6 +188,8 @@ async function openUser(d = detail()) {
 test('users: effective permissions are marked by source; removing a role is confirmed by name', async () => {
   routes['PUT /admin/users/sub-alice/roles'] = () => ({});
   await openUser();
+  // The drafts come from the loaded user on the same render (no empty first frame a click could be lost in).
+  expect((within(screen.getByRole('group', { name: 'Roles' })).getByRole('checkbox', { name: /^admin/ }) as HTMLInputElement).checked).toBe(true);
   expect(screen.getByText('via role admin')).toBeTruthy();
   expect(screen.getByText('via direct grant')).toBeTruthy();
   expect(screen.getByText('via every signed-in user')).toBeTruthy();
