@@ -25,6 +25,7 @@ export const config = {
   get emailConfigurationSet() { return required('EMAIL_CONFIGURATION_SET'); },
   get applicationsTable() { return required('APPLICATIONS_TABLE'); },
   get equipmentTable() { return required('EQUIPMENT_TABLE'); },
+  get requestsTable() { return required('REQUESTS_TABLE'); },
   get researcherNoticeVersion() { return required('RESEARCHER_NOTICE_VERSION'); },
   get sessionDays() { return Number(process.env.SESSION_DAYS ?? '30'); },
   /**

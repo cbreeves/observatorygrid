@@ -1477,7 +1477,7 @@ test('GET features lists every declared flag, off when nothing is stored, with i
   const r = await call('GET /api/admin/features');
   assert.equal(r.status, 200);
   assert.deepEqual(r.body.stale, []);
-  assert.deepEqual(r.body.flags.map((f: { name: string }) => f.name), ['help', 'observers', 'researchers', 'usage-counting']);
+  assert.deepEqual(r.body.flags.map((f: { name: string }) => f.name), ['help', 'observers', 'requests', 'researchers', 'usage-counting']);
   const flag = (name: string) => r.body.flags.find((f: { name: string }) => f.name === name);
   assert.deepEqual(flag('researchers'), {
     name: 'researchers',
@@ -1526,7 +1526,7 @@ test('GET features lists stored states of undeclared flags as stale', async () =
     { name: 'gone', state: 'roles', roles: ['observers'], updatedAt: null, updatedBy: null, stale: true },
     { name: 'old-beta', state: 'everyone', roles: [], updatedAt: '2026-11-01T00:00:00.000Z', updatedBy: ADMIN_SUB, stale: true },
   ]);
-  assert.deepEqual(r.body.flags.map((f: { name: string }) => f.name), ['help', 'observers', 'researchers', 'usage-counting']);
+  assert.deepEqual(r.body.flags.map((f: { name: string }) => f.name), ['help', 'observers', 'requests', 'researchers', 'usage-counting']);
 });
 
 test('PUT features/{name} sets roles, audited with a version bump that refreshes cached states', async () => {

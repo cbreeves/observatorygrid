@@ -20,6 +20,7 @@ ERASURE_TS = ROOT / "api" / "src" / "lib" / "erasure.ts"
 AUTHZ = {"Fn::GetAtt": ["AuthzTable", "Arn"]}
 APPLICATIONS = {"Fn::GetAtt": ["ApplicationsTable", "Arn"]}
 EQUIPMENT = {"Fn::GetAtt": ["EquipmentTable", "Arn"]}
+REQUESTS = {"Fn::GetAtt": ["RequestsTable", "Arn"]}
 DATA_KEY = {"Fn::GetAtt": ["DataKey", "Arn"]}
 
 
@@ -68,13 +69,13 @@ class AuthRoleErasureRights(unittest.TestCase):
     def test_no_scan_put_or_batch_writes_on_any_table(self):
         forbidden = {"dynamodb:Scan", "dynamodb:PutItem", "dynamodb:BatchWriteItem", "dynamodb:PartiQLInsert", "dynamodb:PartiQLDelete"}
         for s in self.statements:
-            for resource in (AUTHZ, APPLICATIONS, EQUIPMENT):
+            for resource in (AUTHZ, APPLICATIONS, EQUIPMENT, REQUESTS):
                 if resource in as_list(s["Resource"]):
                     self.assertFalse(forbidden & set(as_list(s["Action"])), s["Sid"])
 
     def test_every_access_to_the_authz_and_applications_tables_is_limited_by_leading_keys(self):
         for s in self.statements:
-            for resource in (AUTHZ, APPLICATIONS, EQUIPMENT):
+            for resource in (AUTHZ, APPLICATIONS, EQUIPMENT, REQUESTS):
                 if resource in as_list(s["Resource"]):
                     keys = condition(s, "ForAllValues:StringLike", "dynamodb:LeadingKeys")
                     self.assertTrue(keys, f"{s['Sid']} has no LeadingKeys condition")
@@ -131,6 +132,8 @@ class AuthRoleErasureRights(unittest.TestCase):
             "${AuthzTable.Arn}/index/audit-by-actor",
             "${AuthzTable.Arn}/index/audit-by-target",
             "${ApplicationsTable.Arn}/index/by-id",
+            "${RequestsTable.Arn}/index/by-owner",
+            "${RequestsTable.Arn}/index/by-observer",
         })
 
     def test_the_eraser_rewrites_exactly_the_attributes_the_policy_allows(self):
@@ -204,6 +207,122 @@ class AuthRoleEquipmentErasure(unittest.TestCase):
         for s in auth_statements():
             if DATA_KEY in as_list(s["Resource"]) and "kms:Decrypt" in as_list(s["Action"]):
                 self.assertNotEqual(condition(s, "StringEquals", "kms:EncryptionContext:purpose"), "site-location", s["Sid"])
+
+
+class AuthRoleRequestsErasure(unittest.TestCase):
+    """Account erasure deletes a researcher's requests with the commitments to them, and an
+    observer's commitments (docs/design/science-requests.md §8): found through by-owner and
+    by-observer, then Query and DeleteItem on REQ#* only. Nothing else on RequestsTable."""
+
+    def test_query_and_delete_on_request_partitions_only(self):
+        statements = [s for s in auth_statements() if REQUESTS in as_list(s["Resource"])]
+        self.assertEqual([s["Sid"] for s in statements], ["ErasureRequests"])
+        self.assertEqual(sorted(as_list(statements[0]["Action"])), ["dynamodb:DeleteItem", "dynamodb:Query"])
+        self.assertEqual(condition(statements[0], "ForAllValues:StringLike", "dynamodb:LeadingKeys"), ["REQ#*"])
+
+    def test_the_eraser_uses_the_indexes_the_policy_allows(self):
+        source = ERASURE_TS.read_text()
+        self.assertIn("const REQUESTS_BY_OWNER = 'by-owner';", source)
+        self.assertIn("const REQUESTS_BY_OBSERVER = 'by-observer';", source)
+        statement = {s["Sid"]: s for s in auth_statements()}["ErasureRequestIndexes"]
+        self.assertEqual(as_list(statement["Action"]), ["dynamodb:Query"])
+        self.assertEqual([r["Fn::Sub"] for r in as_list(statement["Resource"])],
+                         ["${RequestsTable.Arn}/index/by-owner", "${RequestsTable.Arn}/index/by-observer"])
+
+
+class RequestsRoleRights(unittest.TestCase):
+    """The requests function (docs/design/science-requests.md §9): its own table's REQ# items and
+    indexes; EquipmentTable read-only (T-064); audit entries and the version bump on AuthzTable;
+    the data key only to decrypt site locations (or through DynamoDB)."""
+
+    @classmethod
+    def setUpClass(cls):
+        template = plain(cfn_yaml.load(str(TEMPLATE)))
+        cls.template = template
+        role = template["Resources"]["RequestsRole"]["Properties"]
+        cls.statements = [s for policy in role["Policies"] for s in policy["PolicyDocument"]["Statement"]]
+        cls.by_sid = {s["Sid"]: s for s in cls.statements}
+
+    def test_every_statement_allows_and_has_no_wildcards(self):
+        for s in self.statements:
+            self.assertEqual(s["Effect"], "Allow", s["Sid"])
+            for action in as_list(s["Action"]):
+                self.assertNotIn("*", action, s["Sid"])
+            for resource in as_list(s["Resource"]):
+                self.assertNotEqual(resource, "*", s["Sid"])
+
+    def test_requests_table_only_in_request_partitions_without_scan(self):
+        statements = [s for s in self.statements if REQUESTS in as_list(s["Resource"])]
+        self.assertEqual([s["Sid"] for s in statements], ["Requests"])
+        s = statements[0]
+        self.assertEqual(condition(s, "ForAllValues:StringLike", "dynamodb:LeadingKeys"), ["REQ#*"])
+        self.assertEqual(sorted(as_list(s["Action"])),
+                         ["dynamodb:DeleteItem", "dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:Query", "dynamodb:UpdateItem"])
+
+    def test_indexes_are_its_own_and_query_only(self):
+        indexes = [(s["Sid"], r["Fn::Sub"]) for s in self.statements for r in as_list(s["Resource"])
+                   if isinstance(r, dict) and "Fn::Sub" in r and "/index/" in r["Fn::Sub"]]
+        self.assertEqual(indexes, [("RequestIndexes", f"${{RequestsTable.Arn}}/index/{i}")
+                                   for i in ("by-status", "by-owner", "by-observer")])
+        self.assertEqual(as_list(self.by_sid["RequestIndexes"]["Action"]), ["dynamodb:Query"])
+        # The indexes exist on the table.
+        table = self.template["Resources"]["RequestsTable"]["Properties"]
+        self.assertEqual([g["IndexName"] for g in table["GlobalSecondaryIndexes"]], ["by-status", "by-owner", "by-observer"])
+
+    def test_equipment_is_read_only_in_user_partitions(self):
+        statements = [s for s in self.statements if EQUIPMENT in as_list(s["Resource"])]
+        self.assertEqual([s["Sid"] for s in statements], ["EquipmentRead"])
+        self.assertEqual(as_list(statements[0]["Action"]), ["dynamodb:Query"])
+        self.assertEqual(condition(statements[0], "ForAllValues:StringLike", "dynamodb:LeadingKeys"), ["USER#*"])
+
+    def test_authz_only_audit_entries_and_the_version(self):
+        statements = [s for s in self.statements if AUTHZ in as_list(s["Resource"])]
+        self.assertEqual([s["Sid"] for s in statements], ["AuthzAuditEntries", "AuthzVersion"])
+        audit, version = statements
+        self.assertEqual(as_list(audit["Action"]), ["dynamodb:PutItem"])
+        self.assertEqual(condition(audit, "ForAllValues:StringLike", "dynamodb:LeadingKeys"), ["AUDIT#*"])
+        self.assertEqual(condition(audit, "ForAllValues:StringEquals", "dynamodb:Attributes"),
+                         ["pk", "sk", "at", "actorSub", "action", "target", "targetSub", "before", "after"])
+        self.assertEqual(as_list(version["Action"]), ["dynamodb:UpdateItem"])
+        self.assertEqual(condition(version, "ForAllValues:StringEquals", "dynamodb:LeadingKeys"), ["CONFIG"])
+        self.assertEqual(condition(version, "ForAllValues:StringEquals", "dynamodb:Attributes"), ["pk", "sk", "version"])
+        for s in statements:
+            self.assertEqual(condition(s, "Null", "dynamodb:Attributes"), "false", s["Sid"])
+
+    def test_no_other_table(self):
+        allowed = ("RequestsTable", "EquipmentTable", "AuthzTable", "UsageTable")
+        for s in self.statements:
+            for resource in as_list(s["Resource"]):
+                if isinstance(resource, dict) and "Fn::GetAtt" in resource and resource["Fn::GetAtt"][0].endswith("Table"):
+                    self.assertIn(resource["Fn::GetAtt"][0], allowed, s["Sid"])
+
+    def test_data_key_only_to_decrypt_site_locations_or_through_dynamodb(self):
+        on_key = [s for s in self.statements if DATA_KEY in as_list(s["Resource"])]
+        self.assertEqual(sorted(s["Sid"] for s in on_key), ["SiteLocationsDecrypt", "TableEncryptionViaDynamoDB"])
+        via = self.by_sid["TableEncryptionViaDynamoDB"]
+        self.assertEqual(condition(via, "StringEquals", "kms:ViaService"),
+                         {"Fn::Sub": "dynamodb.${AWS::Region}.amazonaws.com"})
+        sites = self.by_sid["SiteLocationsDecrypt"]
+        self.assertEqual(as_list(sites["Action"]), ["kms:Decrypt"])
+        self.assertEqual(condition(sites, "StringEquals", "kms:EncryptionContext:purpose"), "site-location")
+        self.assertEqual(condition(sites, "ForAllValues:StringEquals", "kms:EncryptionContextKeys"), ["purpose", "sub"])
+        self.assertEqual(condition(sites, "Null", "kms:EncryptionContextKeys"), "false")
+
+    def test_the_schedule_and_its_invoke_permission(self):
+        resources = self.template["Resources"]
+        rule = resources["RequestsExpirySchedule"]
+        self.assertEqual(rule["Type"], "AWS::Events::Rule")
+        self.assertEqual([t["Arn"] for t in rule["Properties"]["Targets"]], [{"Fn::GetAtt": ["RequestsFunction", "Arn"]}])
+        from_events = {k: v for k, v in resources.items()
+                       if v["Type"] == "AWS::Lambda::Permission" and v["Properties"]["Principal"] == "events.amazonaws.com"}
+        self.assertEqual(list(from_events), ["RequestsScheduleInvokePermission"])
+        props = from_events["RequestsScheduleInvokePermission"]["Properties"]
+        self.assertEqual(props["FunctionName"], {"Ref": "RequestsFunction"})
+        self.assertEqual(props["SourceArn"], {"Fn::GetAtt": ["RequestsExpirySchedule", "Arn"]})
+
+    def test_usage_read_may_read_its_metrics(self):
+        names = self.template["Resources"]["UsageReadFunction"]["Properties"]["Environment"]["Variables"]["FUNCTION_NAMES"]
+        self.assertIn('"requests":"${RequestsFunction}"', names["Fn::Sub"])
 
 
 class EquipmentRoleRights(unittest.TestCase):

@@ -16,7 +16,7 @@ const EMAIL = 'erased@example.test';
 const OTHER_EMAIL = 'kept@example.test';
 const USER: ErasureSubject = { sub: SUB, username: 'google_1234', email: EMAIL };
 
-const TABLES = { auth: 'auth', profile: 'profile', authz: 'authz', applications: 'applications', equipment: 'equipment' };
+const TABLES = { auth: 'auth', profile: 'profile', authz: 'authz', applications: 'applications', equipment: 'equipment', requests: 'requests' };
 
 function awsError(name: string): Error {
   const err = new Error(name);
@@ -38,7 +38,7 @@ interface Call {
  * matching call throw, after `failAfter` matching calls have succeeded.
  */
 class World {
-  tables: Record<string, Item[]> = { auth: [], profile: [], authz: [], applications: [], equipment: [] };
+  tables: Record<string, Item[]> = { auth: [], profile: [], authz: [], applications: [], equipment: [], requests: [] };
   cognitoUsers = new Set<string>();
   signedOut: string[] = [];
   contacts = new Set<string>();
@@ -119,6 +119,17 @@ class World {
       { pk: `USER#${SUB}`, sk: 'PROFILE', data: { aavsoCode: 'XYZ' }, rev: 4 },
       { pk: `USER#${OTHER}`, sk: 'ITEM#scope', data: { id: 'scope', kind: 'optics', name: 'Kept scope' } },
       { pk: `USER#${OTHER}`, sk: 'PROFILE', data: {}, rev: 1 },
+    );
+    // Science requests: the erased user's request with commitments from others, and another researcher's request
+    // with commitments from the erased user and from someone else.
+    t.requests.push(
+      { pk: 'REQ#r1', sk: 'META', id: 'r1', ownerSub: SUB, status: 'published', publishedAt: '2026-12-01T00:00:00.000Z', data: { title: 'Erased request' } },
+      { pk: 'REQ#r1', sk: `COMMIT#${OTHER}`, observerSub: OTHER, committedAt: '2026-12-02T00:00:00.000Z', status: 'committed' },
+      { pk: 'REQ#r1', sk: `COMMIT#${THIRD}`, observerSub: THIRD, committedAt: '2026-12-03T00:00:00.000Z', status: 'committed' },
+      { pk: 'REQ#r3', sk: 'META', id: 'r3', ownerSub: SUB, status: 'draft', data: { title: 'Erased draft' } },
+      { pk: 'REQ#r2', sk: 'META', id: 'r2', ownerSub: OTHER, status: 'published', publishedAt: '2026-12-01T00:00:00.000Z', data: { title: 'Kept request' } },
+      { pk: 'REQ#r2', sk: `COMMIT#${SUB}`, observerSub: SUB, committedAt: '2026-12-02T00:00:00.000Z', status: 'committed', displayName: 'Ada' },
+      { pk: 'REQ#r2', sk: `COMMIT#${THIRD}`, observerSub: THIRD, committedAt: '2026-12-03T00:00:00.000Z', status: 'committed' },
     );
     this.cognitoUsers.add(USER.username).add('other');
     this.contacts.add(EMAIL).add(OTHER_EMAIL);
@@ -211,6 +222,8 @@ class World {
         'authz/audit-by-actor': 'actorSub',
         'authz/audit-by-target': 'targetSub',
         'applications/by-id': 'id',
+        'requests/by-owner': 'ownerSub',
+        'requests/by-observer': 'observerSub',
       };
       const attr = indexed[`${table}/${index}`];
       assert.ok(attr, `unexpected index ${table}/${index}`);
@@ -222,7 +235,7 @@ class World {
       const keep = [...this.keyOf(table), attr];
       matches = matches.map((i) => Object.fromEntries(keep.filter((k) => k in i).map((k) => [k, i[k]])));
     } else {
-      assert.ok(table === 'authz' || table === 'applications' || table === 'equipment', `unexpected query on ${table}`);
+      assert.ok(['authz', 'applications', 'equipment', 'requests'].includes(table), `unexpected query on ${table}`);
       const m = /^pk = (:\w+)(?: AND (?:sk = (:\w+)|begins_with\(sk, (:\w+)\)))?$/.exec(expr);
       assert.ok(m, `unexpected condition ${expr}`);
       matches = this.tables[table].filter(
@@ -373,6 +386,8 @@ async function lookups(w: World, sub: string, username: string, email: string) {
     authzUser: await queryAll({ TableName: 'authz', KeyConditionExpression: 'pk = :pk', ExpressionAttributeValues: { ':pk': `USER#${sub}` } }),
     applications: await queryAll({ TableName: 'applications', KeyConditionExpression: 'pk = :pk', ExpressionAttributeValues: { ':pk': `USER#${sub}` } }),
     equipment: await queryAll({ TableName: 'equipment', KeyConditionExpression: 'pk = :pk', ExpressionAttributeValues: { ':pk': `USER#${sub}` } }),
+    requests: await queryAll({ TableName: 'requests', IndexName: 'by-owner', KeyConditionExpression: 'ownerSub = :s', ExpressionAttributeValues: { ':s': sub } }),
+    commitments: await queryAll({ TableName: 'requests', IndexName: 'by-observer', KeyConditionExpression: 'observerSub = :s', ExpressionAttributeValues: { ':s': sub } }),
     auditAsActor: await queryAll({ TableName: 'authz', IndexName: 'audit-by-actor', KeyConditionExpression: 'actorSub = :s', ExpressionAttributeValues: { ':s': sub } }),
     auditAsTarget: await queryAll({ TableName: 'authz', IndexName: 'audit-by-target', KeyConditionExpression: 'targetSub = :s', ExpressionAttributeValues: { ':s': sub } }),
     pendingPseudonym: w.find('auth', { pk: `ERASURE#${sub}` }),
@@ -390,6 +405,8 @@ function assertErased(w: World, before: Item[]) {
       authzUser: [],
       applications: [],
       equipment: [],
+      requests: [],
+      commitments: [],
       auditAsActor: [],
       auditAsTarget: [],
       pendingPseudonym: undefined,
@@ -419,6 +436,10 @@ async function assertOtherUserUntouched(w: World) {
   assert.deepEqual(other.authzUser.map((i) => i.sk), ['PERM#admin', 'PERM#x']);
   assert.deepEqual(other.applications.map((i) => i.id), ['app-2']);
   assert.deepEqual(other.equipment.map((i) => i.sk), ['ITEM#scope', 'PROFILE']);
+  assert.deepEqual(other.requests.map((i) => i.pk), ['REQ#r2']);
+  // OTHER's only commitment was to the erased researcher's request, which went with it.
+  assert.deepEqual(other.commitments, []);
+  assert.deepEqual(w.tables.requests.map((i) => `${i.pk} ${i.sk}`).sort(), ['REQ#r2 COMMIT#' + THIRD, 'REQ#r2 META']);
   assert.equal(other.cognitoUser, true);
   assert.equal(other.contact, true);
   assert.deepEqual(w.find('authz', { pk: 'AUDIT#2026-12', sk: '2026-12-03T10:00:00.000Z#5' }), {
@@ -442,7 +463,7 @@ function pseudonymsIn(w: World): Set<string> {
 test('the erasers run in a fixed order', async () => {
   assert.deepEqual(
     ERASERS.map((e) => e.name),
-    ['authz-user', 'authz-metadata', 'reviewer-decisions', 'audit-pseudonymize', 'email-contact', 'profile', 'researcher-applications', 'equipment', 'cognito-user', 'sessions'],
+    ['authz-user', 'authz-metadata', 'reviewer-decisions', 'audit-pseudonymize', 'email-contact', 'profile', 'researcher-applications', 'equipment', 'requests', 'commitments', 'cognito-user', 'sessions'],
   );
   assert.ok(Object.isFrozen(ERASERS));
 
@@ -457,6 +478,10 @@ test('the erasers run in a fixed order', async () => {
     if (c.cmd instanceof ExecuteStatementCommand) return String(input.Statement).includes('"applications"') ? 'reviewer-decisions' : 'authz-metadata';
     if (input.TableName === 'profile') return 'profile';
     if (input.TableName === 'equipment') return 'equipment';
+    if (input.TableName === 'requests') {
+      const commitment = input.IndexName === 'by-observer' || (c.cmd instanceof DeleteCommand && (input.Key as Item).sk === `COMMIT#${SUB}`);
+      return commitment ? 'commitments' : 'requests';
+    }
     if (input.TableName === 'applications') {
       return input.IndexName === 'by-id' || String(input.KeyConditionExpression).includes('begins_with') ? 'reviewer-decisions' : 'researcher-applications';
     }
@@ -478,6 +503,15 @@ test('the erasers run in a fixed order', async () => {
     if (s && seen.at(-1) !== s) seen.push(s);
   }
   assert.deepEqual(seen, ERASERS.map((e) => e.name));
+});
+
+test('the requests eraser deletes the META item last, so a retry still finds the request', async () => {
+  const w = new World();
+  await eraseUser(USER, w.deps());
+  const r1 = w.calls
+    .filter((c) => c.cmd instanceof DeleteCommand && (c.cmd.input as Item).TableName === 'requests' && ((c.cmd.input as Item).Key as Item).pk === 'REQ#r1')
+    .map((c) => ((c.cmd as DeleteCommand).input.Key as Item).sk);
+  assert.deepEqual(r1, [...[`COMMIT#${OTHER}`, `COMMIT#${THIRD}`].sort(), 'META']);
 });
 
 test('after eraseUser no store returns anything for the sub; audit entries keep action and time', async () => {
@@ -535,6 +569,8 @@ const FAULTS: Record<string, { when: (c: Call) => boolean; after?: number }> = {
   profile: { when: (c) => c.cmd instanceof DeleteCommand && c.cmd.input.TableName === 'profile' },
   'researcher-applications': { when: (c) => c.cmd instanceof DeleteCommand && c.cmd.input.TableName === 'applications', after: 2 },
   equipment: { when: (c) => c.cmd instanceof DeleteCommand && c.cmd.input.TableName === 'equipment', after: 2 },
+  requests: { when: (c) => c.cmd instanceof DeleteCommand && c.cmd.input.TableName === 'requests' && String((c.cmd.input.Key as Item).pk) === 'REQ#r1', after: 1 },
+  commitments: { when: (c) => c.cmd instanceof DeleteCommand && c.cmd.input.TableName === 'requests' && (c.cmd.input.Key as Item).sk === `COMMIT#${SUB}` },
   'cognito-user': { when: (c) => c.cmd instanceof AdminDeleteUserCommand },
   sessions: { when: (c) => c.cmd instanceof DeleteCommand && String((c.cmd.input.Key as Item).pk).startsWith('SESSION#'), after: 1 },
 };

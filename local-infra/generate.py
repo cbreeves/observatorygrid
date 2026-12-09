@@ -68,6 +68,7 @@ IGNORED_TYPES = {
     "AWS::Logs::LogGroup": "logs go to the console",
     "AWS::Lambda::Permission": "SAM wires the invocation itself",
     "AWS::ApiGatewayV2::Stage": "throttling, access logs and caching are not simulated (design §2)",
+    "AWS::Events::Rule": "schedules do not run locally; invoke the function with a scheduled event by hand",
 }
 
 # Allowed properties per translated type. An unknown property is an error, not a skip.

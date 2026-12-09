@@ -92,6 +92,13 @@ BOOTSTRAP_EQUIPMENT_ROUTES = ["GET /api/equipment",
                               "POST /api/equipment/sites/{id}", "PUT /api/equipment/sites/{id}",
                               "DELETE /api/equipment/sites/{id}",
                               "PUT /api/equipment/profile"]
+# Science requests, researcher routes (docs/design/science-requests.md §9): requests:create, granted
+# to the researcher role. The moderation routes are under /api/admin, so they require `admin` like
+# every admin route (found in api.yaml); the requests function also requires requests:moderate.
+BOOTSTRAP_REQUESTS_ROUTES = ["GET /api/requests/mine", "POST /api/requests",
+                             "GET /api/requests/{id}", "PUT /api/requests/{id}", "DELETE /api/requests/{id}",
+                             "POST /api/requests/{id}/publish", "POST /api/requests/{id}/close",
+                             "POST /api/requests/{id}/cancel"]
 # Cognito groups (roles) the bootstrap creates, with their descriptions.
 BOOTSTRAP_GROUPS = {
     "admin": "Administrators (full access to the admin API)",
@@ -105,6 +112,8 @@ BOOTSTRAP_PERMISSIONS = {
     "researcher": "Approved researcher (researcher features)",
     "researchers:review": "Review researcher applications and change resubmission terms",
     "observer": "Observer: records equipment and can be matched to requests",
+    "requests:create": "Create, edit and publish science requests",
+    "requests:moderate": "List and unpublish science requests (admin Requests tab)",
 }
 BOOTSTRAP_GRANTS = {
     "admin": ["admin"],
@@ -112,6 +121,8 @@ BOOTSTRAP_GRANTS = {
     "researcher": ["researcher"],
     "researchers:review": ["admin"],
     "observer": [],
+    "requests:create": ["researcher"],
+    "requests:moderate": ["admin"],
 }
 # Default grants (DEFAULTS / PERM#<name>): every signed-in user holds these
 # (docs/design/equipment.md §2). Never `admin` or `authenticated`.
@@ -138,6 +149,7 @@ def bootstrap_route_requirements(admin_routes: list[str]) -> dict[str, str]:
     requirements.update({r: "usage:read" for r in BOOTSTRAP_USAGE_READ_ROUTES})
     requirements.update({r: "researchers:review" for r in BOOTSTRAP_REVIEW_ROUTES})
     requirements.update({r: "observer" for r in BOOTSTRAP_EQUIPMENT_ROUTES})
+    requirements.update({r: "requests:create" for r in BOOTSTRAP_REQUESTS_ROUTES})
     return requirements
 
 

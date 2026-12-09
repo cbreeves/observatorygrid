@@ -28,6 +28,8 @@ export interface ErasureDeps {
     applications: string;
     /** EquipmentTable (observers' equipment, trains, sites and observer profile). */
     equipment: string;
+    /** RequestsTable (science requests and the commitments to them). */
+    requests: string;
   };
   /** Defaults to `deleted-user-<random UUID>`. */
   newPseudonym?: () => string;
@@ -57,6 +59,8 @@ const SESSIONS_BY_SUB = 'by-sub';
 const AUDIT_BY_ACTOR = 'audit-by-actor';
 const AUDIT_BY_TARGET = 'audit-by-target';
 const APPLICATIONS_BY_ID = 'by-id';
+const REQUESTS_BY_OWNER = 'by-owner';
+const REQUESTS_BY_OBSERVER = 'by-observer';
 
 const isNamed = (err: unknown, name: string) => err instanceof Error && err.name === name;
 
@@ -413,6 +417,56 @@ const equipment: Eraser = {
 };
 
 /**
+ * Science requests the user wrote as a researcher (docs/design/science-requests.md §8): each request, found
+ * through the by-owner index, is deleted with everything under its REQ#<id> key, i.e. the commitments observers
+ * made to it. The META item goes last, so a retry after a failure part-way still finds the request.
+ */
+const researcherRequests: Eraser = {
+  name: 'requests',
+  async erase({ sub }, { db, tables }) {
+    const owned = await queryAll(db, {
+      TableName: tables.requests,
+      IndexName: REQUESTS_BY_OWNER,
+      KeyConditionExpression: '#o = :sub',
+      ExpressionAttributeNames: { '#o': 'ownerSub' },
+      ExpressionAttributeValues: { ':sub': sub },
+    });
+    for (const request of owned) {
+      if (request.ownerSub !== sub || typeof request.pk !== 'string' || !request.pk.startsWith('REQ#')) continue;
+      const items = await queryAll(db, {
+        TableName: tables.requests,
+        KeyConditionExpression: 'pk = :pk',
+        ExpressionAttributeValues: { ':pk': request.pk },
+        ProjectionExpression: 'pk, sk',
+        ConsistentRead: true,
+      });
+      items.sort((a, b) => Number(a.sk === 'META') - Number(b.sk === 'META'));
+      for (const item of items) {
+        await db.send(new DeleteCommand({ TableName: tables.requests, Key: { pk: item.pk, sk: item.sk } }));
+      }
+    }
+  },
+};
+
+/** Commitments the user made as an observer to other people's requests (§8), found through the by-observer index. */
+const observerCommitments: Eraser = {
+  name: 'commitments',
+  async erase({ sub }, { db, tables }) {
+    const commitments = await queryAll(db, {
+      TableName: tables.requests,
+      IndexName: REQUESTS_BY_OBSERVER,
+      KeyConditionExpression: '#o = :sub',
+      ExpressionAttributeNames: { '#o': 'observerSub' },
+      ExpressionAttributeValues: { ':sub': sub },
+    });
+    for (const c of commitments) {
+      if (c.observerSub !== sub || typeof c.sk !== 'string' || !c.sk.startsWith('COMMIT#')) continue;
+      await db.send(new DeleteCommand({ TableName: tables.requests, Key: { pk: c.pk, sk: c.sk } }));
+    }
+  },
+};
+
+/**
  * Cognito: revoke every refresh token, then delete the user (which also ends
  * their group memberships). After this the user cannot sign in to retry, so
  * every eraser that can fail for a reason of its own runs before it.
@@ -464,6 +518,8 @@ export const ERASERS: readonly Eraser[] = Object.freeze([
   profile,
   researcherApplications,
   equipment,
+  researcherRequests,
+  observerCommitments,
   cognitoUser,
   sessions,
 ]);

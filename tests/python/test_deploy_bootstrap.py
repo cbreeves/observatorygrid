@@ -75,6 +75,12 @@ EQUIPMENT_ROUTES = ["GET /api/equipment",
                     "POST /api/equipment/sites/{id}", "PUT /api/equipment/sites/{id}", "DELETE /api/equipment/sites/{id}",
                     "PUT /api/equipment/profile"]
 
+REQUESTS_ROUTES = ["GET /api/requests/mine", "POST /api/requests",
+                   "GET /api/requests/{id}", "PUT /api/requests/{id}", "DELETE /api/requests/{id}",
+                   "POST /api/requests/{id}/publish", "POST /api/requests/{id}/close",
+                   "POST /api/requests/{id}/cancel"]
+MODERATION_ROUTES = ["GET /api/admin/requests", "POST /api/admin/requests/{id}/unpublish"]
+
 USER = {"Username": "user-1", "Attributes": [{"Name": "sub", "Value": "sub-123"},
                                              {"Name": "email", "Value": "me@example.com"}]}
 MUTATING = {("cognito-idp", "create-group"), ("cognito-idp", "admin-add-user-to-group"),
@@ -134,6 +140,9 @@ class BootstrapTest(unittest.TestCase):
             ("PERM#researchers:review", "META"), ("ROLE#admin", "PERM#researchers:review"),
             ("PERM#observer", "META"), ("DEFAULTS", "PERM#observer"),
             ("ROLE#admin", "EXCL#observer"), ("ROLE#admin", "EXCL#researcher"),
+            ("PERM#requests:create", "META"), ("ROLE#researcher", "PERM#requests:create"),
+            ("PERM#requests:moderate", "META"), ("ROLE#admin", "PERM#requests:moderate"),
+            *((f"ROUTE#{k}", "META") for k in REQUESTS_ROUTES),
             *((f"ROUTE#{k}", "META") for k in RESEARCHER_ROUTES),
             *((f"ROUTE#{k}", "META") for k in REVIEW_ROUTES),
             *((f"ROUTE#{k}", "META") for k in EQUIPMENT_ROUTES),
@@ -151,9 +160,15 @@ class BootstrapTest(unittest.TestCase):
         # Equipment routes need observer (the default grant), so admins (excluded) are refused.
         for route in EQUIPMENT_ROUTES:
             self.assertEqual(puts[(f"ROUTE#{route}", "META")]["permissions"], {"SS": ["observer"]}, route)
-        for key in [("ROLE#researcher", "PERM#researcher"), ("ROLE#admin", "PERM#researchers:review")]:
+        # Science requests: researchers create them; the moderation routes are admin routes (above).
+        for route in REQUESTS_ROUTES:
+            self.assertEqual(puts[(f"ROUTE#{route}", "META")]["permissions"], {"SS": ["requests:create"]}, route)
+        for route in MODERATION_ROUTES:
+            self.assertIn(route, admin_routes)
+        for key in [("ROLE#researcher", "PERM#researcher"), ("ROLE#admin", "PERM#researchers:review"),
+                    ("ROLE#researcher", "PERM#requests:create"), ("ROLE#admin", "PERM#requests:moderate")]:
             self.assertEqual(puts[key]["grantedBy"], {"S": "bootstrap"}, key)
-        for perm in ("researcher", "researchers:review"):
+        for perm in ("researcher", "researchers:review", "requests:create", "requests:moderate"):
             self.assertIn("description", puts[(f"PERM#{perm}", "META")])
         self.assertIn("description", puts[("PERM#usage:read", "META")])
         self.assertEqual(puts[("PERM#observer", "META")]["description"],
@@ -262,6 +277,16 @@ class BootstrapTest(unittest.TestCase):
         import deploy  # noqa: E402
         self.assertEqual(sorted(deploy.BOOTSTRAP_EQUIPMENT_ROUTES), sorted(EQUIPMENT_ROUTES))
         self.assertEqual(deploy.Deployer.api_routes(None, "/api/equipment"), sorted(EQUIPMENT_ROUTES))
+
+    def test_requests_routes_are_the_researcher_request_routes_of_api_yaml(self):
+        sys.path.insert(0, str(DEPLOY.parent))
+        import deploy  # noqa: E402
+        self.assertEqual(sorted(deploy.BOOTSTRAP_REQUESTS_ROUTES), sorted(REQUESTS_ROUTES))
+        self.assertEqual(deploy.Deployer.api_routes(None, "/api/requests"), sorted(REQUESTS_ROUTES))
+        self.assertEqual(deploy.Deployer.api_routes(None, "/api/admin/requests"), sorted(MODERATION_ROUTES))
+        requirements = deploy.bootstrap_route_requirements(deploy.api_route_keys("/api/admin/"))
+        for route in MODERATION_ROUTES:
+            self.assertEqual(requirements[route], "admin", route)
 
     def test_existing_group_is_not_recreated(self):
         _, calls = self.run_step(group_exists=True)
@@ -387,6 +412,10 @@ class UseCountsTest(unittest.TestCase):
             "PERM#researchers:review": 1 + len(self.deploy.BOOTSTRAP_REVIEW_ROUTES),
             # The default grant, the admin role's exclusion and the equipment routes.
             "PERM#observer": 2 + len(self.deploy.BOOTSTRAP_EQUIPMENT_ROUTES),
+            # The researcher role's grant and the eight researcher request routes.
+            "PERM#requests:create": 1 + len(self.deploy.BOOTSTRAP_REQUESTS_ROUTES),
+            # The admin role's grant (the moderation routes require admin in the route map).
+            "PERM#requests:moderate": 1,
         })
         self.assertTrue(all("uses" not in i for i in items if not i["pk"]["S"].startswith("PERM#")))
 
