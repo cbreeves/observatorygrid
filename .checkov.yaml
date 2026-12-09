@@ -1,0 +1,27 @@
+# SPDX-License-Identifier: Apache-2.0
+# Checkov configuration for tools/ci.sh `iac-security` (and tools/check.sh's infrastructure area).
+# Every skip carries its reason (CLAUDE.md rule 5). Skips that apply to one resource are inline
+# `checkov:skip=<ID>:<reason>` comments in the template instead; the ones here hold for every
+# resource of their type. Never skip a check whose fix would only need a narrower policy.
+framework:
+  - cloudformation
+compact: true
+quiet: true
+skip-check:
+  # Lambda reserved concurrency: reserving it takes from the account's unreserved pool (new accounts
+  # have 10 in total) and can fail the deploy; the API's stage throttling already bounds the load.
+  - CKV_AWS_115
+  # Lambda dead-letter queue: every function is invoked synchronously (API Gateway, the authorizer),
+  # where a DLQ never receives anything; errors go back to the caller and to the log group.
+  - CKV_AWS_116
+  # Lambda inside a VPC: the functions only call AWS service endpoints over TLS with IAM auth and
+  # reach no private network; a VPC would add NAT/endpoint cost and cold-start time for nothing.
+  - CKV_AWS_117
+  # Lambda environment variables encrypted with a customer key: they hold only configuration (names,
+  # ARNs, origins), never secrets (the client secret is read from Secrets Manager, CLAUDE.md rule 3),
+  # and Lambda encrypts them at rest with an AWS-managed key already.
+  - CKV_AWS_173
+  # CloudWatch log groups with a customer KMS key: logs never contain tokens or profile data (rule 3),
+  # CloudWatch encrypts them at rest already, and a key would need a key policy granting the logs
+  # service, i.e. a wider policy. Revisit with a design document if logs ever hold personal data.
+  - CKV_AWS_158

@@ -10,6 +10,7 @@ Metadata:
 Resources:
   ArtifactsBucket:
     Type: AWS::S3::Bucket
+    # checkov:skip=CKV_AWS_18:Private bucket holding Lambda deployment packages, written only by the deploy; access logs would need a separate log bucket. Follow-up in T-053.
     DeletionPolicy: Retain
     UpdateReplacePolicy: Retain
     Properties:

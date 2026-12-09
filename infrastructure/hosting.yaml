@@ -74,6 +74,7 @@ Resources:
 
   SiteBucket:
     Type: AWS::S3::Bucket
+    # checkov:skip=CKV_AWS_18:Private bucket read only by CloudFront (OAC); access logs would need a separate log bucket and are not configured (README). Follow-up in T-053.
     DeletionPolicy: Retain
     UpdateReplacePolicy: Retain
     Properties:
@@ -204,6 +205,8 @@ Resources:
   # bucket references the key, so a direct reference would form a cycle.
   Distribution:
     Type: AWS::CloudFront::Distribution
+    # checkov:skip=CKV_AWS_68:WAF is not configured (README: paid; the API has stage throttling). Adding it is a cost decision for the human. Follow-up in T-053.
+    # checkov:skip=CKV_AWS_86:CloudFront access logs record every visitor's IP, a purpose the privacy policy doesn't list (docs/design/usage-counting.md).
     Properties:
       DistributionConfig:
         Enabled: true

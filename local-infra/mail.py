@@ -19,7 +19,9 @@ BASE = os.environ.get("AWS_ENDPOINT_URL_SESV2", "http://127.0.0.1:5001").rstrip(
 
 def fetch() -> list[dict]:
     """Captured messages, oldest first, as {to, from, subject, body, at}."""
-    with urllib.request.urlopen(f"{BASE}/moto-api/data.json", timeout=15) as resp:
+    if not BASE.startswith(("http://", "https://")):
+        raise SystemExit(f"AWS_ENDPOINT_URL_SESV2 must be an http(s) URL, not {BASE!r}")
+    with urllib.request.urlopen(f"{BASE}/moto-api/data.json", timeout=15) as resp:  # nosec B310: http(s) only, checked above
         data = json.load(resp)
     out = []
     for m in data.get("ses", {}).get("Message", []):
