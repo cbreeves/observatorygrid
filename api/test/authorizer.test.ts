@@ -1,0 +1,274 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import type { APIGatewayRequestAuthorizerEventV2 } from 'aws-lambda';
+import { GetCommand, QueryCommand } from '@aws-sdk/lib-dynamodb';
+import { AuthzStore, type DocClient } from '../src/lib/authz.ts';
+import { type AccessClaims, type AuthorizerDeps, createHandler, readMfaEnabled } from '../src/handlers/authorizer.ts';
+
+// ------------------------------------------------------------ stubs (no AWS)
+
+type Item = Record<string, unknown>;
+
+// AuthzTable stand-in: the Get and Query calls AuthzStore makes.
+class FakeAuthzTable {
+  items: Item[] = [{ pk: 'CONFIG', sk: 'VERSION', version: 1 }];
+  fail = false;
+
+  get client(): DocClient {
+    return { send: (cmd: unknown) => this.send(cmd) } as unknown as DocClient;
+  }
+
+  async send(cmd: unknown): Promise<unknown> {
+    if (this.fail) throw Object.assign(new Error('throttled'), { name: 'ProvisionedThroughputExceededException' });
+    const { input } = cmd as { input: Record<string, unknown> };
+    if (cmd instanceof GetCommand) {
+      const key = input.Key as Item;
+      return { Item: this.items.find((i) => i.pk === key.pk && i.sk === key.sk) };
+    }
+    if (cmd instanceof QueryCommand) {
+      const v = input.ExpressionAttributeValues as Record<string, string>;
+      if (input.IndexName === 'by-perm') {
+        const sk = v[':meta'] ?? v[':perm'];
+        const prefix = v[':prefix'] ?? v[':role'];
+        return { Items: this.items.filter((i) => i.sk === sk && String(i.pk).startsWith(prefix)) };
+      }
+      return { Items: this.items.filter((i) => i.pk === v[':pk']) };
+    }
+    throw new Error(`unexpected command ${(cmd as object).constructor.name}`);
+  }
+
+  route(routeKey: string, ...permissions: string[]) {
+    this.items.push({ pk: `ROUTE#${routeKey}`, sk: 'META', permissions: new Set(permissions) });
+  }
+  perm(name: string) {
+    this.items.push({ pk: `PERM#${name}`, sk: 'META' });
+  }
+  roleGrant(role: string, perm: string) {
+    this.items.push({ pk: `ROLE#${role}`, sk: `PERM#${perm}` });
+  }
+  directGrant(sub: string, perm: string) {
+    this.items.push({ pk: `USER#${sub}`, sk: `PERM#${perm}` });
+  }
+  tokensValidAfter(sub: string, at: number) {
+    this.items.push({ pk: `USER#${sub}`, sk: 'META', tokensValidAfter: at });
+  }
+}
+
+const SUB = '11111111-2222-3333-4444-555555555555';
+const GOOD = 'header.key.iv.ciphertext.tag';
+const NOW = 1_800_000_000;
+
+interface Setup {
+  table: FakeAuthzTable;
+  claims: AccessClaims;
+  mfa: Map<string, boolean>;
+  logs: Parameters<AuthorizerDeps['logDenial']>[0][];
+  run: (routeKey: string, authorization?: string) => ReturnType<ReturnType<typeof createHandler>>;
+}
+
+function setup(): Setup {
+  const table = new FakeAuthzTable();
+  const claims: AccessClaims = { sub: SUB, username: 'observer1', iat: NOW };
+  const mfa = new Map<string, boolean>();
+  const logs: Setup['logs'] = [];
+  const store = new AuthzStore({ db: table.client, table: 'authz', logError: () => {} });
+  const handler = createHandler({
+    verify: async (jwe) => {
+      if (jwe !== GOOD) throw Object.assign(new Error('JWE decryption failed'), { name: 'JweError' });
+      return claims;
+    },
+    store,
+    mfaEnabled: async (sub) => mfa.get(sub) ?? false,
+    logDenial: (entry) => logs.push(entry),
+  });
+  const run = (routeKey: string, authorization = `Bearer ${GOOD}`) =>
+    handler({ routeKey, headers: authorization ? { authorization } : {} } as unknown as APIGatewayRequestAuthorizerEventV2);
+  return { table, claims, mfa, logs, run };
+}
+
+// ------------------------------------------------------------ token freshness
+
+test('a token issued before tokensValidAfter is denied as stale_token', async () => {
+  const s = setup();
+  s.table.route('GET /api/profile', 'authenticated');
+  s.table.tokensValidAfter(SUB, NOW + 1);
+  assert.deepEqual(await s.run('GET /api/profile'), { isAuthorized: false });
+  assert.deepEqual(s.logs, [{ reason: 'stale_token', routeKey: 'GET /api/profile', sub: SUB }]);
+});
+
+test('a token issued at or after tokensValidAfter is allowed', async () => {
+  const s = setup();
+  s.table.route('GET /api/profile', 'authenticated');
+  s.table.tokensValidAfter(SUB, NOW);
+  const res = await s.run('GET /api/profile');
+  assert.equal(res.isAuthorized, true);
+  assert.deepEqual(s.logs, []);
+});
+
+test('a token without a user record is not stale', async () => {
+  const s = setup();
+  s.table.route('GET /api/profile', 'authenticated');
+  assert.equal((await s.run('GET /api/profile')).isAuthorized, true);
+});
+
+// ------------------------------------------------------------ route requirements
+
+test('an unmapped route is denied as no_requirement (fail closed)', async () => {
+  const s = setup();
+  s.table.route('GET /api/profile', 'authenticated');
+  assert.deepEqual(await s.run('PATCH /api/profile'), { isAuthorized: false });
+  assert.deepEqual(s.logs, [{ reason: 'no_requirement', routeKey: 'PATCH /api/profile', sub: SUB }]);
+});
+
+test('an admin route mapped to authenticated is still denied without admin', async () => {
+  const s = setup();
+  s.table.route('GET /api/admin/users', 'authenticated');
+  s.mfa.set(SUB, true);
+  assert.deepEqual(await s.run('GET /api/admin/users'), { isAuthorized: false });
+  assert.deepEqual(s.logs, [{ reason: 'missing_permission', routeKey: 'GET /api/admin/users', sub: SUB }]);
+});
+
+test('admin without MFA is denied as admin_needs_mfa; with MFA it is allowed', async () => {
+  const s = setup();
+  s.table.route('GET /api/admin/users', 'admin');
+  s.table.perm('admin');
+  s.table.roleGrant('admin', 'admin');
+  s.claims['cognito:groups'] = ['admin'];
+  assert.deepEqual(await s.run('GET /api/admin/users'), { isAuthorized: false });
+  assert.deepEqual(s.logs, [{ reason: 'admin_needs_mfa', routeKey: 'GET /api/admin/users', sub: SUB }]);
+
+  s.mfa.set(SUB, true);
+  assert.equal((await s.run('GET /api/admin/users')).isAuthorized, true);
+});
+
+test('a non-admin route that requires admin also needs MFA', async () => {
+  const s = setup();
+  s.table.route('POST /api/telescopes', 'admin');
+  s.table.directGrant(SUB, 'admin');
+  assert.equal((await s.run('POST /api/telescopes')).isAuthorized, false);
+  assert.equal(s.logs[0]?.reason, 'admin_needs_mfa');
+});
+
+test('a group (role) grant is sufficient', async () => {
+  const s = setup();
+  s.table.route('POST /api/observations', 'observations:submit');
+  s.table.perm('observations:submit');
+  s.table.roleGrant('observers', 'observations:submit');
+  assert.equal((await s.run('POST /api/observations')).isAuthorized, false);
+  s.claims['cognito:groups'] = ['observers'];
+  assert.equal((await s.run('POST /api/observations')).isAuthorized, true);
+});
+
+test('a direct grant is sufficient', async () => {
+  const s = setup();
+  s.table.route('POST /api/observations', 'observations:submit');
+  s.table.directGrant(SUB, 'observations:submit');
+  assert.equal((await s.run('POST /api/observations')).isAuthorized, true);
+});
+
+test('every listed requirement is needed', async () => {
+  const s = setup();
+  s.table.route('PUT /api/telescopes/{id}', 'telescopes:manage', 'observations:submit');
+  s.table.directGrant(SUB, 'telescopes:manage');
+  assert.equal((await s.run('PUT /api/telescopes/{id}')).isAuthorized, false);
+  assert.equal(s.logs[0]?.reason, 'missing_permission');
+  s.table.directGrant(SUB, 'observations:submit');
+  assert.equal((await s.run('PUT /api/telescopes/{id}')).isAuthorized, true);
+});
+
+// ------------------------------------------------------------ context
+
+test('the context carries sub, username and space-separated permissions, not scope', async () => {
+  const s = setup();
+  s.table.route('GET /api/profile', 'authenticated');
+  s.table.perm('observations:submit');
+  s.table.roleGrant('observers', 'observations:submit');
+  s.table.directGrant(SUB, 'telescopes:manage');
+  s.claims['cognito:groups'] = ['observers'];
+  assert.deepEqual(await s.run('GET /api/profile'), {
+    isAuthorized: true,
+    context: { sub: SUB, username: 'observer1', permissions: 'authenticated observations:submit telescopes:manage' },
+  });
+});
+
+// ------------------------------------------------------------ token and data failures
+
+test('a missing, malformed or invalid token is denied as invalid_token and never logged', async () => {
+  const s = setup();
+  s.table.route('GET /api/profile', 'authenticated');
+  for (const header of ['', 'Basic abc', 'Bearer not-the-right-token']) {
+    assert.deepEqual(await s.run('GET /api/profile', header), { isAuthorized: false });
+  }
+  assert.equal(s.logs.length, 3);
+  for (const entry of s.logs) {
+    assert.equal(entry.reason, 'invalid_token');
+    assert.equal(entry.routeKey, 'GET /api/profile');
+    assert.equal(entry.sub, undefined);
+    assert.doesNotMatch(JSON.stringify(entry), /not-the-right-token|abc/);
+  }
+  assert.equal(s.logs[2]?.detail, 'JweError');
+});
+
+test('a DynamoDB failure denies (fail closed) as authz_unavailable', async () => {
+  const s = setup();
+  s.table.route('GET /api/profile', 'authenticated');
+  s.table.fail = true;
+  assert.deepEqual(await s.run('GET /api/profile'), { isAuthorized: false });
+  assert.deepEqual(s.logs, [
+    { reason: 'authz_unavailable', routeKey: 'GET /api/profile', sub: SUB, detail: 'ProvisionedThroughputExceededException' },
+  ]);
+});
+
+test('an MFA lookup failure denies an admin route', async () => {
+  const s = setup();
+  s.table.route('GET /api/admin/users', 'admin');
+  s.table.directGrant(SUB, 'admin');
+  const handler = createHandler({
+    verify: async () => s.claims,
+    store: new AuthzStore({ db: s.table.client, table: 'authz', logError: () => {} }),
+    mfaEnabled: async () => {
+      throw new Error('boom');
+    },
+    logDenial: (e) => s.logs.push(e),
+  });
+  const res = await handler({ routeKey: 'GET /api/admin/users', headers: { authorization: `Bearer ${GOOD}` } } as unknown as APIGatewayRequestAuthorizerEventV2);
+  assert.equal(res.isAuthorized, false);
+  assert.equal(s.logs[0]?.reason, 'authz_unavailable');
+});
+
+test('each denial logs exactly one line', async () => {
+  const s = setup();
+  s.table.route('GET /api/admin/users', 'admin');
+  s.table.directGrant(SUB, 'admin');
+  await s.run('GET /api/nowhere');
+  await s.run('GET /api/admin/users');
+  await s.run('GET /api/admin/users', '');
+  assert.deepEqual(s.logs.map((l) => l.reason), ['no_requirement', 'admin_needs_mfa', 'invalid_token']);
+});
+
+// ------------------------------------------------------------ MFA read
+
+test('readMfaEnabled projects only sub and mfaEnabled and is true only for true', async () => {
+  const inputs: Record<string, unknown>[] = [];
+  let item: Item | undefined = { sub: SUB, mfaEnabled: true };
+  const db = {
+    send: async (cmd: unknown) => {
+      assert.ok(cmd instanceof GetCommand);
+      inputs.push((cmd as GetCommand).input as Record<string, unknown>);
+      return { Item: item };
+    },
+  } as unknown as DocClient;
+
+  assert.equal(await readMfaEnabled(db, 'profiles', SUB), true);
+  item = { sub: SUB, mfaEnabled: 'true' };
+  assert.equal(await readMfaEnabled(db, 'profiles', SUB), false);
+  item = undefined;
+  assert.equal(await readMfaEnabled(db, 'profiles', SUB), false);
+
+  assert.deepEqual(inputs[0], {
+    TableName: 'profiles',
+    Key: { sub: SUB },
+    ProjectionExpression: '#sub, #mfa',
+    ExpressionAttributeNames: { '#sub': 'sub', '#mfa': 'mfaEnabled' },
+  });
+});

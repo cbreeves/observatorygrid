@@ -25,7 +25,10 @@ Parameters:
     Description: >-
       API Gateway authorizer result cache. 0 decrypts every request (one KMS
       call each). A higher value saves KMS calls but keeps a token usable for
-      up to that long after its expiry.
+      up to that long after its expiry, and delays permission changes. If it is
+      ever above 0, $context.routeKey must be added to the authorizer's
+      identity sources, or a decision for one route is reused for another
+      (docs/design/authorization.md section 4.2).
   LogRetentionDays:
     Type: Number
     Default: 30
@@ -364,6 +367,33 @@ Resources:
                 Condition:
                   StringEquals:
                     kms:EncryptionAlgorithm: RSAES_OAEP_SHA_256
+              - Sid: ReadAuthorizationData
+                Effect: Allow
+                # Read-only: route requirements and role grants (by-perm index,
+                # CONFIG/VERSION), and the caller's USER# record.
+                Action: [dynamodb:GetItem, dynamodb:Query]
+                Resource:
+                  - !GetAtt AuthzTable.Arn
+                  - !Sub ${AuthzTable.Arn}/index/by-perm
+              - Sid: ReadMfaStatusOnly
+                Effect: Allow
+                # Admin requires MFA; the authorizer may read only sub and
+                # mfaEnabled from a profile, never the profile data itself.
+                Action: dynamodb:GetItem
+                Resource: !GetAtt ProfileTable.Arn
+                Condition:
+                  ForAllValues:StringEquals:
+                    dynamodb:Attributes: [sub, mfaEnabled]
+                  StringEqualsIfExists:
+                    dynamodb:Select: SPECIFIC_ATTRIBUTES
+              - Sid: TableEncryptionViaDynamoDB
+                Effect: Allow
+                # The tables use the data key; DynamoDB uses it on the caller's behalf.
+                Action: [kms:Decrypt, kms:Encrypt, kms:GenerateDataKey, kms:DescribeKey]
+                Resource: !GetAtt DataKey.Arn
+                Condition:
+                  StringEquals:
+                    kms:ViaService: !Sub dynamodb.${AWS::Region}.amazonaws.com
 
   ProfileRole:
     Type: AWS::IAM::Role
@@ -438,7 +468,7 @@ Resources:
   AuthorizerFunction:
     Type: AWS::Lambda::Function
     Properties:
-      Description: Decrypts bearer JWEs with KMS and validates the nested Cognito access token
+      Description: Decrypts bearer JWEs with KMS, validates the nested Cognito access token, and enforces route permissions
       Runtime: nodejs24.x
       Architectures: [arm64]
       Handler: index.handler
@@ -454,6 +484,8 @@ Resources:
           USER_POOL_ID: !ImportValue observatorygrid-user-pool-id
           USER_POOL_CLIENT_ID: !ImportValue observatorygrid-user-pool-client-id
           JWE_KEY_ID: !GetAtt JweKey.Arn
+          AUTHZ_TABLE: !Ref AuthzTable
+          PROFILE_TABLE: !Ref ProfileTable
 
   ProfileFunction:
     Type: AWS::Lambda::Function
