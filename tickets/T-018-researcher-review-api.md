@@ -3,7 +3,7 @@ id: T-018
 title: Researcher applications: review API
 milestone: M3 Researchers
 status: todo
-depends: [T-017, T-006, T-025]
+depends: [T-017, T-006]
 size: M
 model: opus
 human_input: none
