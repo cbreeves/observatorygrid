@@ -2,7 +2,7 @@
 id: T-022
 title: Admin UI Researchers tab
 milestone: M3 Researchers
-status: todo
+status: done
 depends: [T-018, T-008, T-026]
 size: M
 model: sonnet
@@ -42,8 +42,8 @@ Design: `docs/design/researcher-applications.md` §8 (Researchers tab) and §3. 
    - links opening safely.
 
 ## Acceptance criteria
-- [ ] Tab as above, with the tests in Scope 5.
-- [ ] `tools/ci.sh` passes.
+- [x] Tab as above, with the tests in Scope 5.
+- [x] `tools/ci.sh` passes.
 
 ## Verify
 ```bash
@@ -52,6 +52,14 @@ tools/ci.sh
 ```
 
 ## Follow-ups
--
+- The email preview is a site-side copy of `api/src/lib/researcher-email.ts` (the site cannot import API code). A review-API endpoint returning the rendered email would remove the copy; a test currently checks the wording still appears in the API template.
 
 ## Progress log
+
+### 2026-12-09
+- Merged `react-site-and-cloudformation` into the branch to get T-019's email template. The interrupted earlier run had left no changes, so the work was done from scratch.
+- Added: Researchers tab (`site/src/admin/ResearchersTab.tsx`, `researchers.ts`) registered in `features/nav.ts` as `admin.researchers`, and the header count (`components/PendingCount.tsx`, nav place `header`, entry `header.pending`), both with `{ feature: 'researchers', permission: 'researchers:review' }`. No direct permission or flag checks.
+- Queue: status filter, oldest first, name/institution/position/waiting, "Load more" pagination. Detail: answers grouped with 👁 / reviewers-only marks, safe links (https only, `target=_blank rel="noopener noreferrer"`), account facts, notice version, version history, changes since the last rejection highlighted, earlier applications and decisions with messages and notes. Decide: approve / reject with edit, after N days (default 30) or banned, message, internal note, email preview, confirmation dialog naming the effect; Change resubmission terms on rejected applications; no buttons on your own application; a 409 reloads the application, shows the API's reason, and refreshes the queue and header count.
+- Tests: `site/src/admin/researchers.test.tsx` (visibility by permission and flag, request bodies and confirmation text for each decision, own application, 409 path, links, email preview against the API template).
+- Verify: `npm --prefix site test` passed (129 tests); `tools/ci.sh` passed (CI OK).
+- Deviations: none. The header count component lives in `components/` so the admin chunk stays out of the main bundle (an existing test enforces this).

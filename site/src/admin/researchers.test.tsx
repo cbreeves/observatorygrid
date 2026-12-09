@@ -1,0 +1,257 @@
+// SPDX-License-Identifier: Apache-2.0
+import { afterEach, beforeEach, expect, test, vi } from 'vitest';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { MemoryRouter } from 'react-router';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { ApiError } from '../auth/api';
+
+type Call = { path: string; method: string; body?: unknown };
+let calls: Call[];
+let routes: Record<string, (c: Call) => unknown>;
+let auth: { permissions: string[]; features: string[] };
+
+// `call` is stable between renders, as in the real AuthContext (effects depend on it).
+const call = vi.hoisted(() => vi.fn());
+vi.mock('../auth/AuthContext', () => ({
+  useAuth: () => ({
+    sub: 'sub-me',
+    status: 'signedIn',
+    ready: true,
+    permissions: auth.permissions,
+    features: auth.features,
+    has: (p: string) => auth.permissions.includes(p),
+    call,
+  }),
+}));
+vi.mock('./usage/Chart', () => ({ default: () => null }));
+
+import AdminPage from './AdminPage';
+import ResearchersTab from './ResearchersTab';
+import PendingCount from '../components/PendingCount';
+import { emailPreview } from './researchers';
+
+const FORM = {
+  institution: 'Example University',
+  institutionKind: 'university',
+  country: 'GB',
+  institutionWebsite: 'https://example.edu/',
+  position: 'postdoc',
+  orcid: '0000-0002-1825-0097',
+  supervisor: 'Dr Who',
+  links: ['https://arxiv.org/a/example'],
+  researchAreas: ['exoplanets'],
+  nearTermGoals: 'Observe transits',
+  longTermGoals: 'Map the sky',
+  observationKinds: ['imaging'],
+  notesForReviewers: 'Hello reviewers',
+};
+const listItem = (o: object = {}) => ({ id: 'a1', status: 'pending', name: 'Alice Example', institution: 'Example University', institutionKind: 'university', position: 'postdoc', submittedAt: '2026-12-01T10:00:00.000Z', version: 2, mine: false, ...o });
+const detail = (o: { app?: object; extra?: object } = {}) => ({
+  application: { id: 'a1', status: 'pending', version: 2, createdAt: '2026-12-01T10:00:00.000Z', submittedAt: '2026-12-02T10:00:00.000Z', decidedAt: null, withdrawnAt: null, resubmission: null, noticeVersion: '2026-12-draft', noticeAcceptedAt: '2026-12-02T10:00:00.000Z', form: FORM, decisions: [], name: 'Alice Example', mine: false, ...o.app },
+  applicant: { sub: 'sub-a', name: 'Alice Example', email: 'alice@example.test' },
+  versions: [
+    { version: 1, submittedAt: '2026-12-01T10:00:00.000Z', noticeVersion: '2026-12-draft', noticeAcceptedAt: '2026-12-01T10:00:00.000Z', form: { ...FORM, nearTermGoals: 'Old goals' }, current: false },
+    { version: 2, submittedAt: '2026-12-02T10:00:00.000Z', noticeVersion: '2026-12-draft', noticeAcceptedAt: '2026-12-02T10:00:00.000Z', form: FORM, current: true },
+  ],
+  changedSinceLastRejection: { rejectedVersion: 1, fields: ['nearTermGoals'] },
+  otherApplications: [],
+  account: { createdAt: '2026-01-01T00:00:00.000Z', ageDays: 340, emailVerified: true, mfaEnabled: false, signInMethod: 'password', isResearcher: false },
+  ...o.extra,
+});
+
+beforeEach(() => {
+  calls = [];
+  call.mockImplementation(async (path: string, init: { method?: string; body?: unknown } = {}) => {
+    const c = { path, method: init.method ?? 'GET', body: init.body };
+    calls.push(c);
+    const h = routes[`${c.method} ${path}`];
+    if (!h) throw new Error(`unexpected ${c.method} ${path}`);
+    return h(c);
+  });
+  auth = { permissions: ['authenticated', 'researchers:review'], features: ['researchers'] };
+  routes = {
+    'GET /researcher-applications?limit=1': () => ({ applications: [], cursor: null, pendingCount: 3 }),
+    'GET /researcher-applications?status=pending': () => ({ applications: [listItem()], cursor: null, pendingCount: 3 }),
+    'GET /researcher-applications/a1': () => detail(),
+  };
+});
+afterEach(cleanup);
+
+const open = async () => {
+  render(<ResearchersTab />);
+  fireEvent.click(await screen.findByRole('button', { name: /Review/ }));
+  await screen.findByText('Answers');
+};
+const dialog = () => screen.getByRole('dialog');
+
+test('tab and count are shown only with the permission and the flag', async () => {
+  const view = () => render(<MemoryRouter><AdminPage /><PendingCount /></MemoryRouter>);
+  view();
+  expect(screen.getAllByRole('tab').map((t) => t.textContent)).toEqual(['Researchers']);
+  expect(await screen.findByLabelText(/3 pending researcher applications/i)).toBeTruthy();
+  cleanup();
+
+  for (const a of [{ permissions: ['authenticated', 'researchers:review'], features: [] }, { permissions: ['authenticated'], features: ['researchers'] }]) {
+    auth = a;
+    calls = [];
+    view();
+    expect(screen.queryByRole('tab', { name: 'Researchers' })).toBeNull();
+    expect(screen.queryByLabelText(/pending researcher/i)).toBeNull();
+    expect(calls).toEqual([]);
+    cleanup();
+  }
+});
+
+test('the queue is requested by status and shows name, institution, position and waiting time', async () => {
+  render(<ResearchersTab />);
+  const row = (await screen.findByRole('cell', { name: 'Alice Example' })).closest('tr')!;
+  expect(within(row).getByText('Example University')).toBeTruthy();
+  expect(within(row).getByText('Postdoctoral researcher')).toBeTruthy();
+  expect(calls[0].path).toBe('/researcher-applications?status=pending');
+});
+
+test('detail shows groups, 👁 markers, safe links, account facts, notice version and what changed', async () => {
+  await open();
+  const answers = document.querySelector('.review-answers') as HTMLElement;
+  expect(within(answers).getAllByText(/👁 shown to observers/).length).toBeGreaterThan(0);
+  expect(within(answers).getAllByText('reviewers only').length).toBe(2);
+  for (const name of ['https://example.edu/', '0000-0002-1825-0097', 'https://arxiv.org/a/example']) {
+    const a = within(answers).getByRole('link', { name });
+    expect(a.getAttribute('target')).toBe('_blank');
+    expect(a.getAttribute('rel')).toBe('noopener noreferrer');
+  }
+  expect(within(answers).getByRole('link', { name: '0000-0002-1825-0097' }).getAttribute('href')).toBe('https://orcid.org/0000-0002-1825-0097');
+  expect(screen.getByText(/MFA off/)).toBeTruthy();
+  expect(screen.getByText('2026-12-draft', { selector: 'code' })).toBeTruthy();
+  const changed = answers.querySelectorAll('[data-changed]');
+  expect(changed).toHaveLength(1);
+  expect(changed[0].textContent).toContain('Near-term goals');
+  expect(screen.getByText(/Version 1/)).toBeTruthy();
+});
+
+test('a non-https link is not made clickable', async () => {
+  routes['GET /researcher-applications/a1'] = () => detail({ app: { form: { ...FORM, links: ['javascript:alert(1)'], institutionWebsite: undefined } } });
+  await open();
+  expect(screen.queryByRole('link', { name: /javascript/ })).toBeNull();
+});
+
+test('approve: confirmation names the effect and the request carries the version', async () => {
+  routes['POST /researcher-applications/a1/decision'] = () => detail({ app: { status: 'approved' } });
+  await open();
+  fireEvent.change(screen.getByLabelText(/Internal note/), { target: { value: 'checked ORCID' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Approve…' }));
+  expect(within(dialog()).getByText('Alice Example will become a researcher.')).toBeTruthy();
+  fireEvent.click(within(dialog()).getByRole('button', { name: 'Approve' }));
+  await waitFor(() => expect(calls.find((c) => c.method === 'POST')).toBeTruthy());
+  expect(calls.find((c) => c.method === 'POST')).toEqual({ path: '/researcher-applications/a1/decision', method: 'POST', body: { decision: 'approve', version: 2, note: 'checked ORCID' } });
+});
+
+test('reject: each resubmission option has its own confirmation text and body', async () => {
+  routes['POST /researcher-applications/a1/decision'] = () => detail({ app: { status: 'rejected' } });
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(new Date('2026-12-09T12:00:00Z'));
+  try {
+    await open();
+    fireEvent.click(screen.getByLabelText('Reject'));
+    fireEvent.change(screen.getByLabelText(/Message to the applicant/), { target: { value: 'Please add detail' } });
+
+    const attempt = async (expectText: string, body: object) => {
+      calls = calls.filter((c) => c.method === 'GET');
+      fireEvent.click(screen.getByRole('button', { name: 'Reject…' }));
+      expect(within(dialog()).getByText(expectText)).toBeTruthy();
+      fireEvent.click(within(dialog()).getByRole('button', { name: 'Reject' }));
+      await waitFor(() => expect(calls.find((c) => c.method === 'POST')).toBeTruthy());
+      expect(calls.find((c) => c.method === 'POST')!.body).toEqual({ decision: 'reject', message: 'Please add detail', version: 2, ...body });
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    };
+    await attempt('Alice Example can edit and resubmit.', { resubmission: 'edit' });
+
+    fireEvent.click(screen.getByLabelText(/May submit a new application after/));
+    fireEvent.change(screen.getByLabelText('Days'), { target: { value: '30' } });
+    await attempt('Alice Example can apply again from 8 January 2027.', { resubmission: 'after_days', days: 30 });
+
+    fireEvent.click(screen.getByLabelText('Banned from resubmission'));
+    await attempt("Alice Example can't apply again.", { resubmission: 'banned' });
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test('reject previews the email, including the message and the next steps', async () => {
+  await open();
+  fireEvent.click(screen.getByLabelText('Reject'));
+  fireEvent.change(screen.getByLabelText(/Message to the applicant/), { target: { value: 'Add a link to your work' } });
+  const pre = document.querySelector('.review-email')!;
+  expect(pre.textContent).toContain('Hello Alice Example,');
+  expect(pre.textContent).toContain('Add a link to your work');
+  expect(pre.textContent).toContain('You can edit your application and resubmit it:');
+  expect(pre.textContent).not.toContain('Internal');
+});
+
+test('the email preview uses the wording of the API template', () => {
+  const api = readFileSync(join(process.cwd(), '../api/src/lib/researcher-email.ts'), 'utf8');
+  const origin = 'https://example.test';
+  const base = { name: 'Alice', origin, choice: 'edit' as const, days: 30, message: 'M', now: 0 };
+  for (const e of [emailPreview({ ...base, decision: 'approve' }), emailPreview({ ...base, decision: 'reject' }), emailPreview({ ...base, decision: 'reject', choice: 'banned' })]) {
+    expect(api).toContain(e.subject);
+    for (const line of e.text.split('\n').filter((l) => /[a-z]{4}/.test(l) && !l.includes('Alice') && !l.includes(origin) && l !== 'M')) {
+      expect(api, line).toContain(line.replace(/'/g, "'"));
+    }
+  }
+});
+
+test('change resubmission terms on a rejected application', async () => {
+  routes['GET /researcher-applications/a1'] = () => detail({ app: { status: 'rejected', resubmission: { option: 'banned' } } });
+  routes['PUT /researcher-applications/a1/resubmission'] = () => detail({ app: { status: 'rejected' } });
+  await open();
+  expect(screen.queryByRole('button', { name: 'Approve…' })).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'Change resubmission terms' }));
+  fireEvent.click(screen.getByLabelText('May edit and resubmit'));
+  fireEvent.click(screen.getByRole('button', { name: 'Change terms…' }));
+  expect(within(dialog()).getByText('Alice Example can edit and resubmit.')).toBeTruthy();
+  fireEvent.click(within(dialog()).getByRole('button', { name: 'Change terms' }));
+  await waitFor(() => expect(calls.find((c) => c.method === 'PUT')).toBeTruthy());
+  expect(calls.find((c) => c.method === 'PUT')).toEqual({ path: '/researcher-applications/a1/resubmission', method: 'PUT', body: { resubmission: 'edit' } });
+});
+
+test('your own application shows no decision or terms buttons', async () => {
+  routes['GET /researcher-applications/a1'] = () => detail({ app: { mine: true } });
+  await open();
+  expect(screen.getByText(/your own application/i)).toBeTruthy();
+  expect(screen.queryByRole('button', { name: /Approve|Reject|Change/ })).toBeNull();
+  cleanup();
+  routes['GET /researcher-applications/a1'] = () => detail({ app: { mine: true, status: 'rejected', resubmission: { option: 'edit' } } });
+  await open();
+  expect(screen.queryByRole('button', { name: /Change/ })).toBeNull();
+});
+
+test('a 409 reloads the application, says why, and refreshes the queue and the count', async () => {
+  let loads = 0;
+  routes['GET /researcher-applications/a1'] = () => (loads++ === 0 ? detail() : detail({ app: { status: 'approved' } }));
+  routes['POST /researcher-applications/a1/decision'] = () => {
+    throw new ApiError(409, 'not_pending', 'This application is approved, not waiting for a decision.');
+  };
+  await open();
+  const before = calls.filter((c) => c.path.startsWith('/researcher-applications?')).length;
+  fireEvent.click(screen.getByRole('button', { name: 'Approve…' }));
+  fireEvent.click(within(dialog()).getByRole('button', { name: 'Approve' }));
+  expect(await screen.findByText(/This application is approved, not waiting for a decision\. The application has been reloaded\./)).toBeTruthy();
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  await waitFor(() => expect(screen.queryByRole('button', { name: 'Approve…' })).toBeNull());
+  expect(loads).toBe(2);
+  expect(calls.filter((c) => c.path.startsWith('/researcher-applications?')).length).toBeGreaterThan(before);
+});
+
+test('the header count is fetched again after a decision', async () => {
+  routes['POST /researcher-applications/a1/decision'] = () => detail({ app: { status: 'approved' } });
+  render(<MemoryRouter><PendingCount /><ResearchersTab /></MemoryRouter>);
+  await screen.findByLabelText(/3 pending/);
+  const countCalls = () => calls.filter((c) => c.path === '/researcher-applications?limit=1').length;
+  expect(countCalls()).toBe(1);
+  fireEvent.click(await screen.findByRole('button', { name: /Review/ }));
+  await screen.findByText('Answers');
+  fireEvent.click(screen.getByRole('button', { name: 'Approve…' }));
+  fireEvent.click(within(dialog()).getByRole('button', { name: 'Approve' }));
+  await waitFor(() => expect(countCalls()).toBe(2));
+});

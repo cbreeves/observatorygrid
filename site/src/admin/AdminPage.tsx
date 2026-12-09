@@ -5,6 +5,7 @@ import { usePageTitle } from '../usePageTitle';
 import AuditTab from './AuditTab';
 import FeaturesTab from './FeaturesTab';
 import PermissionsTab from './PermissionsTab';
+import ResearchersTab from './ResearchersTab';
 import RolesTab from './RolesTab';
 import RoutesTab from './RoutesTab';
 import UsageTab from './UsageTab';
@@ -19,6 +20,7 @@ const COMPONENTS: Record<string, ComponentType> = {
   features: FeaturesTab,
   audit: AuditTab,
   usage: UsageTab,
+  researchers: ResearchersTab,
 };
 
 export default function AdminPage() {
