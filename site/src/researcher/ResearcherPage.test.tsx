@@ -292,9 +292,9 @@ describe('states (design §8)', () => {
 });
 
 describe('profile line', () => {
-  test('hidden while the notice is a draft', () => {
+  test('hidden while the researchers flag is off', () => {
+    // The auth mock grants no features, so the profile.researcher nav item is absent (T-029).
     render(<MemoryRouter><ResearcherStatusLine /></MemoryRouter>);
     expect(screen.queryByText('Researcher status')).toBeNull();
-    expect(RESEARCHER_NOTICE.version.endsWith('-draft')).toBe(true);
   });
 });
