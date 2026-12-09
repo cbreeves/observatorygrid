@@ -1,16 +1,23 @@
 // Admin API (docs/design/authorization.md §3, §5, §9): permissions, roles
 // (Cognito groups) and their permissions, route requirements, and the audit
-// log. Users are T-006. Every route requires `admin` in code, on top of the
+// log, and users (search, detail, role membership, direct grants, revoke, sign
+// out everywhere). Every route requires `admin` in code, on top of the
 // authorizer, and every change goes through writeWithAudit (the change, its
 // audit entry and the CONFIG/VERSION bump in one transaction).
 import type { APIGatewayProxyEventV2 } from 'aws-lambda';
 import { ApiGatewayV2Client, GetRoutesCommand } from '@aws-sdk/client-apigatewayv2';
 import {
+  AdminAddUserToGroupCommand,
+  AdminGetUserCommand,
+  AdminListGroupsForUserCommand,
+  AdminRemoveUserFromGroupCommand,
+  AdminUserGlobalSignOutCommand,
   CognitoIdentityProviderClient,
   CreateGroupCommand,
   DeleteGroupCommand,
   GetGroupCommand,
   ListGroupsCommand,
+  ListUsersCommand,
   ListUsersInGroupCommand,
   UpdateGroupCommand,
 } from '@aws-sdk/client-cognito-identity-provider';
@@ -22,6 +29,7 @@ import {
   AuthzStore,
   checkPermissionName,
   type DocClient,
+  effectivePermissions,
   isAdminRoute,
   isReservedPermission,
   type TransactItem,
@@ -29,7 +37,7 @@ import {
 import { config } from '../lib/config.ts';
 import { HttpError, json, type Result } from '../lib/http.ts';
 import { api, type Principal, type Routes } from '../lib/middleware.ts';
-import { ddb } from '../lib/sessions.ts';
+import { ddb, deleteAllSessions } from '../lib/sessions.ts';
 
 /** Anything with the SDK's `send`; stubbed in tests. */
 export interface Sender {
@@ -44,6 +52,8 @@ export interface AdminDeps {
   userPoolId: string;
   apigw: Sender;
   apiId: string;
+  /** Deletes every server-side session of a user (auth table); deleteAllSessions in production. */
+  deleteSessions: (sub: string) => Promise<void>;
   /** Milliseconds; Date.now in production. */
   clock: () => number;
 }
@@ -58,6 +68,12 @@ const ROUTE_KEY = /^(\$default|(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS|ANY) \/[\
 const MONTH = /^\d{4}-(0[1-9]|1[0-2])$/;
 const AUDIT_PAGE_DEFAULT = 50;
 const AUDIT_PAGE_MAX = 100;
+const MAX_ROLES = 50;
+const SEARCH_LIMIT = 20;
+// Cognito subs are UUIDs; anything else is refused before it reaches a ListUsers filter.
+const SUB = /^[0-9A-Za-z-]{1,64}$/;
+// An email prefix for a ListUsers filter: no quotes, backslashes or control characters.
+const EMAIL_PREFIX = /^[^"\\\x00-\x1f\x7f]{1,100}$/;
 
 // ------------------------------------------------------------ helpers
 
@@ -115,6 +131,7 @@ export function mapError(err: unknown): unknown {
     case 'ConditionalCheckFailedException':
       return new HttpError(409, 'conflict', 'The data changed while saving. Reload and try again.');
     case 'ResourceNotFoundException':
+    case 'UserNotFoundException':
       return new HttpError(404, 'not_found', 'Not found.');
     case 'GroupExistsException':
       return new HttpError(409, 'exists', 'A role with that name already exists.');
@@ -561,6 +578,282 @@ async function listAudit(a: Admin, event: APIGatewayProxyEventV2): Promise<Resul
   return json(200, { month, entries, next: out.LastEvaluatedKey ? encodeCursor(out.LastEvaluatedKey) : null });
 }
 
+// ------------------------------------------------------------ users
+
+interface CognitoUser {
+  Username?: string;
+  UserStatus?: string;
+  Enabled?: boolean;
+  Attributes?: { Name?: string; Value?: string }[];
+}
+
+interface UserRef {
+  sub: string;
+  /** Cognito username (a UUID for email sign-up, "google_…" for social sign-in). */
+  username: string;
+  email: string | null;
+  name: string | null;
+  status: string | null;
+  enabled: boolean;
+}
+
+function userRef(u: CognitoUser): UserRef | undefined {
+  const attr = (n: string) => u.Attributes?.find((a) => a.Name === n)?.Value ?? null;
+  const sub = attr('sub');
+  if (!sub || !u.Username) return undefined;
+  return { sub, username: u.Username, email: attr('email'), name: attr('name'), status: u.UserStatus ?? null, enabled: u.Enabled !== false };
+}
+
+/** What the API shows of a user; the Cognito username stays server-side. */
+const publicUser = ({ username: _username, ...rest }: UserRef) => rest;
+
+function subParam(event: APIGatewayProxyEventV2): string {
+  const sub = pathParam(event, 'sub');
+  if (!SUB.test(sub)) bad('invalid_sub', 'That is not a user id.');
+  return sub;
+}
+
+/** Distinct, valid role names from body.roles. */
+function roleList(body: Record<string, unknown>): string[] {
+  const value = body.roles;
+  if (!Array.isArray(value)) bad('invalid_roles', 'roles must be a list of role names.');
+  if (value.length > MAX_ROLES) bad('invalid_roles', `At most ${MAX_ROLES} roles.`);
+  const names = new Set<string>();
+  for (const r of value) {
+    if (typeof r !== 'string' || !ROLE_NAME.test(r)) bad('invalid_roles', 'Role names are 1 to 128 letters, digits, ".", "_" or "-".');
+    names.add(r);
+  }
+  return [...names].sort();
+}
+
+class Users {
+  readonly #a: Admin;
+  constructor(a: Admin) {
+    this.#a = a;
+  }
+
+  get #d() {
+    return this.#a.deps;
+  }
+
+  async search(prefix: string): Promise<UserRef[]> {
+    const out = (await this.#d.cognito.send(
+      new ListUsersCommand({ UserPoolId: this.#d.userPoolId, Filter: `email ^= "${prefix}"`, Limit: SEARCH_LIMIT }),
+    )) as { Users?: CognitoUser[] };
+    return (out.Users ?? []).map(userRef).filter((u): u is UserRef => !!u);
+  }
+
+  /** The user with this sub, or 404. AdminGetUser and friends need the username, which only ListUsers maps from a sub. */
+  async require(sub: string): Promise<UserRef> {
+    const out = (await this.#d.cognito.send(
+      new ListUsersCommand({ UserPoolId: this.#d.userPoolId, Filter: `sub = "${sub}"`, Limit: 1 }),
+    )) as { Users?: CognitoUser[] };
+    const user = (out.Users ?? []).map(userRef).find((u) => u?.sub === sub);
+    if (!user) throw new HttpError(404, 'not_found', 'There is no such user.');
+    return user;
+  }
+
+  async groups(username: string): Promise<string[]> {
+    const groups: string[] = [];
+    let token: string | undefined;
+    do {
+      const out = (await this.#d.cognito.send(
+        new AdminListGroupsForUserCommand({ UserPoolId: this.#d.userPoolId, Username: username, Limit: 60, NextToken: token }),
+      )) as { Groups?: { GroupName?: string }[]; NextToken?: string };
+      for (const g of out.Groups ?? []) if (g.GroupName) groups.push(g.GroupName);
+      token = out.NextToken;
+    } while (token);
+    return groups.sort();
+  }
+
+  async mfa(username: string): Promise<{ enabled: boolean; methods: string[]; preferred: string | null }> {
+    const out = (await this.#d.cognito.send(new AdminGetUserCommand({ UserPoolId: this.#d.userPoolId, Username: username }))) as {
+      UserMFASettingList?: string[];
+      PreferredMfaSetting?: string;
+    };
+    const methods = [...(out.UserMFASettingList ?? [])].sort();
+    return { enabled: methods.length > 0, methods, preferred: out.PreferredMfaSetting ?? null };
+  }
+
+  async directGrants(sub: string): Promise<string[]> {
+    const items = await this.#a.queryAll({
+      KeyConditionExpression: 'pk = :pk AND begins_with(sk, :perm)',
+      ExpressionAttributeValues: { ':pk': `USER#${sub}`, ':perm': 'PERM#' },
+      ConsistentRead: true,
+    });
+    return items.map((i) => String(i.sk).slice('PERM#'.length)).sort();
+  }
+
+  /** True if `admin` has a member other than `sub` (at most two members are listed). */
+  async otherAdminMember(sub: string): Promise<boolean> {
+    const out = (await this.#d.cognito.send(
+      new ListUsersInGroupCommand({ UserPoolId: this.#d.userPoolId, GroupName: ADMIN, Limit: 2 }),
+    )) as { Users?: CognitoUser[] };
+    return (out.Users ?? []).some((u) => userRef(u)?.sub !== sub);
+  }
+
+  /**
+   * Sets tokensValidAfter: tokens issued before now are rejected by the
+   * authorizer, so the user's next call re-tokens (§4.1). Epoch seconds, like
+   * the token's `iat`; a token issued earlier in this same second still passes.
+   */
+  tokensValidAfter(sub: string): TransactItem {
+    return {
+      Update: {
+        TableName: this.#d.table,
+        Key: { pk: `USER#${sub}`, sk: 'META' },
+        UpdateExpression: 'SET tokensValidAfter = :t',
+        ExpressionAttributeValues: { ':t': Math.floor(this.#d.clock() / 1000) },
+      },
+    };
+  }
+}
+
+async function searchUsers(a: Admin, event: APIGatewayProxyEventV2): Promise<Result> {
+  const q = (event.queryStringParameters?.q ?? '').trim();
+  if (!EMAIL_PREFIX.test(q)) bad('invalid_q', 'q must be the start of an email address: 1 to 100 characters, no quotes or backslashes.');
+  const users = await new Users(a).search(q.toLowerCase());
+  return json(200, { users: users.map(publicUser) });
+}
+
+async function userDetail(a: Admin, event: APIGatewayProxyEventV2): Promise<Result> {
+  const u = new Users(a);
+  const user = await u.require(subParam(event));
+  const [roles, direct, mfa] = await Promise.all([u.groups(user.username), u.directGrants(user.sub), u.mfa(user.username)]);
+  const roleGrants = new Map(await Promise.all(roles.map(async (r) => [r, new Set(await a.roleGrants(r))] as const)));
+  return json(200, {
+    ...publicUser(user),
+    roles,
+    directPermissions: direct,
+    effectivePermissions: [...effectivePermissions(direct, roles, roleGrants)].sort(),
+    mfa,
+  });
+}
+
+async function setUserRoles(a: Admin, principal: Principal, event: APIGatewayProxyEventV2, body: Record<string, unknown>): Promise<Result> {
+  const sub = subParam(event);
+  const wanted = roleList(body);
+  const u = new Users(a);
+  const user = await u.require(sub);
+  const current = await u.groups(user.username);
+  const added = wanted.filter((r) => !current.includes(r));
+  const removed = current.filter((r) => !wanted.includes(r));
+  if (added.length === 0 && removed.length === 0) return json(200, { sub, roles: current });
+
+  if (removed.includes(ADMIN)) {
+    if (sub === principal.sub) throw new HttpError(409, 'self_lockout', `You cannot remove your own "${ADMIN}" role.`);
+    if (!(await u.otherAdminMember(sub))) {
+      throw new HttpError(409, 'last_admin', `This user is the last member of "${ADMIN}"; add someone else first.`);
+    }
+  }
+  for (const r of added) await a.requireGroup(r);
+
+  // Removals first: if Cognito fails partway, the user is left with less access, never more.
+  const { cognito, userPoolId, store } = a.deps;
+  const applied = { added: [] as string[], removed: [] as string[] };
+  let failed: { role: string; change: 'add' | 'remove'; error: string } | undefined;
+  const steps = [...removed.map((role) => ({ role, change: 'remove' as const })), ...added.map((role) => ({ role, change: 'add' as const }))];
+  for (const { role, change } of steps) {
+    try {
+      const input = { UserPoolId: userPoolId, Username: user.username, GroupName: role };
+      await cognito.send(change === 'add' ? new AdminAddUserToGroupCommand(input) : new AdminRemoveUserFromGroupCommand(input));
+      (change === 'add' ? applied.added : applied.removed).push(role);
+    } catch (err) {
+      if (applied.added.length === 0 && applied.removed.length === 0) throw err;
+      // The error's name only: Cognito messages may quote the username.
+      failed = { role, change, error: errName(err) || 'Error' };
+      console.error('admin: role change stopped partway', { sub, role, change, error: failed.error });
+      break;
+    }
+  }
+
+  const roles = [...current.filter((r) => !applied.removed.includes(r)), ...applied.added].sort();
+  // The audit entry records what Cognito actually applied.
+  await store.writeWithAudit([u.tokensValidAfter(sub)], {
+    actorSub: principal.sub,
+    action: 'user.roles.set',
+    target: `USER#${sub}`,
+    targetSub: sub,
+    before: { roles: current },
+    after: { roles, ...(failed ? { incomplete: true } : {}) },
+  });
+  if (failed) {
+    return json(502, {
+      error: 'partial_failure',
+      message: `Only part of the change was applied: ${failed.change === 'add' ? 'adding' : 'removing'} "${failed.role}" failed and the rest was not tried.`,
+      sub,
+      roles,
+      applied,
+      failed,
+    });
+  }
+  return json(200, { sub, roles });
+}
+
+async function setUserPermissions(a: Admin, principal: Principal, event: APIGatewayProxyEventV2, body: Record<string, unknown>): Promise<Result> {
+  const sub = subParam(event);
+  const wanted = permissionList(body, 'grant');
+  const u = new Users(a);
+  await u.require(sub);
+  const current = await u.directGrants(sub);
+  const added = wanted.filter((p) => !current.includes(p));
+  const removed = current.filter((p) => !wanted.includes(p));
+  if (added.length === 0 && removed.length === 0) return json(200, { sub, permissions: current });
+  if (sub === principal.sub && removed.includes(ADMIN)) {
+    throw new HttpError(409, 'self_lockout', `You cannot remove your own "${ADMIN}" permission.`);
+  }
+  await a.assertPermissionsExist(added);
+
+  const { table, store } = a.deps;
+  const at = a.now();
+  // Direct grants are read live by the authorizer: no tokensValidAfter needed.
+  await store.writeWithAudit(
+    [
+      ...added.map((p) => ({
+        Put: { TableName: table, Item: { pk: `USER#${sub}`, sk: `PERM#${p}`, grantedAt: at, grantedBy: principal.sub } },
+      })),
+      ...removed.map((p) => ({ Delete: { TableName: table, Key: { pk: `USER#${sub}`, sk: `PERM#${p}` } } })),
+      ...a.existenceChecks(added),
+    ],
+    { actorSub: principal.sub, action: 'user.permissions.set', target: `USER#${sub}`, targetSub: sub, before: { permissions: current }, after: { permissions: wanted } },
+  );
+  return json(200, { sub, permissions: wanted });
+}
+
+async function revokeUser(a: Admin, principal: Principal, event: APIGatewayProxyEventV2): Promise<Result> {
+  const sub = subParam(event);
+  const u = new Users(a);
+  await u.require(sub);
+  await a.deps.store.writeWithAudit([u.tokensValidAfter(sub)], {
+    actorSub: principal.sub,
+    action: 'user.revoke',
+    target: `USER#${sub}`,
+    targetSub: sub,
+  });
+  return json(200, { sub, revoked: true });
+}
+
+async function signOutUser(a: Admin, principal: Principal, event: APIGatewayProxyEventV2): Promise<Result> {
+  const sub = subParam(event);
+  if (sub === principal.sub) {
+    throw new HttpError(409, 'self_signout', 'Use "Sign out everywhere" in your own account settings to sign yourself out.');
+  }
+  const u = new Users(a);
+  const user = await u.require(sub);
+  const { cognito, userPoolId, deleteSessions, store } = a.deps;
+  // Refresh tokens (Cognito), then our sessions; tokensValidAfter ends the
+  // access tokens still within their 15 minutes.
+  await cognito.send(new AdminUserGlobalSignOutCommand({ UserPoolId: userPoolId, Username: user.username }));
+  await deleteSessions(sub);
+  await store.writeWithAudit([u.tokensValidAfter(sub)], {
+    actorSub: principal.sub,
+    action: 'user.signout',
+    target: `USER#${sub}`,
+    targetSub: sub,
+  });
+  return json(200, { sub, signedOut: true });
+}
+
 // ------------------------------------------------------------ routes table
 
 /** The admin route table; `deps` is called per request so production clients are created lazily. */
@@ -590,6 +883,16 @@ export function adminRoutes(deps: () => AdminDeps): Routes {
       handle: ({ principal, event, body }) => setRoutePermissions(admin(), principal, event, body),
     },
 
+    'GET /api/admin/users': { auth: ADMIN, handle: ({ event }) => searchUsers(admin(), event) },
+    'GET /api/admin/users/{sub}': { auth: ADMIN, handle: ({ event }) => userDetail(admin(), event) },
+    'PUT /api/admin/users/{sub}/roles': { auth: ADMIN, handle: ({ principal, event, body }) => setUserRoles(admin(), principal, event, body) },
+    'PUT /api/admin/users/{sub}/permissions': {
+      auth: ADMIN,
+      handle: ({ principal, event, body }) => setUserPermissions(admin(), principal, event, body),
+    },
+    'POST /api/admin/users/{sub}/revoke': { auth: ADMIN, body: false, handle: ({ principal, event }) => revokeUser(admin(), principal, event) },
+    'POST /api/admin/users/{sub}/signout': { auth: ADMIN, body: false, handle: ({ principal, event }) => signOutUser(admin(), principal, event) },
+
     'GET /api/admin/audit': { auth: ADMIN, handle: ({ event }) => listAudit(admin(), event) },
   };
 }
@@ -612,6 +915,7 @@ function productionDeps(): AdminDeps {
     userPoolId: config.userPoolId,
     apigw: new ApiGatewayV2Client({}) as unknown as Sender,
     apiId: config.apiId,
+    deleteSessions: deleteAllSessions,
     clock: Date.now,
   };
   return production;
