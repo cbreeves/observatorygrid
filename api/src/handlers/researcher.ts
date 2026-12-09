@@ -16,6 +16,7 @@ import {
   RESEARCHER,
   type UserRecords,
 } from '../lib/applications.ts';
+import { sleep } from '../lib/audit-guard.ts';
 import { AuthzStore, type DocClient } from '../lib/authz.ts';
 import { config } from '../lib/config.ts';
 import { HttpError, json, type Result } from '../lib/http.ts';
@@ -348,6 +349,7 @@ function productionDeps(): ResearcherDeps {
     userPoolId: config.userPoolId,
     authzTable: config.authzTable,
     store: new AuthzStore({ db: ddb, table: config.authzTable }),
+    wait: sleep,
     mailer: {
       client: new SESv2Client({}) as unknown as Sender,
       from: config.emailFrom,

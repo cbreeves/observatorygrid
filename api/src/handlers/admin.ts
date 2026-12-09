@@ -4,7 +4,8 @@
 // out everywhere), and feature flag states (docs/design/feature-flags.md §6).
 // Every route requires `admin` in code, on top of the
 // authorizer, and every change goes through writeWithAudit (the change, its
-// audit entry and the CONFIG/VERSION bump in one transaction).
+// audit entry and the CONFIG/VERSION bump in one transaction). A change made in
+// Cognito first is audited or undone (lib/audit-guard.ts, authorization.md §12).
 import type { APIGatewayProxyEventV2 } from 'aws-lambda';
 import { ApiGatewayV2Client, GetRoutesCommand } from '@aws-sdk/client-apigatewayv2';
 import {
@@ -25,6 +26,7 @@ import {
 import { GetCommand, QueryCommand, type QueryCommandInput } from '@aws-sdk/lib-dynamodb';
 import {
   ADMIN,
+  type AuditKey,
   AUTHENTICATED,
   AuthzError,
   AuthzStore,
@@ -35,6 +37,7 @@ import {
   isReservedPermission,
   type TransactItem,
 } from '../lib/authz.ts';
+import { auditOrUndo, retried, type Sleep, sleep, undoAll } from '../lib/audit-guard.ts';
 import { config } from '../lib/config.ts';
 import {
   FLAG_NAMES,
@@ -59,7 +62,7 @@ export interface Sender {
 export interface AdminDeps {
   db: DocClient;
   table: string;
-  store: Pick<AuthzStore, 'writeWithAudit'>;
+  store: Pick<AuthzStore, 'writeWithAudit' | 'completeAudit'>;
   cognito: Sender;
   userPoolId: string;
   apigw: Sender;
@@ -70,6 +73,8 @@ export interface AdminDeps {
   clock: () => number;
   /** Environment for flag preconditions (`everyoneRequires`); process.env in production. */
   env: Readonly<Record<string, string | undefined>>;
+  /** Waits between retries of an audited write; setTimeout in production. */
+  wait: Sleep;
 }
 
 type Item = Record<string, unknown>;
@@ -139,6 +144,9 @@ const asList = (value: unknown): string[] =>
   (value instanceof Set ? [...value] : Array.isArray(value) ? value : []).filter((p): p is string => typeof p === 'string').sort();
 
 const errName = (err: unknown) => (err instanceof Error ? err.name : '');
+
+/** Validation errors of the audited write are not worth retrying. */
+const retryable = (err: unknown) => !(err instanceof AuthzError);
 
 /** Turns library and AWS errors into HTTP errors; everything else stays a 500. */
 export function mapError(err: unknown): unknown {
@@ -419,9 +427,16 @@ async function createRole(a: Admin, principal: Principal, body: Record<string, u
   if (typeof name !== 'string' || !ROLE_NAME.test(name)) bad('invalid_name', 'Role names are 1 to 128 letters, digits, ".", "_" or "-".');
   const desc = description(body);
   const { cognito, userPoolId, store } = a.deps;
-  // Cognito holds the role; the audit entry records it once it exists.
+  // Cognito holds the role; the audit entry records it once it exists, or the group is deleted again.
   await cognito.send(new CreateGroupCommand({ UserPoolId: userPoolId, GroupName: name, Description: desc }));
-  await store.writeWithAudit([], { actorSub: principal.sub, action: 'role.create', target: `ROLE#${name}`, after: { description: desc } });
+  await auditOrUndo({
+    write: () => store.writeWithAudit([], { actorSub: principal.sub, action: 'role.create', target: `ROLE#${name}`, after: { description: desc } }),
+    undo: () => undoAll([{ label: `delete role ${name}`, run: () => cognito.send(new DeleteGroupCommand({ UserPoolId: userPoolId, GroupName: name })) }]),
+    wait: a.deps.wait,
+    retryable,
+    context: { action: 'role.create', role: name },
+    manualFix: `The role "${name}" exists without an audit entry: delete it, then create it again.`,
+  });
   return json(201, { name, description: desc, permissions: [] });
 }
 
@@ -431,12 +446,26 @@ async function describeRole(a: Admin, principal: Principal, event: APIGatewayPro
   const current = await a.requireGroup(role);
   const { cognito, userPoolId, store } = a.deps;
   await cognito.send(new UpdateGroupCommand({ UserPoolId: userPoolId, GroupName: role, Description: desc }));
-  await store.writeWithAudit([], {
-    actorSub: principal.sub,
-    action: 'role.describe',
-    target: `ROLE#${role}`,
-    before: { description: current.description },
-    after: { description: desc },
+  await auditOrUndo({
+    write: () =>
+      store.writeWithAudit([], {
+        actorSub: principal.sub,
+        action: 'role.describe',
+        target: `ROLE#${role}`,
+        before: { description: current.description },
+        after: { description: desc },
+      }),
+    undo: () =>
+      undoAll([
+        {
+          label: `restore the description of role ${role}`,
+          run: () => cognito.send(new UpdateGroupCommand({ UserPoolId: userPoolId, GroupName: role, Description: current.description })),
+        },
+      ]),
+    wait: a.deps.wait,
+    retryable,
+    context: { action: 'role.describe', role },
+    manualFix: `Set the description of the role "${role}" back to: ${JSON.stringify(current.description)}.`,
   });
   return json(200, { name: role, description: desc });
 }
@@ -450,9 +479,9 @@ async function deleteRole(a: Admin, principal: Principal, event: APIGatewayProxy
   }
   const grants = await a.roleGrants(role);
   const { table, store, cognito, userPoolId } = a.deps;
-  // Grants go first: if deleting the group then fails, the role is left with
-  // no permissions (fail closed), never a future group of the same name
-  // inheriting old grants.
+  // Grants and the audit entry go first: if deleting the group then fails, the
+  // role is left with no permissions (fail closed), never a future group of the
+  // same name inheriting old grants, and the group is never deleted unaudited.
   await store.writeWithAudit(
     grants.map((p) => ({ Delete: { TableName: table, Key: { pk: `ROLE#${role}`, sk: `PERM#${p}` } } })),
     { actorSub: principal.sub, action: 'role.delete', target: `ROLE#${role}`, before: { description: current.description, permissions: grants } },
@@ -591,6 +620,7 @@ async function listAudit(a: Admin, event: APIGatewayProxyEventV2): Promise<Resul
     ...(i.targetSub !== undefined ? { targetSub: i.targetSub } : {}),
     ...(i.before !== undefined ? { before: i.before } : {}),
     ...(i.after !== undefined ? { after: i.after } : {}),
+    ...(typeof i.status === 'string' ? { status: i.status } : {}),
   }));
   return json(200, { month, entries, next: out.LastEvaluatedKey ? encodeCursor(out.LastEvaluatedKey) : null });
 }
@@ -785,14 +815,31 @@ async function setUserRoles(a: Admin, principal: Principal, event: APIGatewayPro
   }
 
   const roles = [...current.filter((r) => !applied.removed.includes(r)), ...applied.added].sort();
-  // The audit entry records what Cognito actually applied.
-  await store.writeWithAudit([u.tokensValidAfter(sub)], {
-    actorSub: principal.sub,
-    action: 'user.roles.set',
-    target: `USER#${sub}`,
-    targetSub: sub,
-    before: { roles: current },
-    after: { roles, ...(failed ? { incomplete: true } : {}) },
+  // The audit entry records what Cognito actually applied; if it cannot be
+  // written, what was applied is undone (added roles first: less access, never more).
+  const membership = (change: 'add' | 'remove', role: string) => {
+    const input = { UserPoolId: userPoolId, Username: user.username, GroupName: role };
+    return () => cognito.send(change === 'add' ? new AdminAddUserToGroupCommand(input) : new AdminRemoveUserFromGroupCommand(input));
+  };
+  await auditOrUndo({
+    write: () =>
+      store.writeWithAudit([u.tokensValidAfter(sub)], {
+        actorSub: principal.sub,
+        action: 'user.roles.set',
+        target: `USER#${sub}`,
+        targetSub: sub,
+        before: { roles: current },
+        after: { roles, ...(failed ? { incomplete: true } : {}) },
+      }),
+    undo: () =>
+      undoAll([
+        ...applied.added.map((role) => ({ label: `remove from ${role}`, run: membership('remove', role) })),
+        ...applied.removed.map((role) => ({ label: `add back to ${role}`, run: membership('add', role) })),
+      ]),
+    wait: a.deps.wait,
+    retryable,
+    context: { action: 'user.roles.set', sub },
+    manualFix: `Set the roles of user ${sub} back to: ${current.length ? current.join(', ') : '(none)'}.`,
   });
   if (failed) {
     return json(502, {
@@ -857,17 +904,42 @@ async function signOutUser(a: Admin, principal: Principal, event: APIGatewayProx
   }
   const u = new Users(a);
   const user = await u.require(sub);
-  const { cognito, userPoolId, deleteSessions, store } = a.deps;
-  // Refresh tokens (Cognito), then our sessions; tokensValidAfter ends the
-  // access tokens still within their 15 minutes.
-  await cognito.send(new AdminUserGlobalSignOutCommand({ UserPoolId: userPoolId, Username: user.username }));
-  await deleteSessions(sub);
-  await store.writeWithAudit([u.tokensValidAfter(sub)], {
-    actorSub: principal.sub,
-    action: 'user.signout',
-    target: `USER#${sub}`,
-    targetSub: sub,
-  });
+  const { cognito, userPoolId, deleteSessions, store, wait } = a.deps;
+  // A global sign-out cannot be undone, so it is audited first (status
+  // "pending") and the entry completed afterwards (authorization.md §12).
+  let entry: AuditKey;
+  try {
+    entry = await retried(
+      () => store.writeWithAudit([], { actorSub: principal.sub, action: 'user.signout', target: `USER#${sub}`, targetSub: sub, pending: true }),
+      wait,
+      retryable,
+    );
+  } catch (err) {
+    console.error('admin: sign-out not started; its audit entry could not be written', { sub, error: errName(err) || 'Error' });
+    throw new HttpError(500, 'not_applied', 'The sign-out could not be recorded in the audit log, so it was not started. Nothing changed; try again.');
+  }
+  // Refresh tokens (Cognito), then our sessions.
+  try {
+    await cognito.send(new AdminUserGlobalSignOutCommand({ UserPoolId: userPoolId, Username: user.username }));
+  } catch (err) {
+    // Nothing happened: the entry says so.
+    await retried(() => store.completeAudit(entry, 'failed'), wait).catch((e: unknown) =>
+      console.error('admin: sign-out failed and its audit entry is still pending', { sub, error: errName(e) || 'Error' }),
+    );
+    throw err;
+  }
+  try {
+    await deleteSessions(sub);
+    // tokensValidAfter ends the access tokens still within their 15 minutes; last, so no token issued before the sign-out survives it.
+    await retried(() => store.completeAudit(entry, 'done', [u.tokensValidAfter(sub)]), wait, retryable);
+  } catch (err) {
+    console.error('admin: signed out of Cognito, but not completed; audit entry still pending', { sub, error: errName(err) || 'Error' });
+    throw new HttpError(
+      500,
+      'partially_applied',
+      `The user was signed out of Cognito (recorded in the audit log, still marked pending), but their sessions or current access tokens may still work. Sign out user ${sub} again.`,
+    );
+  }
   return json(200, { sub, signedOut: true });
 }
 
@@ -1076,6 +1148,7 @@ function productionDeps(): AdminDeps {
     deleteSessions: deleteAllSessions,
     clock: Date.now,
     env: process.env,
+    wait: sleep,
   };
   return production;
 }

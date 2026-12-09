@@ -10,7 +10,8 @@
 //   ROUTE#<routeKey> META          permissions (string set), updatedAt, updatedBy
 //   FLAG#<name>      META          state (off|roles|everyone), roles (string set), updatedAt, updatedBy
 //   CONFIG           VERSION       version
-//   AUDIT#<yyyy-mm>  <iso>#<id>    actorSub, action, target, targetSub?, before?, after?
+//   AUDIT#<yyyy-mm>  <iso>#<id>    actorSub, action, target, targetSub?, before?, after?,
+//                                  status? (pending -> done|failed: written before an irreversible change)
 // GSI by-perm (sk -> pk, projects `permissions`); sparse GSIs audit-by-actor
 // and audit-by-target (actorSub/targetSub -> sk).
 import { randomUUID } from 'node:crypto';
@@ -137,6 +138,18 @@ export interface AuditEntry {
   targetSub?: string;
   before?: unknown;
   after?: unknown;
+  /**
+   * Written before a change that cannot be undone (a global sign-out): the
+   * entry is stored with status "pending" and completed by completeAudit
+   * (docs/design/authorization.md §12).
+   */
+  pending?: boolean;
+}
+
+/** The key of an audit entry, as writeWithAudit returns it. */
+export interface AuditKey {
+  pk: string;
+  sk: string;
 }
 
 export type TransactItem = NonNullable<TransactWriteCommandInput['TransactItems']>[number];
@@ -338,9 +351,9 @@ export class AuthzStore {
   /**
    * Applies `items`, writes the audit entry, and increments CONFIG/VERSION, all
    * in one TransactWriteItems: no change goes unrecorded or unnoticed by the
-   * authorizer's cache.
+   * authorizer's cache. Returns the entry's key.
    */
-  async writeWithAudit(items: readonly TransactItem[], entry: AuditEntry): Promise<void> {
+  async writeWithAudit(items: readonly TransactItem[], entry: AuditEntry): Promise<AuditKey> {
     if (!entry.actorSub) throw new AuthzError('invalid_audit', 'An audit entry needs the actor sub.');
     if (!entry.action || !entry.target) throw new AuthzError('invalid_audit', 'An audit entry needs an action and a target.');
     if (items.length + 2 > MAX_TRANSACT_ITEMS) {
@@ -360,23 +373,59 @@ export class AuthzStore {
     if (entry.targetSub) audit.targetSub = entry.targetSub;
     if (entry.before !== undefined) audit.before = entry.before;
     if (entry.after !== undefined) audit.after = entry.after;
+    if (entry.pending) audit.status = 'pending';
 
     await this.#db.send(
       new TransactWriteCommand({
         TransactItems: [
           ...items,
           { Put: { TableName: this.#table, Item: audit, ConditionExpression: 'attribute_not_exists(pk)' } },
-          {
-            Update: {
-              TableName: this.#table,
-              Key: { pk: 'CONFIG', sk: 'VERSION' },
-              UpdateExpression: 'ADD #v :one',
-              ExpressionAttributeNames: { '#v': 'version' },
-              ExpressionAttributeValues: { ':one': 1 },
-            },
-          },
+          this.#versionBump(),
         ],
       }),
     );
+    return { pk: String(audit.pk), sk: String(audit.sk) };
+  }
+
+  /**
+   * Completes a pending audit entry: sets its status to `done` (or `failed` when
+   * the change it announced did not happen) together with `items`, in one
+   * transaction. Conditional on the entry still being pending, so an entry is
+   * completed once. CONFIG/VERSION is bumped only when `items` change data.
+   */
+  async completeAudit(key: AuditKey, outcome: 'done' | 'failed', items: readonly TransactItem[] = []): Promise<void> {
+    if (items.length + 2 > MAX_TRANSACT_ITEMS) {
+      throw new AuthzError('too_many_changes', `At most ${MAX_TRANSACT_ITEMS - 2} changes fit in one audited write.`);
+    }
+    await this.#db.send(
+      new TransactWriteCommand({
+        TransactItems: [
+          ...items,
+          {
+            Update: {
+              TableName: this.#table,
+              Key: { pk: key.pk, sk: key.sk },
+              UpdateExpression: 'SET #s = :outcome, completedAt = :at',
+              ConditionExpression: '#s = :pending',
+              ExpressionAttributeNames: { '#s': 'status' },
+              ExpressionAttributeValues: { ':outcome': outcome, ':at': new Date(this.#clock()).toISOString(), ':pending': 'pending' },
+            },
+          },
+          ...(items.length ? [this.#versionBump()] : []),
+        ],
+      }),
+    );
+  }
+
+  #versionBump(): TransactItem {
+    return {
+      Update: {
+        TableName: this.#table,
+        Key: { pk: 'CONFIG', sk: 'VERSION' },
+        UpdateExpression: 'ADD #v :one',
+        ExpressionAttributeNames: { '#v': 'version' },
+        ExpressionAttributeValues: { ':one': 1 },
+      },
+    };
   }
 }

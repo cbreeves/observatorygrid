@@ -218,3 +218,24 @@ T-003 must not be deployed without T-004 (§6). T-009 deploys them together.
 4. **Group changes take effect immediately through `tokensValidAfter`,** on the condition that the re-token is invisible to the user: no reload, no prompt, at most a longer wait on one click (§4.1).
 5. **The audit log never expires.** No TTL on `AUDIT#` items; they are kept with the table's retention and point-in-time recovery.
 6. **Account deletion erases the person from every store** (2026-12-09). This applies to the stores added here and to the observability store planned later (OpenSearch or similar), which will delete a deleted user's records too. For the audit log this means pseudonymization, not deletion (§5.1). The record of what changed, and when, is kept forever; who it was is not. The privacy policy's 30-day promise stays true without changing its wording.
+
+## 12. Admin changes are audited or undone (2026-12-09)
+
+Decided 2026-12-09 ("retry audit, then roll back"; T-050). **No admin or review change takes effect without an audit entry.** Some changes are made in Cognito and recorded in a DynamoDB transaction (the audit entry, `tokensValidAfter`, the version bump). Those two can't share a transaction, so each action uses one of two patterns (code: `api/src/lib/audit-guard.ts`):
+
+**Change, then audit, or undo.** The Cognito change is made first. The audited write is retried (3 attempts, 0.5 s and then 1.5 s apart, about 2 s in all; validation errors and lost conditional races are not retried). If it still fails, the inverse Cognito change is applied and the request fails with 500 `not_applied` ("nothing changed"). If the inverse fails too, an error is logged with what is left (ids and the sub only, never an email, name or username) and the request fails with 500 `partially_applied`, naming the manual fix.
+
+| Action | Cognito change | Inverse |
+|---|---|---|
+| `role.create` | CreateGroup | DeleteGroup (the group is new and empty) |
+| `role.describe` | UpdateGroup | UpdateGroup with the previous description |
+| `user.roles.set` | AdminAdd/RemoveUserFromGroup, removals first | remove the groups that were added, then add back the ones removed (less access first), every step tried |
+| `researcher.approve` | AdminAddUserToGroup `researcher` | AdminRemoveUserFromGroup, but only if this approval added the role (not if the applicant already held it) and the application is not approved anyway. `tokensValidAfter` and the decision are the retried writes. A lost race (the application changed) is not retried: the role is removed again and the reviewer gets 409 `conflict`; if removing it fails, 409 `conflict_role_added` as before |
+
+**Audit first (pending), then change.** For a change that cannot be undone, the audit entry is written first with `status: "pending"` (retried; if it can't be written, the change is not started: 500 `not_applied`). After the change, the entry is completed (`status: "done"`, with `completedAt`) in the same transaction as the data that goes with it. If the Cognito call fails, the entry is set to `status: "failed"`. If completing it fails, the entry stays `pending` (the log still shows the change) and the request fails with 500 `partially_applied`.
+
+| Action | Why | Completed with |
+|---|---|---|
+| `user.signout` | a global sign-out can't be undone | `tokensValidAfter`, after the sessions are deleted; if that fails, the fix is to sign the user out again |
+
+Already audit-first, unchanged: `role.delete` writes its audit entry together with deleting the role's grants, then deletes the group. If deleting the group then fails, the role has no permissions (fail closed) and the audit entry exists. The other admin actions (`permission.*`, `role.permissions.set`, `route.permissions.set`, `user.permissions.set`, `user.revoke`, `flag.*`) and `researcher.reject` and `researcher.resubmission.set` touch only DynamoDB and are written in one audited transaction. Entries without `status` are ordinary (complete) entries. The admin audit API returns `status` when it is set.
