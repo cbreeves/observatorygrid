@@ -24,6 +24,7 @@ export const NAV: NavItem[] = [
   { id: 'admin', place: 'top', to: '/admin', label: 'Admin', visibleIfAnyIn: 'admin' },
   // Never satisfied until T-029 sets its access: the flag is off by default.
   { id: 'researcher', place: 'left', to: '/researcher', label: 'Research Application', access: { feature: 'researchers', permission: 'authenticated' } },
+  { id: 'equipment', place: 'left', to: '/equipment', label: 'Equipment', access: { feature: 'observers', permission: 'observer' } },
   { id: 'admin.permissions', place: 'admin', to: 'permissions', label: 'Permissions', access: { permission: 'admin' } },
   { id: 'admin.roles', place: 'admin', to: 'roles', label: 'Roles', access: { permission: 'admin' } },
   { id: 'admin.users', place: 'admin', to: 'users', label: 'Users', access: { permission: 'admin' } },
