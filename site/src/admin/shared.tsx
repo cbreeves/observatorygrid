@@ -237,12 +237,23 @@ export interface PermissionInfo {
   name: string;
   description: string;
   reserved: boolean;
-  usage: { roles: number; users: number; routes: number };
+  /** `everyone` (a default grant) and `exclusions` (roles excluding it) are absent from older responses. */
+  usage: { roles: number; users: number; routes: number; everyone?: boolean; exclusions?: number };
 }
 export interface RoleInfo {
   name: string;
   description: string;
   permissions: string[];
+  /** Permissions the role's members never hold, whatever grants them (docs/design/equipment.md §2). */
+  exclusions?: string[];
   protected: boolean;
   memberCount: number;
 }
+/** GET /admin/roles: the roles, and the default grants every signed-in user holds. */
+export interface RolesResponse {
+  roles: RoleInfo[];
+  everyone?: { permissions: string[] };
+}
+
+/** Neither can be default-granted or excluded (the API refuses both). */
+export const notDefaultable = (name: string) => name === 'admin' || name === 'authenticated';

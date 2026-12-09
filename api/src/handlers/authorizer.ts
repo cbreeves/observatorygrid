@@ -94,7 +94,7 @@ export function createHandler(deps: AuthorizerDeps) {
       if (!snap || !required || required.length === 0) return deny('no_requirement', sub);
 
       const groups = claims['cognito:groups'] ?? [];
-      const effective = effectivePermissions(user.permissions, groups, snap.roleGrants);
+      const effective = effectivePermissions(user.permissions, groups, snap.roleGrants, snap);
       if (!isAllowed(routeKey, required, effective)) return deny('missing_permission', sub);
 
       if ((isAdminRoute(routeKey) || required.includes(ADMIN)) && !(await deps.mfaEnabled(sub))) {

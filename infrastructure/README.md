@@ -222,7 +222,11 @@ and says what to do. It reads the table name from the API stack's
    `POST /api/researcher-applications/{id}/decision`,
    `POST /api/researcher-applications/{id}/email-preview` and
    `PUT /api/researcher-applications/{id}/resubmission` → `researchers:review`
-   (`docs/design/researcher-applications.md` §4, §5);
+   (`docs/design/researcher-applications.md` §4, §5); and `PERM#observer`
+   ("Observer: records equipment and can be matched to requests"), the default
+   grant `DEFAULTS / PERM#observer` (every signed-in user is an observer), and
+   the exclusions `ROLE#admin / EXCL#observer` and `ROLE#admin / EXCL#researcher`
+   (admins are neither observers nor researchers; `docs/design/equipment.md` §2);
 3. adds the user to `admin`, sets their `tokensValidAfter` to now, writes an
    audit entry (actor `bootstrap`) and increments `CONFIG/VERSION`;
 4. recounts each permission's uses, as `authz-uses` does (below). The
@@ -239,11 +243,12 @@ python3 infrastructure/deploy.py authz-uses
 ```
 
 Every permission item (`PERM#<name>` / `META`) keeps `uses`: the number of
-role grants, direct grants and route requirements that name it. The admin API
+role grants, direct grants, default grants (`DEFAULTS`), role exclusions
+(`ROLE#<role>` / `EXCL#<name>`) and route requirements that name it. The admin API
 moves it in the same transaction as each of those changes, and retires a
 permission only while it is 0 (`docs/design/authorization.md` §5). This step
 sets it from the data: a strongly consistent `scan` of the permissions, then
-one of the grants and route requirements, then a conditional `update-item`
+one of the grants, defaults, exclusions and route requirements, then a conditional `update-item`
 (`SET #uses = :n`, only if `uses` is still what was read) for each count that
 is wrong. If an admin changes a permission's uses meanwhile, it counts again.
 It is idempotent and safe to run while the admin API is in use; `--dry-run`

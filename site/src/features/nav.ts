@@ -19,6 +19,8 @@ export interface NavItem {
 
 export const NAV: NavItem[] = [
   { id: 'blog', place: 'top', to: `/blog/${posts[0].slug}`, label: 'Blog' },
+  // The help center (T-086); hidden with the Help links and tips' "More in Help" until T-092 turns the flag on.
+  { id: 'help', place: 'top', to: '/help', label: 'Help', access: { feature: 'help' } },
   { id: 'admin', place: 'top', to: '/admin', label: 'Admin', visibleIfAnyIn: 'admin' },
   // Never satisfied until T-029 sets its access: the flag is off by default.
   { id: 'researcher', place: 'left', to: '/researcher', label: 'Research Application', access: { feature: 'researchers', permission: 'authenticated' } },

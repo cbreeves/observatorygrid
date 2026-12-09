@@ -16,7 +16,16 @@ interface UserDetail extends UserRef {
   providerGroups?: string[];
   directPermissions: string[];
   effectivePermissions: string[];
+  /** Why each permission is held, and the roles that exclude it (absent from older responses). */
+  permissions?: PermissionExplanation[];
   mfa: { enabled: boolean; methods: string[] };
+}
+type PermissionSource = { kind: 'implicit' } | { kind: 'default' } | { kind: 'direct' } | { kind: 'role'; role: string };
+interface PermissionExplanation {
+  name: string;
+  sources: PermissionSource[];
+  /** Roles that exclude it: the user does not hold it. */
+  excludedBy: string[];
 }
 
 /** "us-east-1_AbC123_Facebook" -> "Facebook" (a pool id is `<region>_<id>`). */
@@ -24,15 +33,51 @@ const providerName = (group: string) => group.replace(/^[^_]+_[^_]+_/, '');
 
 const label = (u: UserRef) => u.name || u.email || 'This user';
 
-/** Where each effective permission comes from. */
-export function sources(user: UserDetail, roles: RoleInfo[]): { permission: string; from: string[] }[] {
+const sourceText = (s: PermissionSource) =>
+  s.kind === 'implicit' ? 'every signed-in user' : s.kind === 'default' ? 'default grant to everyone' : s.kind === 'direct' ? 'direct grant' : `role ${s.role}`;
+
+/** Where each permission comes from, and the roles that exclude it (it is then not held). */
+export function sources(user: UserDetail, roles: RoleInfo[]): { permission: string; from: string[]; excludedBy: string[] }[] {
+  if (user.permissions) {
+    return user.permissions.map((p) => ({ permission: p.name, from: p.sources.map(sourceText), excludedBy: p.excludedBy }));
+  }
   return user.effectivePermissions.map((permission) => {
     const from: string[] = [];
     if (permission === 'authenticated') from.push('every signed-in user');
     if (user.directPermissions.includes(permission)) from.push('direct grant');
     for (const r of roles) if (user.roles.includes(r.name) && r.permissions.includes(permission)) from.push(`role ${r.name}`);
-    return { permission, from };
+    return { permission, from, excludedBy: [] };
   });
+}
+
+/**
+ * What changing the user's roles to `draft` does to exclusions: permissions they
+ * hold now that an added role excludes, and excluded ones no removed role excludes any more.
+ */
+export function exclusionEffects(user: UserDetail, roles: RoleInfo[], draft: string[]): { lose: { permission: string; role: string }[]; regain: string[] } {
+  const exclusions = (name: string) => roles.find((r) => r.name === name)?.exclusions ?? [];
+  const grants = (name: string) => roles.find((r) => r.name === name)?.permissions ?? [];
+  const { added } = diff(user.roles, draft);
+  const lose: { permission: string; role: string }[] = [];
+  const losing = new Set<string>();
+  for (const r of added) {
+    for (const p of exclusions(r)) {
+      if (!losing.has(p) && user.effectivePermissions.includes(p)) {
+        lose.push({ permission: p, role: r });
+        losing.add(p);
+      }
+    }
+  }
+  const regain: string[] = [];
+  for (const p of user.permissions ?? []) {
+    if (p.excludedBy.length === 0 || losing.has(p.name)) continue;
+    // Still excluded by a role kept, or by an added one?
+    if (draft.some((r) => exclusions(r).includes(p.name))) continue;
+    // Still granted after the change: by something other than a removed role.
+    const kept = p.sources.some((s) => s.kind !== 'role' || draft.includes(s.role)) || draft.some((r) => grants(r).includes(p.name));
+    if (kept) regain.push(p.name);
+  }
+  return { lose, regain };
 }
 
 function UserDetailView({ sub, roles, permissions, me, onChanged }: { sub: string; roles: RoleInfo[]; permissions: PermissionInfo[]; me: string | null; onChanged(): void }) {
@@ -62,6 +107,7 @@ function UserDetailView({ sub, roles, permissions, me, onChanged }: { sub: strin
   const saveRoles = () => {
     const { added, removed } = diff(user.roles, draftRoles);
     if (!added.length && !removed.length) return;
+    const exclusion = exclusionEffects(user, roles, draftRoles);
     ask({
       title: `Change roles of ${who}`,
       effects: [
@@ -75,6 +121,16 @@ function UserDetailView({ sub, roles, permissions, me, onChanged }: { sub: strin
           <>
             {who} will lose <Code>{r}</Code>
             {roles.find((x) => x.name === r)?.permissions.length ? <> and the permissions it gives (unless held another way)</> : null}.
+          </>
+        )),
+        ...exclusion.lose.map(({ permission, role }) => (
+          <>
+            {who} will lose <Code>{permission}</Code> (excluded by <Code>{role}</Code>).
+          </>
+        )),
+        ...exclusion.regain.map((p) => (
+          <>
+            {who} will hold <Code>{p}</Code> again (no longer excluded).
           </>
         )),
         'The change takes effect on their next request.',
@@ -173,11 +229,22 @@ function UserDetailView({ sub, roles, permissions, me, onChanged }: { sub: strin
 
       <Group title="Effective permissions">
         <ul className="admin-effective">
-          {sources(user, roles).map((s) => (
-            <li key={s.permission}>
-              <Code>{s.permission}</Code> <span className="hint">via {s.from.join(', ') || 'unknown'}</span>
-            </li>
-          ))}
+          {sources(user, roles).map((s) =>
+            s.excludedBy.length > 0 ? (
+              <li key={s.permission}>
+                <del>
+                  <Code>{s.permission}</Code>
+                </del>{' '}
+                <span className="hint">
+                  excluded by {s.excludedBy.join(', ')} (would come via {s.from.join(', ') || 'unknown'})
+                </span>
+              </li>
+            ) : (
+              <li key={s.permission}>
+                <Code>{s.permission}</Code> <span className="hint">via {s.from.join(', ') || 'unknown'}</span>
+              </li>
+            ),
+          )}
         </ul>
       </Group>
 

@@ -7,6 +7,8 @@
 //                                  route requirements, moved in the same transaction as each)
 //   ROLE#<group>     META          deleting (ISO time; set while the role is being deleted)
 //   ROLE#<group>     PERM#<name>   grantedAt, grantedBy
+//   ROLE#<group>     EXCL#<name>   createdAt, createdBy (members never hold <name>)
+//   DEFAULTS         PERM#<name>   grantedAt (every signed-in user holds <name>; who set it is in the audit log)
 //   USER#<sub>       META          tokensValidAfter
 //   USER#<sub>       PERM#<name>   grantedAt, grantedBy
 //   ROUTE#<routeKey> META          permissions (string set), updatedAt, updatedBy
@@ -54,14 +56,20 @@ export class AuthzError extends Error {
   }
 }
 
+/** The partition of the default grants (docs/design/equipment.md §2). */
+export const DEFAULTS = 'DEFAULTS';
+
 /**
  * What a permission name is being used for:
  * - `create` / `delete`: the permission itself. Neither reserved name may be
  *   created or deleted (`admin` always exists; `authenticated` is implicit).
  * - `grant`: to a role or a user. `authenticated` cannot be granted.
  * - `require`: as a route requirement. Both reserved names are allowed.
+ * - `default` / `exclude`: a default grant to everyone signed in, or a role's
+ *   exclusion. Neither reserved name may be used (making everyone an admin, or
+ *   excluding `admin` or `authenticated`, is never right).
  */
-export type PermissionUse = 'create' | 'delete' | 'grant' | 'require';
+export type PermissionUse = 'create' | 'delete' | 'grant' | 'require' | 'default' | 'exclude';
 
 /** Throws AuthzError if `name` is not a valid permission name for `use`. */
 export function checkPermissionName(name: unknown, use: PermissionUse): string {
@@ -73,6 +81,13 @@ export function checkPermissionName(name: unknown, use: PermissionUse): string {
   }
   if (use === 'create' || use === 'delete') {
     if (isReservedPermission(name)) throw new AuthzError('reserved_permission', `"${name}" is reserved and cannot be ${use}d.`);
+  } else if (use === 'default' || use === 'exclude') {
+    if (isReservedPermission(name)) {
+      throw new AuthzError(
+        'reserved_permission',
+        use === 'default' ? `"${name}" is reserved and cannot be granted to everyone.` : `"${name}" is reserved and cannot be excluded.`,
+      );
+    }
   } else if (use === 'grant' && name === AUTHENTICATED) {
     throw new AuthzError('reserved_permission', `"${AUTHENTICATED}" is held by every signed-in user and cannot be granted.`);
   }
@@ -83,12 +98,80 @@ export function checkPermissionName(name: unknown, use: PermissionUse): string {
 
 export type RoleGrants = ReadonlyMap<string, ReadonlySet<string>>;
 
-/** `authenticated` ∪ direct grants ∪ the grants of every role (Cognito group) the caller is in. */
-export function effectivePermissions(direct: Iterable<string>, groups: Iterable<string>, roleGrants: RoleGrants): Set<string> {
-  const effective = new Set<string>([AUTHENTICATED]);
-  for (const p of direct) effective.add(p);
-  for (const g of groups) for (const p of roleGrants.get(g) ?? []) effective.add(p);
-  return effective;
+/** Default grants and role exclusions (docs/design/equipment.md §2). */
+export interface PermissionRules {
+  /** Granted to every signed-in user (DEFAULTS/PERM#<name>). */
+  defaults?: Iterable<string>;
+  /** Role -> permissions its members never hold (ROLE#<role>/EXCL#<name>). */
+  exclusions?: RoleGrants;
+}
+
+/** Where a held permission comes from. */
+export type PermissionSource =
+  | { kind: 'implicit' }
+  | { kind: 'default' }
+  | { kind: 'direct' }
+  | { kind: 'role'; role: string };
+
+/** One permission a user would hold, why, and the roles that exclude it (empty if it is held). */
+export interface PermissionExplanation {
+  name: string;
+  sources: PermissionSource[];
+  excludedBy: string[];
+}
+
+/**
+ * Every permission the caller would hold, with its sources, and the roles
+ * (among `groups`) that exclude it. Reserved names are never default-granted
+ * nor excluded, whatever the data says (the admin API refuses both; this keeps
+ * a stray item from making everyone an admin or locking admins out).
+ */
+export function explainPermissions(
+  direct: Iterable<string>,
+  groups: Iterable<string>,
+  roleGrants: RoleGrants,
+  rules: PermissionRules = {},
+): PermissionExplanation[] {
+  const sources = new Map<string, PermissionSource[]>([[AUTHENTICATED, [{ kind: 'implicit' }]]]);
+  const add = (name: string, source: PermissionSource) => {
+    const list = sources.get(name);
+    if (list) list.push(source);
+    else sources.set(name, [source]);
+  };
+  for (const p of rules.defaults ?? []) if (!isReservedPermission(p)) add(p, { kind: 'default' });
+  for (const p of direct) add(p, { kind: 'direct' });
+  const roles = [...new Set(groups)].sort();
+  for (const g of roles) for (const p of roleGrants.get(g) ?? []) add(p, { kind: 'role', role: g });
+  const excludedBy = new Map<string, string[]>();
+  for (const g of roles) {
+    for (const p of rules.exclusions?.get(g) ?? []) {
+      if (isReservedPermission(p)) continue;
+      const list = excludedBy.get(p);
+      if (list) list.push(g);
+      else excludedBy.set(p, [g]);
+    }
+  }
+  return [...sources]
+    .map(([name, from]) => ({ name, sources: from, excludedBy: excludedBy.get(name) ?? [] }))
+    .sort((a, b) => a.name.localeCompare(b.name));
+}
+
+/**
+ * ({`authenticated`} ∪ defaults ∪ direct grants ∪ the grants of every role (Cognito
+ * group) the caller is in) − the exclusions of those roles. An exclusion beats
+ * every grant, direct grants included.
+ */
+export function effectivePermissions(
+  direct: Iterable<string>,
+  groups: Iterable<string>,
+  roleGrants: RoleGrants,
+  rules: PermissionRules = {},
+): Set<string> {
+  return new Set(
+    explainPermissions(direct, groups, roleGrants, rules)
+      .filter((p) => p.excludedBy.length === 0)
+      .map((p) => p.name),
+  );
 }
 
 /** True for every route under /api/admin (route keys look like "GET /api/admin/users/{sub}"). */
@@ -119,6 +202,10 @@ export interface AuthzSnapshot {
   routes: ReadonlyMap<string, readonly string[]>;
   /** Role (Cognito group) -> granted permissions. */
   roleGrants: RoleGrants;
+  /** Permissions granted to every signed-in user. */
+  defaults: ReadonlySet<string>;
+  /** Role (Cognito group) -> permissions its members never hold. */
+  exclusions: RoleGrants;
   /** Stored states of the flags the store was asked to read (FLAG#<name>); absent means off. */
   flags: FlagStates;
 }
@@ -226,7 +313,7 @@ export class AuthzStore {
   async authorize(routeKey: string, direct: Iterable<string>, groups: Iterable<string>): Promise<boolean> {
     const snap = await this.snapshot();
     if (!snap) return false;
-    return isAllowed(routeKey, snap.routes.get(routeKey), effectivePermissions(direct, groups, snap.roleGrants));
+    return isAllowed(routeKey, snap.routes.get(routeKey), effectivePermissions(direct, groups, snap.roleGrants, snap));
   }
 
   async #refresh(): Promise<void> {
@@ -235,12 +322,14 @@ export class AuthzStore {
       const version = await this.#readVersion();
       if (this.#snapshot && version === this.#snapshot.version && !this.#confirm) return;
       const changed = this.#snapshot !== undefined && version !== this.#snapshot.version;
-      const [routes, roleGrants, flags] = await Promise.all([
+      const empty = { roleGrants: new Map<string, Set<string>>(), exclusions: new Map<string, Set<string>>() };
+      const [routes, { roleGrants, exclusions }, defaults, flags] = await Promise.all([
         this.#flagsOnly ? new Map<string, readonly string[]>() : this.#loadRoutes(),
-        this.#flagsOnly ? new Map<string, Set<string>>() : this.#loadRoleGrants(),
+        this.#flagsOnly ? empty : this.#loadRoleRules(),
+        this.#flagsOnly ? new Set<string>() : this.#loadDefaults(),
         this.#loadFlags(),
       ]);
-      this.#snapshot = { version, routes, roleGrants, flags };
+      this.#snapshot = { version, routes, roleGrants, defaults, exclusions, flags };
       this.#confirm = changed;
     } catch (err) {
       this.#logError(
@@ -304,31 +393,46 @@ export class AuthzStore {
     return routes;
   }
 
-  // Role grants live in one partition per role; the by-perm index lists them
-  // per permission, so this is one query per existing permission. A grant of
-  // a permission with no PERM# item (retiring one still counted as used is refused) is
-  // not seen, which can only deny.
-  async #loadRoleGrants(): Promise<Map<string, Set<string>>> {
+  // Role grants and exclusions live in one partition per role; the by-perm
+  // index lists them per permission, so this is two queries per existing
+  // permission. A grant of a permission with no PERM# item is not seen, which
+  // can only deny; neither is an exclusion of one, but retiring a permission is
+  // refused while it is excluded anywhere (exclusions count in `uses`).
+  async #loadRoleRules(): Promise<{ roleGrants: Map<string, Set<string>>; exclusions: Map<string, Set<string>> }> {
     const names = (await this.#metaItems('PERM#')).map((i) => String(i.pk).slice('PERM#'.length));
-    const grants = new Map<string, Set<string>>();
-    const perPerm = await Promise.all(
-      names.map((name) =>
-        this.#queryAll({
-          IndexName: 'by-perm',
-          KeyConditionExpression: 'sk = :perm AND begins_with(pk, :role)',
-          ExpressionAttributeValues: { ':perm': `PERM#${name}`, ':role': 'ROLE#' },
-        }).then((items) => ({ name, items })),
-      ),
-    );
-    for (const { name, items } of perPerm) {
-      for (const item of items) {
-        const role = String(item.pk).slice('ROLE#'.length);
-        let set = grants.get(role);
-        if (!set) grants.set(role, (set = new Set()));
-        set.add(name);
+    const byRole = async (prefix: 'PERM#' | 'EXCL#') => {
+      const map = new Map<string, Set<string>>();
+      const perPerm = await Promise.all(
+        names.map((name) =>
+          this.#queryAll({
+            IndexName: 'by-perm',
+            KeyConditionExpression: 'sk = :perm AND begins_with(pk, :role)',
+            ExpressionAttributeValues: { ':perm': `${prefix}${name}`, ':role': 'ROLE#' },
+          }).then((items) => ({ name, items })),
+        ),
+      );
+      for (const { name, items } of perPerm) {
+        for (const item of items) {
+          const role = String(item.pk).slice('ROLE#'.length);
+          let set = map.get(role);
+          if (!set) map.set(role, (set = new Set()));
+          set.add(name);
+        }
       }
-    }
-    return grants;
+      return map;
+    };
+    const [roleGrants, exclusions] = await Promise.all([byRole('PERM#'), byRole('EXCL#')]);
+    return { roleGrants, exclusions };
+  }
+
+  /** The default grants: one strongly consistent Query of the DEFAULTS partition. */
+  async #loadDefaults(): Promise<Set<string>> {
+    const items = await this.#queryAll({
+      KeyConditionExpression: 'pk = :pk AND begins_with(sk, :perm)',
+      ExpressionAttributeValues: { ':pk': DEFAULTS, ':perm': 'PERM#' },
+      ConsistentRead: true,
+    });
+    return new Set(items.map((i) => String(i.sk).slice('PERM#'.length)));
   }
 
   /** A user's direct grants and tokensValidAfter, in one Query of USER#<sub>. */

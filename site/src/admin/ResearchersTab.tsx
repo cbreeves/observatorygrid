@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Researchers tab (docs/design/researcher-applications.md §8): queue, detail, decide.
-import { useCallback, useEffect, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useId, useState, type ReactNode } from 'react';
 import { ApiError } from '../auth/api';
 import { useAuth } from '../auth/AuthContext';
 import { INSTITUTION_KINDS, OBSERVATION_KINDS, POSITIONS, RESEARCH_AREAS, type ApplicationForm } from '../../../shared/researcher-application';
@@ -136,6 +136,10 @@ function Decisions({ app }: { app: Summary }) {
 
 type Choice = 'approve' | 'reject';
 
+/** "In the role admin, which excludes researcher" (docs/design/equipment.md §2). */
+const excludedRolesText = (roles: string[]) =>
+  `In ${roles.length === 1 ? 'the role' : 'the roles'} ${roles.join(', ')}, which ${roles.length === 1 ? 'excludes' : 'exclude'} the researcher permission`;
+
 /**
  * The email the drafted decision would send, rendered by the API (researcher-email.ts), so the site keeps
  * no copy of its wording. Asked for PREVIEW_DELAY_MS after the last change to the draft; a reply to an
@@ -182,6 +186,10 @@ function DecisionPanel({ detail, onDone, onConflict, send }: {
   const { ask, dialog } = useConfirm();
   const daysOk = Number.isInteger(days) && days >= 1 && days <= 365;
   const invalid = choice === 'reject' && resub === 'after_days' && !daysOk;
+  // The API refuses (409 `excluded`) to approve someone in a role that excludes researcher.
+  const excludedBy = detail.account?.researcherExcludedBy ?? [];
+  const excluded = choice === 'approve' && excludedBy.length > 0;
+  const excludedId = useId();
   const now = Date.now();
 
   /** Runs a request; a 409 reloads the application and says why instead of failing the dialog. */
@@ -236,15 +244,22 @@ function DecisionPanel({ detail, onDone, onConflict, send }: {
     <form
       onSubmit={(e) => {
         e.preventDefault();
-        if (!invalid) review();
+        if (!invalid && !excluded) review();
       }}
     >
       <Group
         title="Decide"
         actions={
-          <button type="submit" className="button" disabled={invalid}>
-            {choice === 'approve' ? 'Approve…' : 'Reject…'}
-          </button>
+          <>
+            <button type="submit" className="button" disabled={invalid || excluded} aria-describedby={excluded ? excludedId : undefined}>
+              {choice === 'approve' ? 'Approve…' : 'Reject…'}
+            </button>
+            {excluded && (
+              <span id={excludedId} className="hint">
+                {excludedRolesText(excludedBy)}: approving would grant nothing usable. Remove them from {excludedBy.length === 1 ? 'that role' : 'those roles'} first, or reject.
+              </span>
+            )}
+          </>
         }
       >
         <FieldGroup legend="Decision" id="decision">
@@ -438,6 +453,7 @@ function DetailView({ id, onChanged }: { id: string; onChanged(): void }) {
             <li>MFA {account.mfaEnabled ? 'on' : 'off'}</li>
             <li>Sign-in method: {account.signInMethod}</li>
             {account.isResearcher && <li>Already has the researcher role</li>}
+            {(account.researcherExcludedBy?.length ?? 0) > 0 && <li>{excludedRolesText(account.researcherExcludedBy!)}</li>}
           </ul>
         ) : (
           <p className="muted">The account no longer exists.</p>

@@ -6,3 +6,4 @@ export { Group } from './Group';
 export type { GroupProps } from './Group';
 export { Stack, Cluster, Toolbar, PageHeader } from './layout';
 export type { Gap } from './layout';
+export { Tip } from './Tip';
