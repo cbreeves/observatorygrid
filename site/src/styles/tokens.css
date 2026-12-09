@@ -14,6 +14,11 @@
   --hover-bg: #353d42;
   --danger: #ef9a9a;
 
+  /* Focus ring: shown on every interactive element (:focus-visible); never removed. */
+  --focus-color: var(--accent);
+  --focus-width: 2px;
+  --focus-offset: 2px;
+
   /* Spacing: every margin, padding and gap. */
   --space-1: 4px;
   --space-2: 8px;

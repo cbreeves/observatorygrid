@@ -33,6 +33,14 @@
         "message": "Use the tokens (docs/design/ui.md \u00a74, \u00a76): 0, auto or var(--space-N) for spacing (negated or in calc() too), var(--font-*) or inherit for font-size, var(--page-w|form-w|read-w|dialog-w|control-w|label-w), 100% or none for max-width. Real exceptions need a stylelint-disable-next-line comment with the reason."
       }
     ],
+    "declaration-property-value-disallowed-list": [
+      {
+        "/^outline(-style)?$/": ["/^none$/", "/^0$/"]
+      },
+      {
+        "message": "Focus rings are never removed (docs/design/ui.md, Keyboard and focus rule 7): style outline with the --focus-* tokens, or replace it with an equally visible indicator and a stylelint-disable-next-line comment saying so."
+      }
+    ],
     "no-descending-specificity": null
   }
 }
