@@ -3,7 +3,11 @@ import { Navigate, Route, Routes } from 'react-router';
 import { useAuth } from './auth/AuthContext';
 import BlogNav from './components/BlogNav';
 import { Gate } from './features/access';
+import { HelpGate } from './features/help';
 import { LeftNav } from './features/NavRenderers';
+import { HelpArticlePage, HelpCenter } from './help/HelpCenter';
+import { HelpProvider } from './help/HelpContext';
+import { HelpPanel } from './help/HelpPanel';
 import Footer from './components/Footer';
 import Header from './components/Header';
 import NotFound from './components/NotFound';
@@ -50,6 +54,17 @@ function ResearcherRoute() {
   );
 }
 
+/** /help and /help/:id: the same access as the nav item (the help flag); otherwise the not-found page. */
+function HelpRoute({ children }: { children: ReactNode }) {
+  const { ready } = useAuth();
+  if (!ready) return <AppPage><p className="muted">Loading…</p></AppPage>;
+  return (
+    <HelpGate fallback={<AppPage><NotFound /></AppPage>}>
+      <AppPage>{children}</AppPage>
+    </HelpGate>
+  );
+}
+
 function BlogLayout({ children }: { children: ReactNode }) {
   return (
     <div className="layout">
@@ -71,7 +86,7 @@ function AppPage({ children }: { children: ReactNode }) {
 export default function App() {
   useUsageBeacon();
   return (
-    <>
+    <HelpProvider>
       <Header />
       <Routes>
         <Route path="/" element={<AppPage><Landing /></AppPage>} />
@@ -86,6 +101,8 @@ export default function App() {
             element={<main className="content app-content"><Suspense fallback={null}><UiGallery /></Suspense></main>}
           />
         )}
+        <Route path="/help" element={<HelpRoute><HelpCenter /></HelpRoute>} />
+        <Route path="/help/:id" element={<HelpRoute><HelpArticlePage /></HelpRoute>} />
         <Route path="/terms" element={<AppPage><Terms /></AppPage>} />
         <Route path="/privacy" element={<AppPage><Privacy /></AppPage>} />
         <Route path="/privacy/researchers" element={<AppPage><ResearcherPrivacy /></AppPage>} />
@@ -98,7 +115,8 @@ export default function App() {
         />
         <Route path="*" element={<AppPage><NotFound /></AppPage>} />
       </Routes>
+      <HelpPanel />
       <Footer />
-    </>
+    </HelpProvider>
   );
 }
