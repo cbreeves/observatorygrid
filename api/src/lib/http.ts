@@ -4,8 +4,13 @@ import { config } from './config.ts';
 export type Result = APIGatewayProxyStructuredResultV2;
 
 export class HttpError extends Error {
-  constructor(readonly status: number, readonly code: string, message: string) {
+  // Explicit fields, not parameter properties: node's type stripping (used by the tests) rejects those.
+  readonly status: number;
+  readonly code: string;
+  constructor(status: number, code: string, message: string) {
     super(message);
+    this.status = status;
+    this.code = code;
   }
 }
 

@@ -1,30 +1,22 @@
 // Profile API. Reached only through the JWE authorizer, which supplies the
 // caller's Cognito subject; the profile itself lives in DynamoDB.
-import type { APIGatewayProxyEventV2WithLambdaAuthorizer } from 'aws-lambda';
 import { CreateContactCommand, SESv2Client, UpdateContactCommand } from '@aws-sdk/client-sesv2';
 import { config } from '../lib/config.ts';
-import { errorResult, HttpError, json, readJson, type Result } from '../lib/http.ts';
+import { HttpError, json } from '../lib/http.ts';
+import { api, type Routes } from '../lib/middleware.ts';
 import { getProfile, updateProfile, type Profile, type ProfileChanges } from '../lib/profiles.ts';
-
-type Event = APIGatewayProxyEventV2WithLambdaAuthorizer<{ sub: string; username: string }>;
 
 const ses = new SESv2Client({});
 
-export async function handler(event: Event): Promise<Result> {
-  try {
-    const sub = event.requestContext.authorizer.lambda.sub;
-    switch (event.routeKey) {
-      case 'GET /api/profile':
-        return json(200, view(await requireProfile(sub)));
-      case 'PATCH /api/profile':
-        return json(200, view(await patch(sub, readJson(event))));
-      default:
-        return json(404, { error: 'not_found' });
-    }
-  } catch (err) {
-    return errorResult(err);
-  }
-}
+export const routes: Routes = {
+  'GET /api/profile': { auth: 'authenticated', handle: async ({ principal }) => json(200, view(await requireProfile(principal.sub))) },
+  'PATCH /api/profile': {
+    auth: 'authenticated',
+    handle: async ({ principal, body }) => json(200, view(await patch(principal.sub, body))),
+  },
+};
+
+export const handler = api(routes);
 
 async function requireProfile(sub: string): Promise<Profile> {
   const profile = await getProfile(sub);
