@@ -209,7 +209,7 @@ Resources:
         must:
           - Keep the key schema; changing it replaces the table.
           - Never get a TTL; audit entries are kept forever and only pseudonymized on account erasure.
-          - Stay writable only by the admin function; the authorizer gets read-only access.
+          - Stay writable only by the admin function; the authorizer gets read-only access. The one exception is account erasure (§5.1) in the auth function, which may only delete USER# items and rewrite who appears in AUDIT# entries, never create a grant.
     Properties:
       BillingMode: PAY_PER_REQUEST
       AttributeDefinitions:
@@ -366,6 +366,42 @@ Resources:
                 Effect: Allow
                 Action: [dynamodb:GetItem, dynamodb:UpdateItem, dynamodb:DeleteItem]
                 Resource: !GetAtt ProfileTable.Arn
+              # Account erasure (docs/design/authorization.md §5.1, api/src/lib/erasure.ts).
+              # DeleteItem only on USER#: the auth function can remove a user's
+              # grants but never create one.
+              - Sid: ErasureUserRecords
+                Effect: Allow
+                Action: [dynamodb:Query, dynamodb:DeleteItem]
+                Resource: !GetAtt AuthzTable.Arn
+                Condition:
+                  ForAllValues:StringLike:
+                    dynamodb:LeadingKeys: ['USER#*']
+              # Reads one audit entry (Query on its exact key) before rewriting it.
+              - Sid: ErasureAuditRead
+                Effect: Allow
+                Action: dynamodb:Query
+                Resource: !GetAtt AuthzTable.Arn
+                Condition:
+                  ForAllValues:StringLike:
+                    dynamodb:LeadingKeys: ['AUDIT#*']
+              # Pseudonymization rewrites only the attributes that can name a
+              # user; action and time cannot be changed.
+              - Sid: ErasureAuditRewrite
+                Effect: Allow
+                Action: dynamodb:UpdateItem
+                Resource: !GetAtt AuthzTable.Arn
+                Condition:
+                  ForAllValues:StringLike:
+                    dynamodb:LeadingKeys: ['AUDIT#*']
+                  ForAllValues:StringEquals:
+                    dynamodb:Attributes: [pk, sk, actorSub, targetSub, target, before, after]
+              # Finds the user's audit entries without a scan (KEYS_ONLY indexes).
+              - Sid: ErasureAuditIndexes
+                Effect: Allow
+                Action: dynamodb:Query
+                Resource:
+                  - !Sub ${AuthzTable.Arn}/index/audit-by-actor
+                  - !Sub ${AuthzTable.Arn}/index/audit-by-target
               - Sid: UnsubscribeOnDeletion
                 Effect: Allow
                 Action: ses:DeleteContact
@@ -674,6 +710,8 @@ Resources:
           CONTACT_LIST: !ImportValue observatorygrid-email-contact-list
           SESSION_DAYS: '30'
           USAGE_TABLE: !Ref UsageTable
+          # Account erasure only (see AuthRole).
+          AUTHZ_TABLE: !Ref AuthzTable
 
   AuthorizerFunction:
     Type: AWS::Lambda::Function
