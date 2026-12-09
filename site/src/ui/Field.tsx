@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Form rows (docs/design/ui.md §5): the label in the --label-w column, the control beside it.
+import type { GlossaryKey } from '../help/glossary';
+import { Tip } from './Tip';
 import { cloneElement, isValidElement, type ReactElement, type ReactNode } from 'react';
 
 /** The props Field sets on its control. */
@@ -21,12 +23,14 @@ export interface FieldProps {
   marker?: ReactNode;
   /** A character count or similar, under the control between the hint and the error. */
   count?: ReactNode;
+  /** A glossary term: an ⓘ tip after the label (definitions and background only). */
+  tip?: GlossaryKey;
   /** One control element; Field gives it the id, aria-describedby and aria-invalid. */
   children: ReactElement<ControlProps>;
 }
 
 /** One form row: label (with its marker), control, then hint, count and error under the control. */
-export function Field({ label, id, hint, error, marker, count, children }: FieldProps) {
+export function Field({ label, id, hint, error, marker, count, tip, children }: FieldProps) {
   const hintId = hint ? `${id}-hint` : undefined;
   const errorId = error ? `${id}-error` : undefined;
   const control = isValidElement(children)
@@ -36,12 +40,22 @@ export function Field({ label, id, hint, error, marker, count, children }: Field
         'aria-invalid': error ? true : children.props['aria-invalid'],
       })
     : children;
+  const labelEl = (
+    <label className="field-label" htmlFor={id}>
+      {label}
+      {marker && <span className="field-marker">{marker}</span>}
+    </label>
+  );
   return (
     <div className="field">
-      <label className="field-label" htmlFor={id}>
-        {label}
-        {marker && <span className="field-marker">{marker}</span>}
-      </label>
+      {tip ? (
+        <div className="field-label-row">
+          {labelEl}
+          <Tip term={tip} />
+        </div>
+      ) : (
+        labelEl
+      )}
       <div className="field-control">
         {control}
         {hint && <span id={hintId} className="field-hint">{hint}</span>}

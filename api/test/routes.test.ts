@@ -59,10 +59,13 @@ export function undeclaredFlags(tables: Record<string, Routes>): string[] {
   return problems;
 }
 
-/** Declared flags that no route names (docs/design/feature-flags.md §4). */
+/** Flags that gate only site UI and have no API route (named here with the reason; T-086 log). */
+const SITE_ONLY_FLAGS: readonly string[] = ['help']; // in-app help is static site content: Help links, panel, /help
+
+/** Declared flags that no route names (docs/design/feature-flags.md §4), except the site-only ones. */
 export function unusedFlags(tables: Record<string, Routes>): string[] {
   const used = new Set(Object.values(tables).flatMap((t) => Object.values(t).map((r) => r.flag)));
-  return FLAG_NAMES.filter((f) => !used.has(f)).map((f) => `unused flag "${f}"`);
+  return FLAG_NAMES.filter((f) => !used.has(f) && !SITE_ONLY_FLAGS.includes(f)).map((f) => `unused flag "${f}"`);
 }
 
 const tpl = templateRoutes(readFileSync(template, 'utf8'));

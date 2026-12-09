@@ -1471,8 +1471,8 @@ test('GET features lists every declared flag, off when nothing is stored, with i
   const r = await call('GET /api/admin/features');
   assert.equal(r.status, 200);
   assert.deepEqual(r.body.stale, []);
-  assert.deepEqual(r.body.flags.map((f: { name: string }) => f.name), ['researchers', 'usage-counting']);
-  assert.deepEqual(r.body.flags[0], {
+  assert.deepEqual(r.body.flags.map((f: { name: string }) => f.name), ['help', 'researchers', 'usage-counting']);
+  assert.deepEqual(r.body.flags[1], {
     name: 'researchers',
     description: 'Researcher applications: /researcher, review routes and tab',
     removeWith: 'T-024',
@@ -1482,12 +1482,12 @@ test('GET features lists every declared flag, off when nothing is stored, with i
     updatedBy: null,
     everyoneRequires: 'researcherNoticeInEffect',
     everyoneAllowed: false,
-    everyoneBlockedReason: r.body.flags[0].everyoneBlockedReason,
+    everyoneBlockedReason: r.body.flags[1].everyoneBlockedReason,
   });
-  assert.match(r.body.flags[0].everyoneBlockedReason, /Researcher Privacy Notice/);
-  assert.equal(r.body.flags[1].everyoneRequires, null);
-  assert.equal(r.body.flags[1].everyoneAllowed, true);
-  assert.equal(r.body.flags[1].everyoneBlockedReason, null);
+  assert.match(r.body.flags[1].everyoneBlockedReason, /Researcher Privacy Notice/);
+  assert.equal(r.body.flags[2].everyoneRequires, null);
+  assert.equal(r.body.flags[2].everyoneAllowed, true);
+  assert.equal(r.body.flags[2].everyoneBlockedReason, null);
   assertNoChange();
 });
 
@@ -1496,7 +1496,7 @@ test('GET features shows stored states and last change, and whether everyone pas
   table.put({ pk: 'FLAG#researchers', sk: 'META', state: 'roles', roles: new Set(['observers', 'beta']), updatedAt: '2026-12-08T00:00:00.000Z', updatedBy: ADMIN_SUB });
   table.put({ pk: 'FLAG#usage-counting', sk: 'META', state: 'everyone', updatedAt: '2026-12-07T00:00:00.000Z', updatedBy: 'other-admin' });
   const r = await call('GET /api/admin/features');
-  const [researchers, usage] = r.body.flags;
+  const [, researchers, usage] = r.body.flags;
   assert.deepEqual(
     { state: researchers.state, roles: researchers.roles, updatedAt: researchers.updatedAt, updatedBy: researchers.updatedBy },
     { state: 'roles', roles: ['beta', 'observers'], updatedAt: '2026-12-08T00:00:00.000Z', updatedBy: ADMIN_SUB },
@@ -1518,7 +1518,7 @@ test('GET features lists stored states of undeclared flags as stale', async () =
     { name: 'gone', state: 'roles', roles: ['observers'], updatedAt: null, updatedBy: null, stale: true },
     { name: 'old-beta', state: 'everyone', roles: [], updatedAt: '2026-11-01T00:00:00.000Z', updatedBy: ADMIN_SUB, stale: true },
   ]);
-  assert.deepEqual(r.body.flags.map((f: { name: string }) => f.name), ['researchers', 'usage-counting']);
+  assert.deepEqual(r.body.flags.map((f: { name: string }) => f.name), ['help', 'researchers', 'usage-counting']);
 });
 
 test('PUT features/{name} sets roles, audited with a version bump that refreshes cached states', async () => {
