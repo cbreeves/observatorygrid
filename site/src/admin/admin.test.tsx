@@ -48,8 +48,8 @@ const perm = (name: string, o: Partial<{ reserved: boolean; roles: number; users
 });
 const PERMS = [perm('admin', { reserved: true }), perm('authenticated', { reserved: true }), perm('observations:submit', { roles: 1 })];
 const ROLES = [
-  { name: 'admin', description: 'Admins', permissions: ['admin'], protected: true },
-  { name: 'observer', description: 'Observers', permissions: ['observations:submit'], protected: false },
+  { name: 'admin', description: 'Admins', permissions: ['admin'], protected: true, memberCount: 1 },
+  { name: 'observer', description: 'Observers', permissions: ['observations:submit'], protected: false, memberCount: 0 },
 ];
 
 beforeEach(() => {
@@ -164,6 +164,15 @@ test('roles: a role the server says has members becomes disabled with the reason
   expect(screen.getByText(/still has members. Remove them/)).toBeTruthy();
 });
 
+test('roles: Delete is disabled up front, with the reason, for a role that has members', async () => {
+  routes['GET /admin/roles'] = () => ({ roles: [...ROLES, { name: 'busy', description: 'Busy', permissions: [], protected: false, memberCount: 3 }] });
+  render(<RolesTab />);
+  await screen.findByText('Busy');
+  expect((screen.getByRole('button', { name: 'Delete busy' }) as HTMLButtonElement).disabled).toBe(true);
+  expect(screen.getByText(/This role has 3 members. Remove them/)).toBeTruthy();
+  expect((screen.getByRole('button', { name: 'Delete observer' }) as HTMLButtonElement).disabled).toBe(false);
+});
+
 const USER = { sub: 'sub-alice', email: 'alice@example.test', name: 'Alice', status: 'CONFIRMED', enabled: true };
 const detail = (over: object = {}) => ({
   ...USER,
@@ -269,19 +278,16 @@ test('routes: unmapped first, admin locked on admin routes, stale listed for rem
   await waitFor(() => expect(calls.find((c) => c.path.endsWith('old'))?.body).toEqual({ permissions: [] }));
 });
 
-test('audit: names are looked up live; deleted accounts show deleted-user-…', async () => {
+test('audit: names come with the page, with no per-person lookups; deleted accounts show deleted-user-…', async () => {
   routes['GET /admin/audit?month=' + new Date().toISOString().slice(0, 7)] = () => ({
     entries: [
       { id: 'b', at: '2026-12-02T10:00:00Z', actorSub: 'aaaaaaaa-1', action: 'user.revoke', target: 'USER#bbbbbbbb-2', targetSub: 'bbbbbbbb-2' },
       { id: 'a', at: '2026-12-01T10:00:00Z', actorSub: 'aaaaaaaa-1', action: 'permission.create', target: 'PERM#x:y', after: { description: 'd' } },
       { id: 'c', at: '2026-11-30T10:00:00Z', actorSub: 'aaaaaaaa-1', action: 'user.roles.set', target: 'USER#deleted-user-cccccccc-3', targetSub: 'deleted-user-cccccccc-3' },
     ],
+    people: { 'aaaaaaaa-1': { name: 'Alice', email: 'a@example.test' }, 'bbbbbbbb-2': null },
     next: null,
   });
-  routes['GET /admin/users/aaaaaaaa-1'] = () => ({ name: 'Alice', email: 'a@example.test' });
-  routes['GET /admin/users/bbbbbbbb-2'] = () => {
-    throw new ApiError(404, 'not_found', 'There is no such user.');
-  };
   render(<AuditTab />);
   await screen.findAllByText('Alice');
   await screen.findByText('deleted-user-bbbbbbbb');
@@ -290,7 +296,7 @@ test('audit: names are looked up live; deleted accounts show deleted-user-…', 
   expect(screen.queryByText(/deleted-user-deleted-/)).toBeNull();
   expect(calls.some((c) => c.path.includes('deleted-user-'))).toBe(false);
   expect(screen.getByText('PERM#x:y')).toBeTruthy();
-  expect(calls.filter((c) => c.path === '/admin/users/aaaaaaaa-1')).toHaveLength(1);
+  expect(calls.filter((c) => c.path.startsWith('/admin/users/'))).toHaveLength(0);
 });
 
 test('the admin code is a separate chunk, not in the main bundle', { timeout: 120_000 }, async () => {
@@ -339,7 +345,7 @@ const FLAGS = {
 
 function featuresRoutes() {
   routes['GET /admin/features'] = () => FLAGS;
-  routes['GET /admin/roles'] = () => ({ roles: [...ROLES, { name: 'beta', description: 'Beta', permissions: [], protected: false }] });
+  routes['GET /admin/roles'] = () => ({ roles: [...ROLES, { name: 'beta', description: 'Beta', permissions: [], protected: false, memberCount: 0 }] });
 }
 const row = (name: string) => within(screen.getByRole('listitem', { name }));
 

@@ -2,7 +2,7 @@
 id: T-043
 title: Admin API: role member counts and audit names in one call
 milestone: M7 Follow-ups
-status: todo
+status: done
 depends: [T-038]
 size: S
 model: sonnet
@@ -25,8 +25,8 @@ T-008 follow-ups. Today the UI learns a role has members only from the server's 
 - Other admin changes.
 
 ## Acceptance criteria
-- [ ] Roles carry member counts; the audit page needs one request (tests).
-- [ ] `tools/ci.sh` passes.
+- [x] Roles carry member counts; the audit page needs one request (tests).
+- [x] `tools/ci.sh` passes.
 
 ## Verify
 ```bash
@@ -39,3 +39,10 @@ tools/ci.sh
 -
 
 ## Progress log
+
+### 2026-12-09
+- `GET /api/admin/roles` now returns `memberCount` per role (paginated `ListUsersInGroup`). Roles tab shows the count and disables Delete with the reason up front.
+- `GET /api/admin/audit` now returns `people` (sub -> `{name,email}` or `null`; pseudonyms and nothing else omitted; one lookup per distinct sub; non-sub values are `null` without a lookup). Audit tab uses it and no longer calls `/users/{sub}`.
+- Tests: API (paged counts, people map, no pseudonym lookups) and site (no `/users/` calls, Delete disabled for roles with members).
+- Verify: `npm --prefix api test` (376 pass), `npm --prefix site test` (171 pass), `tools/ci.sh` OK.
+- No deviations. The `has_members` fallback in the UI is kept as a safety net.
