@@ -140,6 +140,7 @@ Resources:
 
   AuthTable:
     Type: AWS::DynamoDB::Table
+    # checkov:skip=CKV_AWS_28:Disposable by design (docs/design/authorization.md): losing it only signs everyone out, and backups would keep encrypted refresh tokens past sign-out and erasure.
     Metadata:
       com.aws.cloudformation.Context:
         why: >-
@@ -174,6 +175,7 @@ Resources:
 
   UsageTable:
     Type: AWS::DynamoDB::Table
+    # checkov:skip=CKV_AWS_119:Holds only aggregate counts, no personal data (docs/design/usage-counting.md), so AWS-owned encryption is the documented choice.
     DeletionPolicy: Retain
     UpdateReplacePolicy: Retain
     Metadata:

@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: Apache-2.0
 # Single CI gate: prerequisites, dependencies, API typecheck/tests/bundle, site build, site CSS lint,
-# CloudFormation lint, and the Python tests of the repo's tooling.
+# CloudFormation lint, the Python tests of the repo's tooling, and the blocking security and license
+# checks: secrets (Gitleaks), iac-security (Checkov), python-security (Bandit), licenses.
 # Usage: tools/ci.sh
 #
 # Output is short: one line per step. Each step's full output goes to build/ci.log; a failing step
@@ -50,6 +51,8 @@ summary() {
   case "$1" in
     "api tests") sed -n -E 's/^# (pass|fail|skipped|todo) ([0-9]+)$/\1 \2/p' "$STEP_OUT" | paste -sd ' ' ;;
     "python tests") grep -E '^Ran [0-9]+ tests' "$STEP_OUT" | tail -n 1 ;;
+    secrets | python-security | licenses) tail -n 1 "$STEP_OUT" ;;
+    iac-security) grep -E '^Passed checks' "$STEP_OUT" | paste -sd ' ' ;;
     prerequisites) head -n 1 "$STEP_OUT" ;;
   esac
 }
@@ -68,6 +71,10 @@ prerequisites() {
   fi
   if ! python3 -c 'import venv, ensurepip' 2>/dev/null; then
     echo "error: python3 venv support is missing (package python3-venv)"
+    missing=1
+  fi
+  if [ ! -x tools/bin/gitleaks ]; then
+    echo "error: gitleaks is not installed in tools/bin: run tools/bootstrap-security.sh"
     missing=1
   fi
   [ "$missing" = 0 ] && echo "node $(node --version), npm $(npm --version), $(python3 --version)"
@@ -91,6 +98,7 @@ cfn_lint() {
 }
 
 step prerequisites prerequisites
+step secrets tools/scan-secrets.sh
 step "python venv" tools/bootstrap-venv.sh
 step "api deps" deps api
 step "api typecheck" npm --prefix api run --silent typecheck
@@ -102,4 +110,8 @@ step "site tests" npm --prefix site test --silent
 step "site lint" npm --prefix site run --silent lint:css
 step "cfn-lint" cfn_lint
 step "python tests" tools/.venv/bin/python -I -B -m unittest discover --buffer -s tests/python -t tests/python
+step iac-security tools/security-checks.sh iac
+step python-security tools/security-checks.sh python
+step "local-infra venv" local-infra/bootstrap.sh
+step licenses tools/security-checks.sh licenses
 echo "CI OK"

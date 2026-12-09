@@ -87,7 +87,7 @@ def make_handler(upstream: str):
             headers = {k: v for k, v in self.headers.items() if k.lower() not in HOP_HEADERS}
             req = urllib.request.Request(upstream + self.path, data=body if body else None, headers=headers, method=self.command)
             try:
-                with urllib.request.urlopen(req, timeout=30) as res:
+                with urllib.request.urlopen(req, timeout=30) as res:  # nosec B310: main() allows only an http(s) upstream on localhost
                     self._reply(res.status, res.headers.items(), res.read())
             except urllib.error.HTTPError as err:
                 self._reply(err.code, err.headers.items(), err.read())
@@ -103,8 +103,9 @@ def make_handler(upstream: str):
 def main() -> None:
     port, upstream = int(sys.argv[1]), sys.argv[2].rstrip("/")
     bind = sys.argv[3] if len(sys.argv) > 3 else "127.0.0.1"
-    if urllib.parse.urlparse(upstream).hostname not in ("localhost", "127.0.0.1", "moto"):
-        sys.exit("upstream must be on localhost or the compose service moto")
+    parsed = urllib.parse.urlparse(upstream)
+    if parsed.scheme not in ("http", "https") or parsed.hostname not in ("localhost", "127.0.0.1", "moto"):
+        sys.exit("upstream must be an http(s) URL on localhost or the compose service moto")
     http.server.ThreadingHTTPServer((bind, port), make_handler(upstream)).serve_forever()
 
 

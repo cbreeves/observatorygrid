@@ -3,7 +3,7 @@
 ObservatoryGrid (observatorygrid.space) is an online marketplace where amateur astronomers share telescope time with researchers. This monorepo holds the public React site, the TypeScript Lambda API, and the CloudFormation templates that host them on AWS. Work is done through tickets in `tickets/`.
 
 ## Hard rules
-1. **Licensing** (`LICENSING.md`). Original code is Apache-2.0; original articles in `site/src/posts/` are CC BY 4.0; images, logos and branding are covered by neither and need their own license or permission statement. Every new dependency must be compatible with distributing the code under Apache-2.0: Apache-2.0, MIT, MIT-0, BSD-2/3-Clause, ISC, 0BSD, Zlib, Python-2.0, CC0-1.0, Unlicense, BlueOak-1.0.0, or MPL-2.0 (as an unmodified dependency). **Not allowed:** GPL, AGPL, LGPL, SSPL, BUSL, proprietary, and anything with non-commercial or no-modification terms. Anything unclear → stop and set the ticket to `blocked`. Code reused from another project keeps its original copyright and license notice, and its source is named in the ticket log. Third-party images, fonts and data need a recorded license before they are committed.
+1. **Licensing** (`LICENSING.md`). Original code is Apache-2.0; original articles in `site/src/posts/` are CC BY 4.0; images, logos and branding are covered by neither and need their own license or permission statement. Every new dependency must be compatible with distributing the code under Apache-2.0: Apache-2.0, MIT, MIT-0, BSD-2/3-Clause, ISC, 0BSD, Zlib, Python-2.0, CC0-1.0, Unlicense, BlueOak-1.0.0, or MPL-2.0 (as an unmodified dependency). `tools/allowed-licenses.json` is the machine-readable copy of this list, used by the `licenses` CI step; the two change together. **Not allowed:** GPL, AGPL, LGPL, SSPL, BUSL, proprietary, and anything with non-commercial or no-modification terms. Anything unclear → stop and set the ticket to `blocked`. Code reused from another project keeps its original copyright and license notice, and its source is named in the ticket log. Third-party images, fonts and data need a recorded license before they are committed.
 2. **Never deploy and never touch AWS.** Sessions do not run `infrastructure/deploy.py` steps other than `lint` and `--dry-run`, and do not run `aws` commands that read or change account state. Deploying is done by the human, through a `human_input: required` ticket. A ticket that cannot be verified without AWS says so and is set to `blocked` with the exact commands the human must run. Running `local-infra/` against the local emulators is allowed; its guard (`local-infra/guard.py`) refuses to reach AWS.
 3. **Security and privacy.** No secrets, keys, tokens, account IDs or personal data in the repository, logs, test fixtures or ticket logs. Never log tokens, passwords, JWE contents or profile data. IAM policies stay least-privilege; never widen one (`*` actions or resources, public buckets, open CORS) to make something work: set the ticket to `blocked` and explain instead. The only exceptions are those a design document in `docs/design/` approves by name and the ticket repeats (currently: `cloudwatch:GetMetricData` on `*` for `UsageReadFunction`, `docs/design/usage-counting.md` §4.1); each one carries a comment saying why next to it in the template. Changes to authentication, the authorizer, KMS, Cognito or IAM need tests that cover the failure paths (expired, tampered, missing, wrong audience).
 4. **No sudo.** If a system package or tool is missing, set the ticket to `blocked` and name it. Python tooling goes into `tools/.venv` (`tools/python-requirements.txt`).
@@ -21,19 +21,20 @@ api/             TypeScript Lambda handlers (src/handlers), shared code (src/lib
 infrastructure/  CloudFormation templates and deploy.py (see its README)
 design/          design assets (app icon)
 tests/python/    tests of the repo tooling (tools/)
-tools/           env.sh, ci.sh, check.sh, bootstrap-venv.sh, tickets/ (runner and board)
+tools/           env.sh, ci.sh, check.sh, bootstrap-venv.sh, bootstrap-security.sh, security and license
+                 checks (security-checks.sh, scan-secrets.sh, check_licenses.py), tickets/ (runner and board)
 tickets/         ticket files + runs/ (gitignored logs)
 ```
 
 ## Toolchain
 - Node.js 24 or newer with npm (the API bundles for `node24`; its tests use `--experimental-strip-types`). `tools/env.sh` finds Node on PATH or under nvm, fnm or volta.
-- Python 3.12 with venv support. `tools/bootstrap-venv.sh` puts `cfn-lint` into `tools/.venv`.
+- Python 3.12 with venv support. `tools/bootstrap-venv.sh` puts `cfn-lint`, Checkov, Bandit and pip-licenses into `tools/.venv`.
 - The AWS CLI is used only by the human, for deployment.
 
 ## Build & test
-- `source tools/env.sh` sets up PATH (Node, `tools/.venv/bin`).
-- `tools/ci.sh` is the single gate: prerequisites, `npm ci` where lockfiles changed, API typecheck, tests and bundle, site build, cfn-lint, and the tooling's Python tests. **It must pass before a ticket is marked done.** It prints one line per step (failures show their errors); the full output is in `build/ci.log`. It never talks to AWS.
-- **While iterating, use `tools/check.sh`**, not `tools/ci.sh`: it checks only the areas you changed (`api`, `site`, `infrastructure`, `tools`), or `--area AREA` / `--all`, in seconds. Run `tools/ci.sh` when the work is complete (normally once or twice per ticket).
+- `source tools/env.sh` sets up PATH (Node, `tools/.venv/bin`, `tools/bin`). Once per machine, `tools/bootstrap-security.sh` installs the pinned Gitleaks into `tools/bin` (SHA-256 checked); `tools/bootstrap-venv.sh` installs Checkov, Bandit and pip-licenses.
+- `tools/ci.sh` is the single gate: prerequisites, `npm ci` where lockfiles changed, API typecheck, tests and bundle, site build, cfn-lint, the tooling's Python tests, and four blocking security steps: `secrets` (Gitleaks on the working tree, `.gitleaks.toml`), `iac-security` (Checkov on the templates, skips with reasons in `.checkov.yaml` or inline), `python-security` (Bandit on `tools/`, `local-infra/`, `deploy.py`; `# nosec <ID>: <reason>`) and `licenses` (every npm and Python dependency against `tools/allowed-licenses.json`; per-version exceptions with reasons in `tools/license-exceptions.json`). **It must pass before a ticket is marked done.** It prints one line per step (failures show their errors); the full output is in `build/ci.log`. It never talks to AWS.
+- **While iterating, use `tools/check.sh`**, not `tools/ci.sh`: it checks only the areas you changed (`api`, `site`, `infrastructure`, `tools`, `licenses`; the secrets scan always runs), or `--area AREA` / `--all`, in seconds. Run `tools/ci.sh` when the work is complete (normally once or twice per ticket).
 - Per package: `npm --prefix api test`, `npm --prefix api run typecheck`, `npm --prefix api run build`, `npm --prefix site run build`, `npm --prefix site run dev`.
 
 ## Code style

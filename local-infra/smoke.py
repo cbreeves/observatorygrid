@@ -54,7 +54,7 @@ class Client:
             headers["content-type"] = "application/json"
         req = urllib.request.Request(self.base + path, data=data, method=method, headers=headers)
         try:
-            with urllib.request.urlopen(req, timeout=120) as resp:
+            with urllib.request.urlopen(req, timeout=120) as resp:  # nosec B310: base is http(s), checked in main()
                 status, raw, set_cookies = resp.status, resp.read(), resp.headers.get_all("set-cookie") or []
         except urllib.error.HTTPError as err:
             status, raw, set_cookies = err.code, err.read(), err.headers.get_all("set-cookie") or []
@@ -109,6 +109,8 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--base", default="http://localhost:5173")
     args = parser.parse_args(argv)
     base = args.base
+    if not base.startswith(("http://", "https://")):
+        parser.error("--base must be an http(s) URL")
 
     state_path = HERE / ".generated" / "seed-state.json"
     totp_secret = json.loads(state_path.read_text()).get("totpSecret") if state_path.exists() else None
@@ -117,12 +119,12 @@ def main(argv: list[str]) -> int:
 
     def site_and_csp():
         req = urllib.request.Request(base + "/", headers={"user-agent": UA})
-        with urllib.request.urlopen(req, timeout=30) as resp:
+        with urllib.request.urlopen(req, timeout=30) as resp:  # nosec B310: base is http(s), checked in main()
             expect("script-src 'self'" in (resp.headers.get("content-security-policy") or ""), "no Content-Security-Policy")
             expect(resp.headers.get("x-content-type-options") == "nosniff", "no X-Content-Type-Options")
             expect("<div id=\"root\">" in resp.read().decode(), "not the site's index.html")
         req = urllib.request.Request(base + "/some/client/route", headers={"user-agent": UA})
-        with urllib.request.urlopen(req, timeout=30) as resp:
+        with urllib.request.urlopen(req, timeout=30) as resp:  # nosec B310: base is http(s), checked in main()
             expect("<div id=\"root\">" in resp.read().decode(), "no single-page fallback")
     check("site serves index.html with the security headers, and the SPA fallback", site_and_csp)
 
