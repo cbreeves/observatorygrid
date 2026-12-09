@@ -14,7 +14,7 @@ const EMAIL = 'erased@example.test';
 const OTHER_EMAIL = 'kept@example.test';
 const USER: ErasureSubject = { sub: SUB, username: 'google_1234', email: EMAIL };
 
-const TABLES = { auth: 'auth', profile: 'profile', authz: 'authz' };
+const TABLES = { auth: 'auth', profile: 'profile', authz: 'authz', applications: 'applications' };
 
 function awsError(name: string): Error {
   const err = new Error(name);
@@ -36,7 +36,7 @@ interface Call {
  * matching call throw, after `failAfter` matching calls have succeeded.
  */
 class World {
-  tables: Record<string, Item[]> = { auth: [], profile: [], authz: [] };
+  tables: Record<string, Item[]> = { auth: [], profile: [], authz: [], applications: [] };
   cognitoUsers = new Set<string>();
   signedOut: string[] = [];
   contacts = new Set<string>();
@@ -81,6 +81,15 @@ class World {
       audit('2026-12', '2026-12-02T10:00:00.000Z#4', { actorSub: SUB, action: 'role.describe', target: 'ROLE#r', before: { description: 'a' }, after: { description: 'b' } }),
       // Someone else's entry, which erasure must leave exactly as it is.
       audit('2026-12', '2026-12-03T10:00:00.000Z#5', { actorSub: OTHER, action: 'route.permissions.set', target: 'ROUTE#GET /api/x', before: { permissions: [] } }),
+    );
+    // Researcher applications: an application, an earlier version, a decision, the pending marker.
+    const app = 'APP#2026-12-01T00:00:00.000Z#app-1';
+    t.applications.push(
+      { pk: `USER#${SUB}`, sk: app, id: 'app-1', sub: SUB, status: 'rejected', form: { institution: 'Erased Lab' } },
+      { pk: `USER#${SUB}`, sk: `${app}#V#1`, version: 1, form: { institution: 'Erased Lab' } },
+      { pk: `USER#${SUB}`, sk: `${app}#D#2026-12-02T00:00:00.000Z`, decision: 'reject', reviewerSub: OTHER, message: 'm', note: 'n' },
+      { pk: `USER#${SUB}`, sk: 'OPEN', applicationSk: app },
+      { pk: `USER#${OTHER}`, sk: 'APP#2026-12-03T00:00:00.000Z#app-2', id: 'app-2', sub: OTHER, status: 'pending' },
     );
     this.cognitoUsers.add(USER.username).add('other');
     this.contacts.add(EMAIL).add(OTHER_EMAIL);
@@ -175,10 +184,10 @@ class World {
       const keep = [...this.keyOf(table), attr];
       matches = matches.map((i) => Object.fromEntries(keep.filter((k) => k in i).map((k) => [k, i[k]])));
     } else {
-      assert.equal(table, 'authz');
+      assert.ok(table === 'authz' || table === 'applications', `unexpected query on ${table}`);
       const m = /^pk = (:\w+)(?: AND sk = (:\w+))?$/.exec(expr);
       assert.ok(m, `unexpected condition ${expr}`);
-      matches = this.tables.authz.filter((i) => i.pk === values[m[1]] && (!m[2] || i.sk === values[m[2]]));
+      matches = this.tables[table].filter((i) => i.pk === values[m[1]] && (!m[2] || i.sk === values[m[2]]));
       order = (i) => String(i.sk);
       if (input.ProjectionExpression) {
         const keep = String(input.ProjectionExpression).split(/,\s*/);
@@ -268,6 +277,7 @@ async function lookups(w: World, sub: string, username: string, email: string) {
     profile: w.find('profile', { sub }),
     sessions: await queryAll({ TableName: 'auth', IndexName: 'by-sub', KeyConditionExpression: 'sub = :s', ExpressionAttributeValues: { ':s': sub } }),
     authzUser: await queryAll({ TableName: 'authz', KeyConditionExpression: 'pk = :pk', ExpressionAttributeValues: { ':pk': `USER#${sub}` } }),
+    applications: await queryAll({ TableName: 'applications', KeyConditionExpression: 'pk = :pk', ExpressionAttributeValues: { ':pk': `USER#${sub}` } }),
     auditAsActor: await queryAll({ TableName: 'authz', IndexName: 'audit-by-actor', KeyConditionExpression: 'actorSub = :s', ExpressionAttributeValues: { ':s': sub } }),
     auditAsTarget: await queryAll({ TableName: 'authz', IndexName: 'audit-by-target', KeyConditionExpression: 'targetSub = :s', ExpressionAttributeValues: { ':s': sub } }),
     pendingPseudonym: w.find('auth', { pk: `ERASURE#${sub}` }),
@@ -283,6 +293,7 @@ function assertErased(w: World, before: Item[]) {
       profile: undefined,
       sessions: [],
       authzUser: [],
+      applications: [],
       auditAsActor: [],
       auditAsTarget: [],
       pendingPseudonym: undefined,
@@ -310,6 +321,7 @@ async function assertOtherUserUntouched(w: World) {
   assert.equal(other.profile?.email, OTHER_EMAIL);
   assert.deepEqual(other.sessions.map((s) => s.pk), ['SESSION#o']);
   assert.deepEqual(other.authzUser.map((i) => i.sk), ['PERM#admin']);
+  assert.deepEqual(other.applications.map((i) => i.id), ['app-2']);
   assert.equal(other.cognitoUser, true);
   assert.equal(other.contact, true);
   assert.deepEqual(w.find('authz', { pk: 'AUDIT#2026-12', sk: '2026-12-03T10:00:00.000Z#5' }), {
@@ -333,7 +345,7 @@ function pseudonymsIn(w: World): Set<string> {
 test('the erasers run in a fixed order', async () => {
   assert.deepEqual(
     ERASERS.map((e) => e.name),
-    ['authz-user', 'audit-pseudonymize', 'email-contact', 'profile', 'cognito-user', 'sessions'],
+    ['authz-user', 'audit-pseudonymize', 'email-contact', 'profile', 'researcher-applications', 'cognito-user', 'sessions'],
   );
   assert.ok(Object.isFrozen(ERASERS));
 
@@ -345,6 +357,7 @@ test('the erasers run in a fixed order', async () => {
     if (c.store === 'ses') return 'email-contact';
     if (c.store === 'cognito') return 'cognito-user';
     if (input.TableName === 'profile') return 'profile';
+    if (input.TableName === 'applications') return 'researcher-applications';
     if (input.TableName === 'auth') return input.IndexName === 'by-sub' || String((input.Key as Item | undefined)?.pk).startsWith('SESSION#') ? 'sessions' : 'audit-pseudonymize';
     const pk = String((input.Key as Item | undefined)?.pk ?? (input.ExpressionAttributeValues as Item)[':pk'] ?? '');
     return pk.startsWith('USER#') ? 'authz-user' : 'audit-pseudonymize';
@@ -405,6 +418,7 @@ const FAULTS: Record<string, { when: (c: Call) => boolean; after?: number }> = {
   'audit-pseudonymize': { when: (c) => c.cmd instanceof UpdateCommand && c.cmd.input.TableName === 'authz', after: 1 },
   'email-contact': { when: (c) => c.store === 'ses' },
   profile: { when: (c) => c.cmd instanceof DeleteCommand && c.cmd.input.TableName === 'profile' },
+  'researcher-applications': { when: (c) => c.cmd instanceof DeleteCommand && c.cmd.input.TableName === 'applications', after: 2 },
   'cognito-user': { when: (c) => c.cmd instanceof AdminDeleteUserCommand },
   sessions: { when: (c) => c.cmd instanceof DeleteCommand && String((c.cmd.input.Key as Item).pk).startsWith('SESSION#'), after: 1 },
 };

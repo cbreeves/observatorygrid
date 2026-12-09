@@ -24,6 +24,8 @@ export interface ErasureDeps {
     auth: string;
     profile: string;
     authz: string;
+    /** ApplicationsTable (researcher applications). */
+    applications: string;
   };
   /** Defaults to `deleted-user-<random UUID>`. */
   newPseudonym?: () => string;
@@ -238,6 +240,27 @@ const profile: Eraser = {
 };
 
 /**
+ * Researcher applications (docs/design/researcher-applications.md §6): every
+ * USER#<sub> item, i.e. the applications, their earlier versions, the
+ * decisions on them and the pending marker.
+ */
+const researcherApplications: Eraser = {
+  name: 'researcher-applications',
+  async erase({ sub }, { db, tables }) {
+    const items = await queryAll(db, {
+      TableName: tables.applications,
+      KeyConditionExpression: 'pk = :pk',
+      ExpressionAttributeValues: { ':pk': `USER#${sub}` },
+      ProjectionExpression: 'pk, sk',
+      ConsistentRead: true,
+    });
+    for (const item of items) {
+      await db.send(new DeleteCommand({ TableName: tables.applications, Key: { pk: item.pk, sk: item.sk } }));
+    }
+  },
+};
+
+/**
  * Cognito: revoke every refresh token, then delete the user (which also ends
  * their group memberships). After this the user cannot sign in to retry, so
  * every eraser that can fail for a reason of its own runs before it.
@@ -280,7 +303,15 @@ const sessions: Eraser = {
  * that after eraseUser the store returns nothing for the sub, and that a retry
  * after its failure completes.
  */
-export const ERASERS: readonly Eraser[] = Object.freeze([authzUser, auditPseudonyms, emailContact, profile, cognitoUser, sessions]);
+export const ERASERS: readonly Eraser[] = Object.freeze([
+  authzUser,
+  auditPseudonyms,
+  emailContact,
+  profile,
+  researcherApplications,
+  cognitoUser,
+  sessions,
+]);
 
 /**
  * Erases `user` from every store. Throws on the first failure; running it

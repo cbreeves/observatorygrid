@@ -46,6 +46,9 @@ else:
     print("{}")
 '''
 
+RESEARCHER_ROUTES = ["GET /api/researcher/application", "POST /api/researcher/application",
+                     "PUT /api/researcher/application", "POST /api/researcher/application/withdraw"]
+
 USER = {"Username": "user-1", "Attributes": [{"Name": "sub", "Value": "sub-123"},
                                              {"Name": "email", "Value": "me@example.com"}]}
 MUTATING = {("cognito-idp", "create-group"), ("cognito-idp", "admin-add-user-to-group"),
@@ -86,8 +89,7 @@ class BootstrapTest(unittest.TestCase):
         self.assertIn(["cognito-idp", "list-users", "--region", "us-east-2", "--user-pool-id",
                        "pool-1", "--filter", 'email = "me@example.com"', "--output", "json"], calls)
         creates = [c for c in calls if c[1] == "create-group"]
-        self.assertEqual(len(creates), 1)
-        self.assertEqual(creates[0][creates[0].index("--group-name") + 1], "admin")
+        self.assertEqual([c[c.index("--group-name") + 1] for c in creates], ["admin", "researcher"])
         items = [json.loads(c[c.index("--item") + 1]) for c in calls if c[1] == "put-item"]
         puts = {(i["pk"]["S"], i["sk"]["S"]): i for i in items}
         self.assertEqual(len(puts), len(items), "no item is put twice")
@@ -101,6 +103,9 @@ class BootstrapTest(unittest.TestCase):
             ("ROUTE#GET /api/profile", "META"), ("ROUTE#PATCH /api/profile", "META"),
             ("ROUTE#GET /api/me", "META"),
             ("ROUTE#GET /api/usage/counters", "META"), ("ROUTE#GET /api/usage/lambda", "META"),
+            ("PERM#researcher", "META"), ("ROLE#researcher", "PERM#researcher"),
+            ("PERM#researchers:review", "META"), ("ROLE#admin", "PERM#researchers:review"),
+            *((f"ROUTE#{k}", "META") for k in RESEARCHER_ROUTES),
             *((f"ROUTE#{k}", "META") for k in admin_routes)})
         for k in admin_routes:
             self.assertEqual(puts[(f"ROUTE#{k}", "META")]["permissions"], {"SS": ["admin"]}, k)
@@ -108,6 +113,12 @@ class BootstrapTest(unittest.TestCase):
         for route in ("GET /api/usage/counters", "GET /api/usage/lambda"):
             self.assertEqual(puts[(f"ROUTE#{route}", "META")]["permissions"], {"SS": ["usage:read"]})
         self.assertEqual(puts[("ROLE#admin", "PERM#usage:read")]["grantedBy"], {"S": "bootstrap"})
+        for route in RESEARCHER_ROUTES:
+            self.assertEqual(puts[(f"ROUTE#{route}", "META")]["permissions"], {"SS": ["authenticated"]}, route)
+        for key in [("ROLE#researcher", "PERM#researcher"), ("ROLE#admin", "PERM#researchers:review")]:
+            self.assertEqual(puts[key]["grantedBy"], {"S": "bootstrap"}, key)
+        for perm in ("researcher", "researchers:review"):
+            self.assertIn("description", puts[(f"PERM#{perm}", "META")])
         self.assertIn("description", puts[("PERM#usage:read", "META")])
         for c in calls:
             if c[1] == "put-item":
@@ -146,6 +157,12 @@ class BootstrapTest(unittest.TestCase):
             self.assertIn(route, found)
         # The public collector stays unmapped: it is not behind the authorizer.
         self.assertNotIn("POST /api/usage/view", deploy.BOOTSTRAP_USAGE_READ_ROUTES)
+
+    def test_researcher_routes_are_the_applicant_routes_of_api_yaml(self):
+        sys.path.insert(0, str(DEPLOY.parent))
+        import deploy  # noqa: E402
+        self.assertEqual(sorted(deploy.BOOTSTRAP_RESEARCHER_ROUTES), sorted(RESEARCHER_ROUTES))
+        self.assertEqual(deploy.Deployer.api_routes(None, "/api/researcher/"), sorted(RESEARCHER_ROUTES))
 
     def test_existing_group_is_not_recreated(self):
         _, calls = self.run_step(group_exists=True)
