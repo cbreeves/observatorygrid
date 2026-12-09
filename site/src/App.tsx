@@ -1,5 +1,6 @@
-import type { ReactNode } from 'react';
+import { lazy, Suspense, type ReactNode } from 'react';
 import { Navigate, Route, Routes } from 'react-router';
+import { useAuth } from './auth/AuthContext';
 import BlogNav from './components/BlogNav';
 import Footer from './components/Footer';
 import Header from './components/Header';
@@ -13,6 +14,25 @@ import Register from './pages/Register';
 import SignIn from './pages/SignIn';
 import { posts } from './posts';
 import { useUsageBeacon } from './usage/beacon';
+
+// The admin code is a separate chunk that other visitors never download.
+const AdminPage = lazy(() => import('./admin/AdminPage'));
+
+/** /admin: for admin and usage:read holders; everyone else gets the not-found page. The server enforces access anyway. */
+function AdminRoute() {
+  const { status, permissions, has } = useAuth();
+  if (status === 'loading' || (status === 'signedIn' && permissions.length === 0)) {
+    return <main className="content app-content"><p className="muted">Loading…</p></main>;
+  }
+  if (!has('admin') && !has('usage:read')) return <AppPage><NotFound /></AppPage>;
+  return (
+    <main className="content app-content">
+      <Suspense fallback={<p className="muted">Loading…</p>}>
+        <AdminPage />
+      </Suspense>
+    </main>
+  );
+}
 
 function BlogLayout({ children }: { children: ReactNode }) {
   return (
@@ -37,6 +57,7 @@ export default function App() {
         <Route path="/register" element={<AppPage><Register /></AppPage>} />
         <Route path="/signin" element={<AppPage><SignIn /></AppPage>} />
         <Route path="/profile" element={<AppPage><Profile /></AppPage>} />
+        <Route path="/admin" element={<AdminRoute />} />
         <Route path="/terms" element={<AppPage><Terms /></AppPage>} />
         <Route path="/privacy" element={<AppPage><Privacy /></AppPage>} />
         <Route path="/blog" element={<Navigate to={`/blog/${posts[0].slug}`} replace />} />

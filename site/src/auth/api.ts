@@ -8,6 +8,8 @@ export class ApiError extends Error {
     message: string,
     /** A 401/403 without our `error` field: API Gateway's own answer, i.e. the authorizer rejected the token and no handler ran. */
     readonly authorizerRejection = false,
+    /** The parsed JSON error body, for callers that need more than the message (e.g. the `uses` of a refused retire). */
+    readonly body: Record<string, unknown> = {},
   ) {
     super(message);
   }
@@ -46,7 +48,7 @@ export async function apiFetch<T>(path: string, init: { method?: string; body?: 
   const data = await response.json().catch(() => ({}));
   if (!response.ok) {
     const rejected = (response.status === 401 || response.status === 403) && !data.error;
-    throw new ApiError(response.status, data.error ?? 'error', data.message ?? 'Something went wrong. Please try again.', rejected);
+    throw new ApiError(response.status, data.error ?? 'error', data.message ?? 'Something went wrong. Please try again.', rejected, data);
   }
   return data as T;
 }

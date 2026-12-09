@@ -1,0 +1,256 @@
+// SPDX-License-Identifier: Apache-2.0
+import { useEffect, useState, type FormEvent } from 'react';
+import { CheckList, Code, ErrorNote, GuardedButton, diff, errorText, names, useAdmin, useConfirm, useLoad, type PermissionInfo, type RoleInfo } from './shared';
+
+interface UserRef {
+  sub: string;
+  email: string | null;
+  name: string | null;
+  status: string | null;
+  enabled: boolean;
+}
+interface UserDetail extends UserRef {
+  roles: string[];
+  directPermissions: string[];
+  effectivePermissions: string[];
+  mfa: { enabled: boolean; methods: string[] };
+}
+
+const label = (u: UserRef) => u.name || u.email || 'This user';
+
+/** Where each effective permission comes from. */
+export function sources(user: UserDetail, roles: RoleInfo[]): { permission: string; from: string[] }[] {
+  return user.effectivePermissions.map((permission) => {
+    const from: string[] = [];
+    if (permission === 'authenticated') from.push('every signed-in user');
+    if (user.directPermissions.includes(permission)) from.push('direct grant');
+    for (const r of roles) if (user.roles.includes(r.name) && r.permissions.includes(permission)) from.push(`role ${r.name}`);
+    return { permission, from };
+  });
+}
+
+function UserDetailView({ sub, roles, permissions, me, onChanged }: { sub: string; roles: RoleInfo[]; permissions: PermissionInfo[]; me: string | null; onChanged(): void }) {
+  const { get, send } = useAdmin();
+  const detail = useLoad(() => get<UserDetail>(`/users/${encodeURIComponent(sub)}`));
+  const { ask, dialog } = useConfirm();
+  const [draftRoles, setDraftRoles] = useState<string[]>([]);
+  const [draftGrants, setDraftGrants] = useState<string[]>([]);
+  const [notice, setNotice] = useState<string | null>(null);
+  const user = detail.data;
+  const userRoles = user?.roles.join('\0');
+  const userGrants = user?.directPermissions.join('\0');
+  useEffect(() => {
+    if (user) {
+      setDraftRoles(user.roles);
+      setDraftGrants(user.directPermissions);
+    }
+    // Reset the drafts only when the loaded values change.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [userRoles, userGrants]);
+
+  if (!user) return detail.error ? <ErrorNote error={detail.error} /> : <p className="muted">Loading…</p>;
+  const self = user.sub === me;
+  const who = label(user);
+  const after = async () => {
+    detail.reload();
+    onChanged();
+  };
+
+  const saveRoles = () => {
+    const { added, removed } = diff(user.roles, draftRoles);
+    if (!added.length && !removed.length) return;
+    ask({
+      title: `Change roles of ${who}`,
+      effects: [
+        ...added.map((r) => (
+          <>
+            {who} will gain <Code>{r}</Code>
+            {roles.find((x) => x.name === r)?.permissions.length ? <> and its permissions {names(roles.find((x) => x.name === r)!.permissions)}</> : null}.
+          </>
+        )),
+        ...removed.map((r) => (
+          <>
+            {who} will lose <Code>{r}</Code>
+            {roles.find((x) => x.name === r)?.permissions.length ? <> and the permissions it gives (unless held another way)</> : null}.
+          </>
+        )),
+        'The change takes effect on their next request.',
+      ],
+      confirmLabel: 'Change roles',
+      run: async () => {
+        await send('PUT', `/users/${encodeURIComponent(sub)}/roles`, { roles: draftRoles });
+        await after();
+      },
+    });
+  };
+
+  const saveGrants = () => {
+    const { added, removed } = diff(user.directPermissions, draftGrants);
+    if (!added.length && !removed.length) return;
+    ask({
+      title: `Change direct grants of ${who}`,
+      effects: [
+        ...added.map((p) => (
+          <>
+            {who} will gain <Code>{p}</Code>.
+          </>
+        )),
+        ...removed.map((p) => (
+          <>
+            {who} will lose <Code>{p}</Code> as a direct grant (unless a role still gives it).
+          </>
+        )),
+      ],
+      confirmLabel: 'Change grants',
+      run: async () => {
+        await send('PUT', `/users/${encodeURIComponent(sub)}/permissions`, { permissions: draftGrants });
+        await after();
+      },
+    });
+  };
+
+  const revoke = () =>
+    ask({
+      title: `Revoke access now: ${who}`,
+      effects: [`${who}'s current sign-in tokens stop working immediately. They get new ones, with their current permissions, on their next request.`],
+      confirmLabel: 'Revoke access now',
+      run: async () => {
+        await send('POST', `/users/${encodeURIComponent(sub)}/revoke`);
+        setNotice(`Access revoked for ${who}.`);
+      },
+    });
+
+  const signOut = () =>
+    ask({
+      title: `Sign out ${who} everywhere`,
+      effects: [`${who} will be signed out of every browser and device, and must sign in again.`],
+      confirmLabel: 'Sign out everywhere',
+      run: async () => {
+        await send('POST', `/users/${encodeURIComponent(sub)}/signout`);
+        setNotice(`${who} was signed out everywhere.`);
+      },
+    });
+
+  const lockedRoles: Record<string, string> = self && user.roles.includes('admin') ? { admin: 'you cannot remove your own admin role' } : {};
+  const lockedGrants: Record<string, string> = self && user.directPermissions.includes('admin') ? { admin: 'you cannot remove your own admin grant' } : {};
+
+  return (
+    <div className="panel admin-user" aria-label={`User ${who}`}>
+      <h3>{who}</h3>
+      <dl className="admin-dl">
+        <dt>Email</dt>
+        <dd>{user.email ?? '—'}</dd>
+        <dt>Status</dt>
+        <dd>{user.status ?? '—'}{user.enabled ? '' : ' (disabled)'}</dd>
+        <dt>Two-factor</dt>
+        <dd>{user.mfa.enabled ? `On (${user.mfa.methods.join(', ')})` : 'Off'}</dd>
+      </dl>
+      {notice && <p role="status">{notice}</p>}
+
+      <h4>Effective permissions</h4>
+      <ul className="admin-effective">
+        {sources(user, roles).map((s) => (
+          <li key={s.permission}>
+            <Code>{s.permission}</Code> <span className="hint">via {s.from.join(', ') || 'unknown'}</span>
+          </li>
+        ))}
+      </ul>
+
+      <form
+        className="form"
+        onSubmit={(e) => {
+          e.preventDefault();
+          saveRoles();
+        }}
+      >
+        <CheckList legend="Roles" options={roles} selected={draftRoles} onChange={setDraftRoles} locked={lockedRoles} />
+        <div className="actions">
+          <button className="button" type="submit">
+            Review role changes…
+          </button>
+        </div>
+      </form>
+
+      <form
+        className="form"
+        onSubmit={(e) => {
+          e.preventDefault();
+          saveGrants();
+        }}
+      >
+        <CheckList legend="Direct grants" options={permissions} selected={draftGrants} onChange={setDraftGrants} locked={lockedGrants} />
+        <div className="actions">
+          <button className="button" type="submit">
+            Review grant changes…
+          </button>
+        </div>
+      </form>
+
+      <div className="admin-row-actions">
+        <button type="button" className="button button-quiet" onClick={revoke}>
+          Revoke access now
+        </button>
+        <GuardedButton reason={self ? 'You cannot sign yourself out from here; use your own account settings.' : null} onClick={signOut}>
+          Sign out everywhere
+        </GuardedButton>
+      </div>
+      {dialog}
+    </div>
+  );
+}
+
+export default function UsersTab() {
+  const { get, me } = useAdmin();
+  const lists = useLoad(async () => {
+    const [roles, permissions] = await Promise.all([get<{ roles: RoleInfo[] }>('/roles'), get<{ permissions: PermissionInfo[] }>('/permissions')]);
+    return { roles: roles.roles, permissions: permissions.permissions.filter((p) => p.name !== 'authenticated') };
+  });
+  const [q, setQ] = useState('');
+  const [results, setResults] = useState<UserRef[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [selected, setSelected] = useState<string | null>(null);
+
+  const search = async (e: FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    try {
+      setResults((await get<{ users: UserRef[] }>(`/users?q=${encodeURIComponent(q.trim())}`)).users);
+    } catch (err) {
+      setError(errorText(err));
+    }
+  };
+
+  return (
+    <section aria-labelledby="users-h">
+      <h2 id="users-h">Users</h2>
+      <form className="form admin-search" onSubmit={(e) => void search(e)} role="search">
+        <label>
+          Search by email
+          <input type="search" value={q} onChange={(e) => setQ(e.target.value)} placeholder="start of an email address" autoComplete="off" />
+        </label>
+        <div className="actions">
+          <button className="button" type="submit" disabled={!q.trim()}>
+            Search
+          </button>
+        </div>
+      </form>
+      <ErrorNote error={error ?? lists.error} />
+      {results && results.length === 0 && <p className="muted">No users match.</p>}
+      {results && results.length > 0 && (
+        <ul className="admin-results">
+          {results.map((u) => (
+            <li key={u.sub}>
+              <button type="button" className="link-button" onClick={() => setSelected(u.sub)} aria-pressed={selected === u.sub}>
+                {u.email ?? u.sub}
+              </button>
+              {u.name && <span className="muted"> {u.name}</span>}
+            </li>
+          ))}
+        </ul>
+      )}
+      {selected && lists.data && (
+        <UserDetailView key={selected} sub={selected} roles={lists.data.roles} permissions={lists.data.permissions} me={me} onChanged={() => undefined} />
+      )}
+    </section>
+  );
+}
