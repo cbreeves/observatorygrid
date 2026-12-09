@@ -4,6 +4,7 @@
 import { useEffect, useRef } from 'react';
 import { matchRoutes, useLocation } from 'react-router';
 import { useAuth } from '../auth/AuthContext';
+import { canSee } from '../features/access';
 
 /** Route patterns of App.tsx. Keep in step with it and with api/src/lib/usage-pages.ts. */
 export const BEACON_ROUTES = [
@@ -87,16 +88,18 @@ export function sendView(pathname: string, signedIn: boolean): boolean {
 
 /** Call once, inside the router and AuthProvider: one beacon per route change, none for admins. */
 export function useUsageBeacon(): void {
-  const { status, permissions, has } = useAuth();
+  const { status, permissions, features, has } = useAuth();
   const location = useLocation();
   const sentKey = useRef<string | null>(null);
   // Wait until we know who is browsing, so an admin's first view is never counted.
   const known = status === 'signedOut' || (status === 'signedIn' && permissions.length > 0);
   const admin = known && has('admin');
   const signedIn = status === 'signedIn';
+  // Nothing is sent unless the usage-counting flag is on for this visitor (docs/design/feature-flags.md §7).
+  const counting = known && canSee({ feature: 'usage-counting' }, { signedIn, permissions, features });
   useEffect(() => {
-    if (!known || admin || sentKey.current === location.key) return;
+    if (!known || !counting || admin || sentKey.current === location.key) return;
     sentKey.current = location.key;
     sendView(location.pathname, signedIn);
-  }, [known, admin, signedIn, location.key, location.pathname]);
+  }, [known, counting, admin, signedIn, location.key, location.pathname]);
 }

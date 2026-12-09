@@ -3,7 +3,6 @@ import { useEffect, useState } from 'react';
 import { Link } from 'react-router';
 import { useAuth } from '../auth/AuthContext';
 import { useNavItems } from '../features/NavRenderers';
-import { isDraftVersion, RESEARCHER_NOTICE } from '../legal/researcherNotice';
 import type { ApplicationResponse } from './types';
 
 /** One short sentence for the profile page. */
@@ -19,13 +18,10 @@ export function statusText(r: ApplicationResponse | null): string {
   return 'Not applied';
 }
 
-/**
- * Hidden while the Researcher Privacy Notice is a draft (design §9, T-023): /researcher stays reachable by URL
- * for review, but nothing links to it until the feature can be used (CLAUDE.md rule 8).
- */
+/** The profile's "Researcher status" link: a `profile` registry entry, absent while its feature is off for the visitor. */
 export default function ResearcherStatusLine() {
   const item = useNavItems('profile').find((n) => n.id === 'profile.researcher');
-  if (!item || isDraftVersion(RESEARCHER_NOTICE.version)) return null;
+  if (!item) return null;
   return <StatusPanel to={item.to} />;
 }
 

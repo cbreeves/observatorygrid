@@ -2,7 +2,7 @@
 // it never logs or stores the IP address, User-Agent, cookies or the request body.
 import type { APIGatewayProxyEventV2 } from 'aws-lambda';
 import { HttpError, type Result } from '../lib/http.ts';
-import { api, type Routes } from '../lib/middleware.ts';
+import { api, type ApiOptions, type Routes } from '../lib/middleware.ts';
 import { count } from '../lib/usage.ts';
 import { pageParts } from '../lib/usage-pages.ts';
 
@@ -40,7 +40,12 @@ function collect(event: APIGatewayProxyEventV2): Result {
 }
 
 export const routes: Routes = {
-  'POST /api/usage/view': { csrf: true, body: false, handle: ({ event }) => collect(event) },
+  'POST /api/usage/view': { csrf: true, body: false, flag: 'usage-counting', handle: ({ event }) => collect(event) },
 };
 
-export const handler = api(routes);
+/** The handler; `flags` replaces the AuthzTable reader for the `usage-counting` check (tests). */
+export function createHandler(flags?: ApiOptions['flags']) {
+  return api(routes, { flags });
+}
+
+export const handler = createHandler();

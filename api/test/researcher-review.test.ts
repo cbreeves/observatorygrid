@@ -264,6 +264,7 @@ function deps(): ResearcherDeps {
 }
 
 interface CallOpts {
+  features?: string;
   sub?: string;
   permissions?: string[];
   query?: Record<string, string>;
@@ -279,7 +280,7 @@ async function call(routeKey: string, body?: unknown, opts: CallOpts = {}) {
     pathParameters: opts.id === undefined ? undefined : { id: opts.id },
     queryStringParameters: opts.query,
     requestContext: {
-      authorizer: { lambda: { sub: opts.sub ?? REVIEWER, username: 'reviewer-username', permissions: (opts.permissions ?? REVIEW).join(' ') } },
+      authorizer: { lambda: { sub: opts.sub ?? REVIEWER, username: 'reviewer-username', permissions: (opts.permissions ?? REVIEW).join(' '), features: opts.features ?? 'researchers' } },
     },
   } as unknown as APIGatewayProxyEventV2;
   const result = await createHandler(deps)(event);

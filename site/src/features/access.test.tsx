@@ -108,6 +108,18 @@ test('left nav is absent while the flag is off, even for a signed-in user (the d
   expect(screen.queryByText('Research Application')).toBeNull();
 });
 
+test('/researcher: not-found while the flag is off, for a signed-in user too; the page renders when it is on', async () => {
+  auth = signedIn(['authenticated', 'admin']);
+  app('/researcher');
+  expect(await screen.findByRole('heading', { name: 'Page not found' })).toBeTruthy();
+  expect(screen.queryByRole('navigation', { name: 'App' })).toBeNull();
+  cleanup();
+  auth = signedIn(['authenticated'], ['researchers']);
+  app('/researcher');
+  expect(screen.queryByRole('heading', { name: 'Page not found' })).toBeNull();
+  expect(screen.getByRole('navigation', { name: 'App' })).toBeTruthy();
+});
+
 test('a direct URL to a hidden route gives not-found, and its lazy chunk is never requested', async () => {
   auth = signedIn(['authenticated']);
   app('/admin');
