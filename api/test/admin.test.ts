@@ -1,0 +1,736 @@
+import { test, beforeEach, afterEach } from 'node:test';
+import assert from 'node:assert/strict';
+import type { APIGatewayProxyEventV2 } from 'aws-lambda';
+import { GetCommand, QueryCommand, TransactWriteCommand } from '@aws-sdk/lib-dynamodb';
+import { AuthzStore, type DocClient } from '../src/lib/authz.ts';
+import { adminRoutes, createHandler, type AdminDeps, type Sender } from '../src/handlers/admin.ts';
+
+process.env.SITE_ORIGIN = 'https://example.test';
+
+type Item = Record<string, unknown>;
+
+function awsError(name: string): Error {
+  const err = new Error(name);
+  err.name = name;
+  return err;
+}
+
+// ------------------------------------------------------------ fakes (no AWS)
+
+// In-memory AuthzTable: Get, Query (base table and by-perm, paginated) and
+// TransactWrite with the conditions admin.ts and authz.ts use. A failed
+// condition cancels the whole transaction, as DynamoDB does.
+class FakeTable {
+  items: Item[] = [];
+  transactions: Item[][] = [];
+  pageSize = 2;
+
+  get client(): DocClient {
+    return { send: (cmd: unknown) => this.send(cmd) } as unknown as DocClient;
+  }
+
+  find(pk: unknown, sk: unknown) {
+    return this.items.find((i) => i.pk === pk && i.sk === sk);
+  }
+
+  put(item: Item) {
+    this.items = this.items.filter((i) => !(i.pk === item.pk && i.sk === item.sk));
+    this.items.push(item);
+  }
+
+  get version() {
+    return (this.find('CONFIG', 'VERSION')?.version as number | undefined) ?? 0;
+  }
+
+  audit() {
+    return this.items.filter((i) => String(i.pk).startsWith('AUDIT#'));
+  }
+
+  async send(cmd: unknown): Promise<unknown> {
+    const { input } = cmd as { input: Item };
+    if (cmd instanceof GetCommand) {
+      const key = input.Key as Item;
+      return { Item: this.find(key.pk, key.sk) };
+    }
+    if (cmd instanceof QueryCommand) return this.query(input);
+    if (cmd instanceof TransactWriteCommand) return this.transact(input.TransactItems as Item[]);
+    throw new Error(`unexpected command ${(cmd as object).constructor.name}`);
+  }
+
+  query(input: Item) {
+    const values = input.ExpressionAttributeValues as Record<string, string>;
+    const expr = String(input.KeyConditionExpression);
+    let matches: Item[];
+    let order: (i: Item) => string;
+    if (input.IndexName === 'by-perm') {
+      const m = /^sk = (:\w+)(?: AND begins_with\(pk, (:\w+)\))?$/.exec(expr);
+      assert.ok(m, `unexpected by-perm condition ${expr}`);
+      matches = this.items.filter((i) => i.sk === values[m[1]] && (!m[2] || String(i.pk).startsWith(values[m[2]])));
+      order = (i) => String(i.pk);
+    } else {
+      assert.equal(input.IndexName, undefined);
+      const m = /^pk = (:\w+)(?: AND begins_with\(sk, (:\w+)\))?$/.exec(expr);
+      assert.ok(m, `unexpected condition ${expr}`);
+      matches = this.items.filter((i) => i.pk === values[m[1]] && (!m[2] || String(i.sk).startsWith(values[m[2]])));
+      order = (i) => String(i.sk);
+    }
+    matches.sort((a, b) => order(a).localeCompare(order(b)));
+    if (input.ScanIndexForward === false) matches.reverse();
+    const startKey = input.ExclusiveStartKey as Item | undefined;
+    const start = startKey ? matches.findIndex((i) => i.pk === startKey.pk && i.sk === startKey.sk) + 1 : 0;
+    const size = Math.min(this.pageSize, (input.Limit as number | undefined) ?? Infinity);
+    const page = matches.slice(start, start + size);
+    const last = page.at(-1);
+    const more = start + size < matches.length;
+    return { Items: page, LastEvaluatedKey: more && last ? { pk: last.pk, sk: last.sk } : undefined };
+  }
+
+  transact(ops: Item[]) {
+    assert.ok(ops.length <= 100);
+    const check = (key: Item, condition: unknown) => {
+      if (!condition) return;
+      const exists = this.find(key.pk, key.sk) !== undefined;
+      if (condition === 'attribute_exists(pk)' ? !exists : condition === 'attribute_not_exists(pk)' ? exists : true) {
+        throw awsError('TransactionCanceledException');
+      }
+    };
+    for (const op of ops) {
+      const [kind, body] = Object.entries(op)[0] as [string, Item];
+      check(kind === 'Put' ? (body.Item as Item) : (body.Key as Item), body.ConditionExpression);
+    }
+    for (const op of ops) {
+      const [kind, body] = Object.entries(op)[0] as [string, Item];
+      if (kind === 'Put') this.put({ ...(body.Item as Item) });
+      else if (kind === 'Delete') {
+        const key = body.Key as Item;
+        this.items = this.items.filter((i) => !(i.pk === key.pk && i.sk === key.sk));
+      } else if (kind === 'Update') this.update(body);
+    }
+    this.transactions.push(ops);
+    return {};
+  }
+
+  update(body: Item) {
+    const key = body.Key as Item;
+    const item = this.find(key.pk, key.sk) ?? { ...key };
+    const names = (body.ExpressionAttributeNames ?? {}) as Record<string, string>;
+    const values = (body.ExpressionAttributeValues ?? {}) as Record<string, unknown>;
+    const expr = String(body.UpdateExpression);
+    const attr = (n: string) => names[n] ?? n;
+    if (expr.startsWith('ADD ')) {
+      const [, n, v] = /^ADD (\S+) (:\w+)$/.exec(expr)!;
+      item[attr(n)] = ((item[attr(n)] as number | undefined) ?? 0) + (values[v] as number);
+    } else {
+      for (const part of expr.slice('SET '.length).split(',')) {
+        const [n, v] = part.split('=').map((s) => s.trim());
+        item[attr(n)] = values[v];
+      }
+    }
+    this.put(item);
+  }
+}
+
+class FakeCognito implements Sender {
+  groups = new Map<string, { description: string; members: string[] }>();
+  calls: string[] = [];
+  fail: Record<string, string> = {};
+
+  async send(cmd: unknown): Promise<unknown> {
+    const name = (cmd as object).constructor.name;
+    const input = (cmd as { input: Item }).input;
+    this.calls.push(name);
+    if (this.fail[name]) throw awsError(this.fail[name]);
+    const groupName = input.GroupName as string;
+    const group = this.groups.get(groupName);
+    switch (name) {
+      case 'ListGroupsCommand': {
+        // One group per page, so the NextToken loop is exercised.
+        const all = [...this.groups.keys()].sort();
+        const i = input.NextToken ? Number(input.NextToken) : 0;
+        const g = all[i];
+        return {
+          Groups: g ? [{ GroupName: g, Description: this.groups.get(g)!.description }] : [],
+          NextToken: i + 1 < all.length ? String(i + 1) : undefined,
+        };
+      }
+      case 'GetGroupCommand':
+        if (!group) throw awsError('ResourceNotFoundException');
+        return { Group: { GroupName: groupName, Description: group.description } };
+      case 'CreateGroupCommand':
+        if (group) throw awsError('GroupExistsException');
+        this.groups.set(groupName, { description: input.Description as string, members: [] });
+        return {};
+      case 'UpdateGroupCommand':
+        if (!group) throw awsError('ResourceNotFoundException');
+        group.description = input.Description as string;
+        return {};
+      case 'DeleteGroupCommand':
+        if (!group) throw awsError('ResourceNotFoundException');
+        this.groups.delete(groupName);
+        return {};
+      case 'ListUsersInGroupCommand':
+        if (!group) throw awsError('ResourceNotFoundException');
+        return { Users: group.members.slice(0, (input.Limit as number) ?? 60).map((u) => ({ Username: u })) };
+      default:
+        throw new Error(`unexpected Cognito command ${name}`);
+    }
+  }
+}
+
+class FakeApiGateway implements Sender {
+  routes: { RouteKey: string; AuthorizationType: string; AuthorizerId?: string }[] = [];
+  apiIds: unknown[] = [];
+
+  async send(cmd: unknown): Promise<unknown> {
+    const name = (cmd as object).constructor.name;
+    assert.equal(name, 'GetRoutesCommand');
+    const input = (cmd as { input: Item }).input;
+    this.apiIds.push(input.ApiId);
+    // Two routes per page.
+    const i = input.NextToken ? Number(input.NextToken) : 0;
+    return { Items: this.routes.slice(i, i + 2), NextToken: i + 2 < this.routes.length ? String(i + 2) : undefined };
+  }
+}
+
+const jwe = (RouteKey: string) => ({ RouteKey, AuthorizationType: 'CUSTOM', AuthorizerId: 'auth1' });
+const open = (RouteKey: string) => ({ RouteKey, AuthorizationType: 'NONE' });
+
+// ------------------------------------------------------------ fixture
+
+const NOW = Date.parse('2026-12-09T12:00:00.000Z');
+const ADMIN_SUB = 'admin-sub-1';
+
+let table: FakeTable;
+let cognito: FakeCognito;
+let apigw: FakeApiGateway;
+let handler: ReturnType<typeof createHandler>;
+
+const realLog = console.log;
+const realError = console.error;
+
+beforeEach(() => {
+  console.log = () => {};
+  console.error = () => {};
+  table = new FakeTable();
+  cognito = new FakeCognito();
+  apigw = new FakeApiGateway();
+  let clock = NOW;
+  const deps: AdminDeps = {
+    db: table.client,
+    table: 'authz',
+    store: new AuthzStore({ db: table.client, table: 'authz', clock: () => clock }),
+    cognito,
+    userPoolId: 'pool',
+    apigw,
+    apiId: 'api1',
+    // Each call moves a millisecond on, so audit entries are ordered.
+    clock: () => clock++,
+  };
+  handler = createHandler(() => deps);
+
+  // What authz-bootstrap leaves behind, plus a little more.
+  table.put({ pk: 'CONFIG', sk: 'VERSION', version: 5 });
+  table.put({ pk: 'PERM#admin', sk: 'META', description: 'Admin API', createdAt: '2026-12-01T00:00:00.000Z' });
+  table.put({ pk: 'PERM#observations:submit', sk: 'META', description: 'Submit observations', createdAt: '2026-12-02T00:00:00.000Z' });
+  table.put({ pk: 'PERM#telescopes:manage', sk: 'META', description: 'Manage telescopes', createdAt: '2026-12-03T00:00:00.000Z' });
+  table.put({ pk: 'ROLE#admin', sk: 'PERM#admin' });
+  table.put({ pk: 'ROLE#observers', sk: 'PERM#observations:submit' });
+  table.put({ pk: 'USER#u2', sk: 'PERM#observations:submit' });
+  table.put({ pk: 'ROUTE#GET /api/profile', sk: 'META', permissions: new Set(['authenticated']) });
+  table.put({ pk: 'ROUTE#GET /api/admin/roles', sk: 'META', permissions: new Set(['admin']) });
+  table.put({ pk: 'ROUTE#POST /api/observations', sk: 'META', permissions: new Set(['observations:submit']) });
+  table.put({ pk: 'ROUTE#GET /api/admin/old', sk: 'META', permissions: new Set(['admin']) });
+  cognito.groups.set('admin', { description: 'Administrators', members: [ADMIN_SUB] });
+  cognito.groups.set('observers', { description: 'Observers', members: ['u3'] });
+  cognito.groups.set('empty', { description: 'Nobody yet', members: [] });
+  apigw.routes = [
+    jwe('GET /api/profile'),
+    jwe('GET /api/admin/roles'),
+    jwe('POST /api/observations'),
+    jwe('GET /api/telescopes'),
+    open('POST /api/auth/login'),
+  ];
+});
+
+afterEach(() => {
+  console.log = realLog;
+  console.error = realError;
+});
+
+interface Call {
+  path?: Record<string, string>;
+  query?: Record<string, string>;
+  body?: unknown;
+  permissions?: string;
+}
+
+async function call(routeKey: string, opts: Call = {}) {
+  const event = {
+    routeKey,
+    headers: {},
+    pathParameters: opts.path,
+    queryStringParameters: opts.query,
+    body: opts.body === undefined ? undefined : JSON.stringify(opts.body),
+    isBase64Encoded: false,
+    requestContext: {
+      authorizer: { lambda: { sub: ADMIN_SUB, username: 'root', permissions: opts.permissions ?? 'admin authenticated' } },
+    },
+  } as unknown as APIGatewayProxyEventV2;
+  const r = await handler(event);
+  return { status: r.statusCode, body: JSON.parse(r.body ?? '{}') };
+}
+
+/** The one audited write a change made: its audit entry, after a single version bump. */
+function lastAudit(versionBefore = 5) {
+  assert.equal(table.version, versionBefore + 1, 'CONFIG/VERSION is incremented once');
+  const tx = table.transactions.at(-1)!;
+  const auditPut = tx.find((op) => String(((op.Put as Item | undefined)?.Item as Item | undefined)?.pk ?? '').startsWith('AUDIT#'));
+  assert.ok(auditPut, 'the audit entry is in the same transaction');
+  assert.ok(tx.some((op) => ((op.Update as Item | undefined)?.Key as Item | undefined)?.pk === 'CONFIG'), 'the version bump is in the same transaction');
+  const entry = (auditPut.Put as Item).Item as Item;
+  assert.equal(entry.actorSub, ADMIN_SUB);
+  assert.equal(entry.pk, 'AUDIT#2026-12');
+  return entry;
+}
+
+function assertNoChange() {
+  assert.equal(table.transactions.length, 0, 'nothing written');
+  assert.equal(table.version, 5);
+}
+
+// ------------------------------------------------------------ admin floor
+
+const allRoutes = Object.keys(adminRoutes(() => { throw new Error('not called'); }));
+
+test('every admin route requires admin in code, even if the authorizer let the request through', async () => {
+  assert.equal(allRoutes.length, 12);
+  for (const key of allRoutes) {
+    const r = await call(key, { permissions: 'authenticated observations:submit', path: { name: 'x', role: 'x', routeKey: 'x' }, body: {} });
+    assert.equal(r.status, 403, key);
+    assert.equal(r.body.error, 'forbidden');
+  }
+  assertNoChange();
+});
+
+test('every admin route declares auth admin', () => {
+  for (const [key, route] of Object.entries(adminRoutes(() => { throw new Error('not called'); }))) {
+    assert.equal(route.auth, 'admin', key);
+  }
+});
+
+// ------------------------------------------------------------ permissions
+
+test('GET permissions lists each with usage counts, plus the implicit authenticated', async () => {
+  const r = await call('GET /api/admin/permissions');
+  assert.equal(r.status, 200);
+  const byName = Object.fromEntries(r.body.permissions.map((p: { name: string }) => [p.name, p]));
+  assert.deepEqual(Object.keys(byName), ['admin', 'authenticated', 'observations:submit', 'telescopes:manage']);
+  assert.deepEqual(byName['observations:submit'], {
+    name: 'observations:submit',
+    description: 'Submit observations',
+    createdAt: '2026-12-02T00:00:00.000Z',
+    reserved: false,
+    usage: { roles: 1, users: 1, routes: 1 },
+  });
+  assert.deepEqual(byName.admin.usage, { roles: 1, users: 0, routes: 2 });
+  assert.equal(byName.admin.reserved, true);
+  assert.deepEqual(byName.authenticated.usage, { roles: 0, users: 0, routes: 1 });
+  assert.equal(byName.authenticated.reserved, true);
+  assert.deepEqual(byName['telescopes:manage'].usage, { roles: 0, users: 0, routes: 0 });
+});
+
+test('POST permissions creates one, with an audit entry and a version bump', async () => {
+  const r = await call('POST /api/admin/permissions', { body: { name: 'reports:read', description: '  Read reports ' } });
+  assert.equal(r.status, 201);
+  assert.deepEqual(r.body, { name: 'reports:read', description: 'Read reports' });
+  const item = table.find('PERM#reports:read', 'META')!;
+  assert.equal(item.description, 'Read reports');
+  assert.equal(item.createdBy, ADMIN_SUB);
+  const entry = lastAudit();
+  assert.equal(entry.action, 'permission.create');
+  assert.equal(entry.target, 'PERM#reports:read');
+  assert.deepEqual(entry.after, { description: 'Read reports' });
+});
+
+test('POST permissions refuses invalid and reserved names, duplicates, and a missing description', async () => {
+  for (const name of ['Bad', 'a:b:c', 'x'.repeat(65), '', 7, undefined]) {
+    const r = await call('POST /api/admin/permissions', { body: { name, description: 'd' } });
+    assert.equal(r.status, 400, String(name));
+    assert.equal(r.body.error, 'invalid_permission');
+  }
+  for (const name of ['admin', 'authenticated']) {
+    const r = await call('POST /api/admin/permissions', { body: { name, description: 'd' } });
+    assert.equal(r.status, 400);
+    assert.equal(r.body.error, 'reserved_permission');
+  }
+  const dup = await call('POST /api/admin/permissions', { body: { name: 'telescopes:manage', description: 'd' } });
+  assert.equal(dup.status, 409);
+  assert.equal(dup.body.error, 'exists');
+  for (const description of [undefined, '', '   ', 'x'.repeat(501), 3]) {
+    const r = await call('POST /api/admin/permissions', { body: { name: 'reports:read', description } });
+    assert.equal(r.status, 400);
+    assert.equal(r.body.error, 'invalid_description');
+  }
+  const notJson = await handler({
+    routeKey: 'POST /api/admin/permissions',
+    headers: {},
+    body: '[1]',
+    isBase64Encoded: false,
+    requestContext: { authorizer: { lambda: { sub: ADMIN_SUB, permissions: 'admin' } } },
+  } as unknown as APIGatewayProxyEventV2);
+  assert.equal(notJson.statusCode, 400);
+  assertNoChange();
+});
+
+test('PATCH permissions/{name} edits the description, with before and after in the audit', async () => {
+  const r = await call('PATCH /api/admin/permissions/{name}', { path: { name: 'telescopes%3Amanage' }, body: { description: 'Add and edit telescopes' } });
+  assert.equal(r.status, 200);
+  assert.equal(table.find('PERM#telescopes:manage', 'META')!.description, 'Add and edit telescopes');
+  assert.equal(table.find('PERM#telescopes:manage', 'META')!.updatedBy, ADMIN_SUB);
+  const entry = lastAudit();
+  assert.equal(entry.action, 'permission.describe');
+  assert.deepEqual(entry.before, { description: 'Manage telescopes' });
+  assert.deepEqual(entry.after, { description: 'Add and edit telescopes' });
+});
+
+test('PATCH permissions/{name}: unknown is 404, authenticated and invalid names are 400', async () => {
+  assert.equal((await call('PATCH /api/admin/permissions/{name}', { path: { name: 'nope' }, body: { description: 'd' } })).status, 404);
+  const auth = await call('PATCH /api/admin/permissions/{name}', { path: { name: 'authenticated' }, body: { description: 'd' } });
+  assert.equal(auth.status, 400);
+  assert.equal(auth.body.error, 'reserved_permission');
+  assert.equal((await call('PATCH /api/admin/permissions/{name}', { path: { name: 'Bad Name' }, body: { description: 'd' } })).status, 400);
+  assert.equal((await call('PATCH /api/admin/permissions/{name}', { path: { name: '%E0%A4%A' }, body: { description: 'd' } })).status, 400);
+  assert.equal((await call('PATCH /api/admin/permissions/{name}', { path: { name: 'telescopes:manage' }, body: {} })).status, 400);
+  assertNoChange();
+});
+
+test('DELETE permissions/{name} retires an unused permission, with an audit entry', async () => {
+  const r = await call('DELETE /api/admin/permissions/{name}', { path: { name: 'telescopes:manage' } });
+  assert.equal(r.status, 200);
+  assert.equal(table.find('PERM#telescopes:manage', 'META'), undefined);
+  const entry = lastAudit();
+  assert.equal(entry.action, 'permission.retire');
+  assert.equal(entry.target, 'PERM#telescopes:manage');
+  assert.deepEqual(entry.before, { description: 'Manage telescopes' });
+});
+
+test('DELETE permissions/{name} is refused while in use, and lists the uses', async () => {
+  const r = await call('DELETE /api/admin/permissions/{name}', { path: { name: 'observations:submit' } });
+  assert.equal(r.status, 409);
+  assert.equal(r.body.error, 'in_use');
+  assert.deepEqual(r.body.uses, { roles: ['observers'], users: ['u2'], routes: ['POST /api/observations'] });
+  assert.ok(table.find('PERM#observations:submit', 'META'));
+  assertNoChange();
+});
+
+test('DELETE permissions/{name} refuses admin and authenticated, and 404s an unknown one', async () => {
+  for (const name of ['admin', 'authenticated']) {
+    const r = await call('DELETE /api/admin/permissions/{name}', { path: { name } });
+    assert.equal(r.status, 400);
+    assert.equal(r.body.error, 'reserved_permission');
+  }
+  assert.equal((await call('DELETE /api/admin/permissions/{name}', { path: { name: 'nope' } })).status, 404);
+  assertNoChange();
+});
+
+// ------------------------------------------------------------ roles
+
+test('GET roles lists Cognito groups (all pages) with their permissions', async () => {
+  const r = await call('GET /api/admin/roles');
+  assert.equal(r.status, 200);
+  assert.deepEqual(r.body.roles, [
+    { name: 'admin', description: 'Administrators', permissions: ['admin'], protected: true },
+    { name: 'empty', description: 'Nobody yet', permissions: [], protected: false },
+    { name: 'observers', description: 'Observers', permissions: ['observations:submit'], protected: false },
+  ]);
+});
+
+test('POST roles creates a Cognito group with a description, and audits it', async () => {
+  const r = await call('POST /api/admin/roles', { body: { name: 'researchers', description: 'Research staff' } });
+  assert.equal(r.status, 201);
+  assert.deepEqual(cognito.groups.get('researchers'), { description: 'Research staff', members: [] });
+  const entry = lastAudit();
+  assert.equal(entry.action, 'role.create');
+  assert.equal(entry.target, 'ROLE#researchers');
+  assert.deepEqual(entry.after, { description: 'Research staff' });
+});
+
+test('POST roles refuses bad names, a missing description and an existing group', async () => {
+  for (const name of ['', 'has space', '-lead', 'x'.repeat(129), 5]) {
+    const r = await call('POST /api/admin/roles', { body: { name, description: 'd' } });
+    assert.equal(r.status, 400, String(name));
+    assert.equal(r.body.error, 'invalid_name');
+  }
+  assert.equal((await call('POST /api/admin/roles', { body: { name: 'ok' } })).status, 400);
+  const dup = await call('POST /api/admin/roles', { body: { name: 'observers', description: 'd' } });
+  assert.equal(dup.status, 409);
+  assert.equal(dup.body.error, 'exists');
+  // Only the duplicate reached Cognito; invalid input never did.
+  assert.equal(cognito.calls.filter((c) => c === 'CreateGroupCommand').length, 1);
+  assertNoChange();
+});
+
+test('PATCH roles/{role} edits the description, and audits before and after', async () => {
+  const r = await call('PATCH /api/admin/roles/{role}', { path: { role: 'observers' }, body: { description: 'Amateur observers' } });
+  assert.equal(r.status, 200);
+  assert.equal(cognito.groups.get('observers')!.description, 'Amateur observers');
+  const entry = lastAudit();
+  assert.equal(entry.action, 'role.describe');
+  assert.deepEqual(entry.before, { description: 'Observers' });
+  assert.deepEqual(entry.after, { description: 'Amateur observers' });
+});
+
+test('PATCH roles/{role}: unknown is 404, bad name or description is 400', async () => {
+  assert.equal((await call('PATCH /api/admin/roles/{role}', { path: { role: 'nope' }, body: { description: 'd' } })).status, 404);
+  assert.equal((await call('PATCH /api/admin/roles/{role}', { path: { role: 'a b' }, body: { description: 'd' } })).status, 400);
+  assert.equal((await call('PATCH /api/admin/roles/{role}', { path: { role: 'observers' }, body: { description: '' } })).status, 400);
+  assert.equal(cognito.calls.includes('UpdateGroupCommand'), false);
+  assertNoChange();
+});
+
+test('DELETE roles/{role} deletes an empty group and its grants, with an audit entry', async () => {
+  table.put({ pk: 'ROLE#empty', sk: 'PERM#telescopes:manage' });
+  const r = await call('DELETE /api/admin/roles/{role}', { path: { role: 'empty' } });
+  assert.equal(r.status, 200);
+  assert.equal(cognito.groups.has('empty'), false);
+  assert.equal(table.find('ROLE#empty', 'PERM#telescopes:manage'), undefined);
+  const entry = lastAudit();
+  assert.equal(entry.action, 'role.delete');
+  assert.deepEqual(entry.before, { description: 'Nobody yet', permissions: ['telescopes:manage'] });
+  assert.ok(cognito.calls.includes('DeleteGroupCommand'));
+});
+
+test('DELETE roles/{role} is refused while the group has members', async () => {
+  const r = await call('DELETE /api/admin/roles/{role}', { path: { role: 'observers' } });
+  assert.equal(r.status, 409);
+  assert.equal(r.body.error, 'has_members');
+  assert.ok(cognito.groups.has('observers'));
+  assert.ok(table.find('ROLE#observers', 'PERM#observations:submit'));
+  assertNoChange();
+});
+
+test('DELETE roles/admin is always refused, even with no members', async () => {
+  cognito.groups.get('admin')!.members = [];
+  const r = await call('DELETE /api/admin/roles/{role}', { path: { role: 'admin' } });
+  assert.equal(r.status, 409);
+  assert.equal(r.body.error, 'protected');
+  assert.ok(cognito.groups.has('admin'));
+  assert.equal(cognito.calls.includes('DeleteGroupCommand'), false);
+  assertNoChange();
+});
+
+test('DELETE roles/{role} 404s an unknown role', async () => {
+  assert.equal((await call('DELETE /api/admin/roles/{role}', { path: { role: 'nope' } })).status, 404);
+  assertNoChange();
+});
+
+test('DELETE roles/{role}: if Cognito then fails, the role is left without grants (fail closed)', async () => {
+  table.put({ pk: 'ROLE#empty', sk: 'PERM#telescopes:manage' });
+  cognito.fail.DeleteGroupCommand = 'TooManyRequestsException';
+  const r = await call('DELETE /api/admin/roles/{role}', { path: { role: 'empty' } });
+  assert.equal(r.status, 500);
+  assert.equal(table.find('ROLE#empty', 'PERM#telescopes:manage'), undefined);
+  assert.equal(lastAudit().action, 'role.delete');
+});
+
+test('PUT roles/{role}/permissions adds and removes grants, with an audit entry and a version bump', async () => {
+  const r = await call('PUT /api/admin/roles/{role}/permissions', {
+    path: { role: 'observers' },
+    body: { permissions: ['telescopes:manage', 'telescopes:manage'] },
+  });
+  assert.equal(r.status, 200);
+  assert.deepEqual(r.body, { name: 'observers', permissions: ['telescopes:manage'] });
+  assert.equal(table.find('ROLE#observers', 'PERM#observations:submit'), undefined);
+  const grant = table.find('ROLE#observers', 'PERM#telescopes:manage')!;
+  assert.equal(grant.grantedBy, ADMIN_SUB);
+  const entry = lastAudit();
+  assert.equal(entry.action, 'role.permissions.set');
+  assert.equal(entry.target, 'ROLE#observers');
+  assert.deepEqual(entry.before, { permissions: ['observations:submit'] });
+  assert.deepEqual(entry.after, { permissions: ['telescopes:manage'] });
+  // The added permission is checked inside the transaction, so a concurrent retire cannot slip in.
+  const tx = table.transactions.at(-1)!;
+  assert.ok(tx.some((op) => ((op.ConditionCheck as Item | undefined)?.Key as Item | undefined)?.pk === 'PERM#telescopes:manage'));
+});
+
+test('PUT roles/{role}/permissions with no change writes nothing', async () => {
+  const r = await call('PUT /api/admin/roles/{role}/permissions', { path: { role: 'observers' }, body: { permissions: ['observations:submit'] } });
+  assert.equal(r.status, 200);
+  assertNoChange();
+});
+
+test('PUT roles/{role}/permissions refuses unknown, invalid and ungrantable permissions', async () => {
+  const unknown = await call('PUT /api/admin/roles/{role}/permissions', { path: { role: 'observers' }, body: { permissions: ['ghost', 'telescopes:manage'] } });
+  assert.equal(unknown.status, 400);
+  assert.equal(unknown.body.error, 'unknown_permission');
+  assert.match(unknown.body.message, /ghost/);
+  const auth = await call('PUT /api/admin/roles/{role}/permissions', { path: { role: 'observers' }, body: { permissions: ['authenticated'] } });
+  assert.equal(auth.status, 400);
+  assert.equal(auth.body.error, 'reserved_permission');
+  for (const permissions of [undefined, 'admin', [3], ['Bad'], Array.from({ length: 51 }, (_, i) => `p${i}`)]) {
+    const r = await call('PUT /api/admin/roles/{role}/permissions', { path: { role: 'observers' }, body: { permissions } });
+    assert.equal(r.status, 400, JSON.stringify(permissions));
+  }
+  assert.equal((await call('PUT /api/admin/roles/{role}/permissions', { path: { role: 'nope' }, body: { permissions: [] } })).status, 404);
+  assertNoChange();
+});
+
+test('PUT roles/admin/permissions refuses removing admin, and allows adding to it', async () => {
+  for (const permissions of [[], ['telescopes:manage']]) {
+    const r = await call('PUT /api/admin/roles/{role}/permissions', { path: { role: 'admin' }, body: { permissions } });
+    assert.equal(r.status, 409);
+    assert.equal(r.body.error, 'admin_floor');
+  }
+  assertNoChange();
+  const ok = await call('PUT /api/admin/roles/{role}/permissions', { path: { role: 'admin' }, body: { permissions: ['admin', 'telescopes:manage'] } });
+  assert.equal(ok.status, 200);
+  assert.ok(table.find('ROLE#admin', 'PERM#admin'));
+  assert.ok(table.find('ROLE#admin', 'PERM#telescopes:manage'));
+  lastAudit();
+});
+
+test('PUT roles/{role}/permissions: a permission retired meanwhile cancels the transaction (409)', async () => {
+  // Passes the existence read, then disappears before the transaction.
+  const realGet = table.find.bind(table);
+  let reads = 0;
+  table.find = (pk, sk) => {
+    if (pk === 'PERM#telescopes:manage' && sk === 'META' && reads++ === 0) {
+      const item = realGet(pk, sk);
+      table.items = table.items.filter((i) => i !== item);
+      return item;
+    }
+    return realGet(pk, sk);
+  };
+  const r = await call('PUT /api/admin/roles/{role}/permissions', { path: { role: 'observers' }, body: { permissions: ['telescopes:manage'] } });
+  assert.equal(r.status, 409);
+  assert.equal(r.body.error, 'conflict');
+  assert.ok(table.find('ROLE#observers', 'PERM#observations:submit'));
+  assertNoChange();
+});
+
+// ------------------------------------------------------------ routes
+
+test('GET routes joins API Gateway routes (all pages) with requirements, flags unmapped and lists stale ones', async () => {
+  const r = await call('GET /api/admin/routes');
+  assert.equal(r.status, 200);
+  assert.deepEqual(apigw.apiIds, ['api1', 'api1', 'api1']);
+  assert.deepEqual(r.body.routes, [
+    { routeKey: 'GET /api/admin/roles', authorizer: true, permissions: ['admin'], unmapped: false, adminFloor: true },
+    { routeKey: 'GET /api/profile', authorizer: true, permissions: ['authenticated'], unmapped: false, adminFloor: false },
+    { routeKey: 'GET /api/telescopes', authorizer: true, permissions: [], unmapped: true, adminFloor: false },
+    { routeKey: 'POST /api/auth/login', authorizer: false, permissions: [], unmapped: false, adminFloor: false },
+    { routeKey: 'POST /api/observations', authorizer: true, permissions: ['observations:submit'], unmapped: false, adminFloor: false },
+  ]);
+  assert.deepEqual(r.body.stale, [{ routeKey: 'GET /api/admin/old', permissions: ['admin'] }]);
+});
+
+test('PUT routes/{routeKey} sets requirements (percent-encoded key), with an audit entry and a version bump', async () => {
+  const r = await call('PUT /api/admin/routes/{routeKey}', {
+    path: { routeKey: encodeURIComponent('GET /api/telescopes') },
+    body: { permissions: ['telescopes:manage', 'authenticated'] },
+  });
+  assert.equal(r.status, 200);
+  assert.deepEqual(r.body, { routeKey: 'GET /api/telescopes', permissions: ['authenticated', 'telescopes:manage'] });
+  const item = table.find('ROUTE#GET /api/telescopes', 'META')!;
+  assert.deepEqual(item.permissions, new Set(['authenticated', 'telescopes:manage']));
+  assert.equal(item.updatedBy, ADMIN_SUB);
+  const entry = lastAudit();
+  assert.equal(entry.action, 'route.permissions.set');
+  assert.equal(entry.target, 'ROUTE#GET /api/telescopes');
+  assert.deepEqual(entry.before, { permissions: [] });
+  assert.deepEqual(entry.after, { permissions: ['authenticated', 'telescopes:manage'] });
+});
+
+test('PUT routes/{routeKey} with an empty list removes the requirement (the route becomes unmapped)', async () => {
+  const r = await call('PUT /api/admin/routes/{routeKey}', { path: { routeKey: 'POST /api/observations' }, body: { permissions: [] } });
+  assert.equal(r.status, 200);
+  assert.equal(table.find('ROUTE#POST /api/observations', 'META'), undefined);
+  const entry = lastAudit();
+  assert.deepEqual(entry.before, { permissions: ['observations:submit'] });
+  assert.deepEqual(entry.after, { permissions: [] });
+});
+
+test('PUT routes/{routeKey} refuses unknown permissions and bad route keys', async () => {
+  const unknown = await call('PUT /api/admin/routes/{routeKey}', { path: { routeKey: 'GET /api/telescopes' }, body: { permissions: ['ghost'] } });
+  assert.equal(unknown.status, 400);
+  assert.equal(unknown.body.error, 'unknown_permission');
+  for (const routeKey of ['GET', 'FETCH /x', 'GET api/x', 'GET /a b']) {
+    const r = await call('PUT /api/admin/routes/{routeKey}', { path: { routeKey: encodeURIComponent(routeKey) }, body: { permissions: ['authenticated'] } });
+    assert.equal(r.status, 400, routeKey);
+    assert.equal(r.body.error, 'invalid_routeKey');
+  }
+  assert.equal((await call('PUT /api/admin/routes/{routeKey}', { path: { routeKey: 'GET /x' }, body: { permissions: 'admin' } })).status, 400);
+  assertNoChange();
+});
+
+test('PUT routes/{routeKey}: an /api/admin route must keep admin', async () => {
+  for (const permissions of [[], ['telescopes:manage'], ['authenticated']]) {
+    const r = await call('PUT /api/admin/routes/{routeKey}', { path: { routeKey: 'GET /api/admin/roles' }, body: { permissions } });
+    assert.equal(r.status, 409, JSON.stringify(permissions));
+    assert.equal(r.body.error, 'admin_floor');
+  }
+  assertNoChange();
+  const ok = await call('PUT /api/admin/routes/{routeKey}', { path: { routeKey: 'GET /api/admin/roles' }, body: { permissions: ['admin', 'telescopes:manage'] } });
+  assert.equal(ok.status, 200);
+  lastAudit();
+});
+
+test('PUT routes/{routeKey}: the requirement of an admin route that no longer exists can be cleared', async () => {
+  const r = await call('PUT /api/admin/routes/{routeKey}', { path: { routeKey: 'GET /api/admin/old' }, body: { permissions: [] } });
+  assert.equal(r.status, 200);
+  assert.equal(table.find('ROUTE#GET /api/admin/old', 'META'), undefined);
+  assert.equal(lastAudit().target, 'ROUTE#GET /api/admin/old');
+});
+
+test('PUT routes/{routeKey} with no change writes nothing', async () => {
+  const r = await call('PUT /api/admin/routes/{routeKey}', { path: { routeKey: 'GET /api/profile' }, body: { permissions: ['authenticated'] } });
+  assert.equal(r.status, 200);
+  const none = await call('PUT /api/admin/routes/{routeKey}', { path: { routeKey: 'GET /api/telescopes' }, body: { permissions: [] } });
+  assert.equal(none.status, 200);
+  assertNoChange();
+});
+
+// ------------------------------------------------------------ audit
+
+test('GET audit returns a month newest first, a page at a time', async () => {
+  for (let i = 0; i < 5; i++) table.put({ pk: 'AUDIT#2026-11', sk: `2026-11-0${i + 1}T00:00:00.000Z#id${i}`, at: `2026-11-0${i + 1}`, actorSub: 'a', action: `x${i}`, target: 't' });
+  table.put({ pk: 'AUDIT#2026-10', sk: '2026-10-01T00:00:00.000Z#old', actorSub: 'a', action: 'old', target: 't' });
+  table.pageSize = 100;
+
+  const first = await call('GET /api/admin/audit', { query: { month: '2026-11', limit: '2' } });
+  assert.equal(first.status, 200);
+  assert.equal(first.body.month, '2026-11');
+  assert.deepEqual(first.body.entries.map((e: { action: string }) => e.action), ['x4', 'x3']);
+  assert.ok(first.body.next);
+  const second = await call('GET /api/admin/audit', { query: { month: '2026-11', limit: '2', cursor: first.body.next } });
+  assert.deepEqual(second.body.entries.map((e: { action: string }) => e.action), ['x2', 'x1']);
+  const third = await call('GET /api/admin/audit', { query: { month: '2026-11', limit: '2', cursor: second.body.next } });
+  assert.deepEqual(third.body.entries.map((e: { action: string }) => e.action), ['x0']);
+  assert.equal(third.body.next, null);
+  assert.deepEqual(Object.keys(third.body.entries[0]).sort(), ['action', 'actorSub', 'at', 'id', 'target']);
+});
+
+test('GET audit defaults to the current month and shows the entries of changes made', async () => {
+  await call('POST /api/admin/permissions', { body: { name: 'reports:read', description: 'Read reports' } });
+  await call('DELETE /api/admin/permissions/{name}', { path: { name: 'reports:read' } });
+  const r = await call('GET /api/admin/audit');
+  assert.equal(r.status, 200);
+  assert.equal(r.body.month, '2026-12');
+  assert.deepEqual(r.body.entries.map((e: { action: string }) => e.action), ['permission.retire', 'permission.create']);
+  assert.equal(r.body.entries[1].actorSub, ADMIN_SUB);
+  assert.deepEqual(r.body.entries[1].after, { description: 'Read reports' });
+  assert.equal(table.version, 7);
+});
+
+test('GET audit refuses a bad month, limit or cursor', async () => {
+  const bad: Record<string, string>[] = [{ month: '2026-13' }, { month: '26-12' }, { month: 'x' }, { limit: '0' }, { limit: '101' }, { limit: 'abc' }, { cursor: 'not-a-cursor' }];
+  for (const query of bad) {
+    const r = await call('GET /api/admin/audit', { query });
+    assert.equal(r.status, 400, JSON.stringify(query));
+  }
+  // A cursor from another month is refused.
+  const other = Buffer.from(JSON.stringify({ pk: 'AUDIT#2026-11', sk: 'x' })).toString('base64url');
+  const r = await call('GET /api/admin/audit', { query: { month: '2026-12', cursor: other } });
+  assert.equal(r.status, 400);
+  assert.equal(r.body.error, 'invalid_cursor');
+});

@@ -6,6 +6,7 @@ scenarios, so nothing here talks to AWS.
 """
 import json
 import os
+import re
 import stat
 import subprocess
 import sys
@@ -89,9 +90,15 @@ class BootstrapTest(unittest.TestCase):
         self.assertEqual(creates[0][creates[0].index("--group-name") + 1], "admin")
         puts = {json.loads(c[c.index("--item") + 1])["pk"]["S"]: json.loads(c[c.index("--item") + 1])
                 for c in calls if c[1] == "put-item"}
+        admin_routes = sorted(
+            k for k in re.findall(r"^\s*RouteKey:\s*(.+?)\s*$", (ROOT / "infrastructure" / "api.yaml").read_text(), re.M)
+            if k.split(" ", 1)[-1].startswith("/api/admin/"))
+        self.assertIn("GET /api/admin/permissions", admin_routes)
         self.assertEqual(set(puts), {
             "PERM#admin", "ROLE#admin", "ROUTE#GET /api/profile", "ROUTE#PATCH /api/profile",
-            "ROUTE#GET /api/me"})
+            "ROUTE#GET /api/me", *(f"ROUTE#{k}" for k in admin_routes)})
+        for k in admin_routes:
+            self.assertEqual(puts[f"ROUTE#{k}"]["permissions"], {"SS": ["admin"]}, k)
         self.assertEqual(puts["ROUTE#GET /api/me"]["permissions"], {"SS": ["authenticated"]})
         self.assertEqual(puts["ROLE#admin"]["sk"], {"S": "PERM#admin"})
         for c in calls:
