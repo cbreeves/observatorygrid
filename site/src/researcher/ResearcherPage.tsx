@@ -191,8 +191,9 @@ export default function ResearcherPage() {
         {current?.status === 'approved' ? (
           <>
             <p>
-              When you send an observer a request, they can see the details below in a pop-up on that request, and only
-              then. There is no directory of researchers. Your account email is not shown.
+              When you publish a request, observers matched to it by their equipment profiles can see the details
+              below in a pop-up on that request, and only then. There is no directory of researchers. Your account
+              email is not shown.
             </p>
             <ObserverPreview form={current.form} name={applicant.name} />
           </>

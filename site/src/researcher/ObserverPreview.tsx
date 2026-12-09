@@ -11,7 +11,7 @@ function Link({ url }: { url: string }) {
 }
 
 /**
- * Exactly the 👁 fields (design §2), in the notice's order, as an observer sees them in a request pop-up (§9.1).
+ * Exactly the 👁 fields (design §2), in the notice's order, as a matched observer sees them in a request pop-up (§9.1).
  * Reviewers-only fields (supervisor, notes) and the account email are never passed in or shown.
  */
 export default function ObserverPreview({ form, name }: { form: ApplicationForm; name: string }) {

@@ -85,7 +85,7 @@ describe('the form', () => {
     await view();
     expect(screen.getByText('Ada Lovelace')).toBeTruthy();
     expect(screen.getByText('ada@example.org')).toBeTruthy();
-    expect(screen.getByText(/shown to observers reviewing your requests; never listed publicly/)).toBeTruthy();
+    expect(screen.getByText(/shown to observers matched to your requests; never listed publicly/)).toBeTruthy();
     expect(screen.getAllByText('0 / 1500', { selector: '.count' })).toHaveLength(2);
     expect(screen.getByText('0 / 1000', { selector: '.count' })).toBeTruthy();
     const link = within(screen.getByLabelText(/I have read and accept/).closest('label')!).getByRole('link', { name: /Researcher Privacy Notice/ });
