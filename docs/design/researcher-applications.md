@@ -12,7 +12,7 @@ This is a light check that someone is who they say they are and wants telescope 
 
 Prefilled and read-only: name and account email (from the profile). The applicant changes them on their profile, not here.
 
-Fields marked **👁 shown to observers** are shown, once the applicant is approved, to an observer reviewing a request this researcher sent them, for example in a pop-up on that request (§9.1). There is no directory or search of researchers. The form marks these fields, and the notice lists them.
+Fields marked **👁 shown to observers** are shown, once the applicant is approved, to an observer viewing a request this researcher published that the observer was matched to (by equipment profile), for example in a pop-up on that request (§9.1). There is no directory or search of researchers. The form marks these fields, and the notice lists them.
 
 ### About your institution
 | Field | Type | Required | Shown to observers |
@@ -173,7 +173,7 @@ Approved researchers' details are shown to observers, which the general Privacy 
 2. **What we collect:** the application fields (§2), the notice version accepted and when, review decisions and any messages.
 3. **Who sees what:**
    - **reviewers** (ObservatoryGrid staff with review rights) see the whole application, including the reviewers-only fields and history;
-   - **observers** see the 👁 fields only when reviewing a request **you** sent **them**, for example in a pop-up on that request. Observers are signed-in ObservatoryGrid users who offer telescope time. There is no directory or search of researchers. Your details are never listed, never public, and never shown to signed-out visitors or search engines;
+   - **observers** see the 👁 fields only while viewing a request of yours that **they** were matched to (researchers publish requests; the platform matches them to observers by equipment profile; researchers do not choose or contact observers directly), for example in a pop-up on that request. Observers are signed-in ObservatoryGrid users who offer telescope time. There is no directory or search of researchers. Your details are never listed, never public, and never shown to signed-out visitors or search engines;
    - your account email is not shown to observers.
 4. **Why:** to decide whether to approve you, to let observers decide whether to share their telescope time with you, and to keep a record of decisions.
 5. **How long:** while your account exists. Deleting your account deletes your applications and removes your details from observers' view immediately; backups age out within 30 days, as in the general policy.
@@ -183,7 +183,7 @@ Approved researchers' details are shown to observers, which the general Privacy 
 
 ### 9.1 Access rule for observers (binding on future request features)
 The marketplace's request features are not designed yet. Whatever they become, researcher details reach observers only through this rule:
-- **Only through a request.** The details are served by an endpoint keyed by a **request**, never by a researcher (for example `GET /api/requests/{id}/researcher`). It returns them only to an observer the request is addressed to, and only while they can act on it or see it in their history.
+- **Only through a request.** The details are served by an endpoint keyed by a **request**, never by a researcher (for example `GET /api/requests/{id}/researcher`). It returns them only to an observer the request is **matched** to, and only while they can act on it or see it in their history. Researchers publish requests and the platform matches them to observers by equipment profile; there is no researcher-to-observer addressing.
 - **No listing or searching.** There is no endpoint that lists, searches or pages through researchers or their details, and no UI that does.
 - **Fixed fields.** It returns only the 👁 fields of the researcher's approved application, never the reviewers-only fields, the account email, or review history.
 - **Not cached outside the request view.** The site shows the details in a pop-up on the request and keeps nothing in browser storage.
@@ -218,5 +218,6 @@ Its effective date is bumped.
 2. **On rejection the reviewer chooses** one of: may edit and resubmit; may submit a new application after N days; banned from resubmission. Reviewers can change this later (audited).
 3. **Reviewers are not emailed** about new applications; the admin header shows the pending count. The reviewer's optional message is how they respond to the applicant (shown on `/researcher` and in the decision email).
 4. **Approved researchers' details are shown to observers.** A separate Researcher Privacy Notice covers this; applicants must accept it to apply, and the accepted version is recorded.
-6. **No directory of researchers.** Observers see a researcher's 👁 fields only when reviewing a request that researcher sent them, for example in a pop-up (§9.1). The 👁 field list in §2 is confirmed.
+6. **No directory of researchers.** Observers see a researcher's 👁 fields only when viewing a request that researcher published and they were matched to, for example in a pop-up (§9.1). The 👁 field list in §2 is confirmed.
 5. **No institutional email verification;** reviewers check identity manually.
+7. **Requests are published, not sent** (2026-12-09, T-023 review). Researchers publish requests; the platform matches them to observers by equipment profile. Only matched observers see the researcher's 👁 fields. The notice, `/researcher` and §9.1 say so.

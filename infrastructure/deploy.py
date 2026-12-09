@@ -371,7 +371,9 @@ class Deployer:
             "--s3-bucket", bucket, "--s3-prefix", "api",
             "--output-template-file", "api/dist/api.packaged.yaml",
         ])
-        params = []
+        # Always pass the notice version: 'cloudformation deploy' otherwise keeps the
+        # stack's previous value, and the API refuses applications made under any other version.
+        params = [f"ResearcherNoticeVersion={researcher_notice_version()}"]
         if self.args.authorizer_cache_seconds is not None:
             params.append(f"AuthorizerCacheSeconds={self.args.authorizer_cache_seconds}")
         self.deploy("api", ROOT / "api" / "dist" / "api.packaged.yaml", params or None,
@@ -489,6 +491,15 @@ class Deployer:
                                   "ExpressionAttributeNames": {"#v": "version"},
                                   "ExpressionAttributeValues": {":one": {"N": "1"}}}}])])
         print(f"\nDone: {email} is an admin. Their next API call picks up the new group.")
+
+
+def researcher_notice_version() -> str:
+    """The Researcher Privacy Notice version the site ships (site/src/legal/researcherNotice.ts)."""
+    source = (ROOT / "site" / "src" / "legal" / "researcherNotice.ts").read_text()
+    match = re.search(r"RESEARCHER_NOTICE\b[^=]*=\s*\{\s*version:\s*'([^']+)'", source)
+    if not match:
+        raise DeployError("cannot find RESEARCHER_NOTICE.version in site/src/legal/researcherNotice.ts")
+    return match.group(1)
 
 
 STEP_NAMES = ["lint", "certificate", "hosting", "site", "email", "email-status",

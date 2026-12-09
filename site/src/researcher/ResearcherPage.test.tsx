@@ -85,7 +85,7 @@ describe('the form', () => {
     await view();
     expect(screen.getByText('Ada Lovelace')).toBeTruthy();
     expect(screen.getByText('ada@example.org')).toBeTruthy();
-    expect(screen.getByText(/shown to observers reviewing your requests; never listed publicly/)).toBeTruthy();
+    expect(screen.getByText(/shown to observers matched to your requests; never listed publicly/)).toBeTruthy();
     expect(screen.getAllByText('0 / 1500', { selector: '.count' })).toHaveLength(2);
     expect(screen.getByText('0 / 1000', { selector: '.count' })).toBeTruthy();
     const link = within(screen.getByLabelText(/I have read and accept/).closest('label')!).getByRole('link', { name: /Researcher Privacy Notice/ });
@@ -292,9 +292,9 @@ describe('states (design §8)', () => {
 });
 
 describe('profile line', () => {
-  test('hidden while the notice is a draft', () => {
+  test('hidden while the researchers flag is off', () => {
+    // The auth mock grants no features, so the profile.researcher nav item is absent (T-029).
     render(<MemoryRouter><ResearcherStatusLine /></MemoryRouter>);
     expect(screen.queryByText('Researcher status')).toBeNull();
-    expect(RESEARCHER_NOTICE.version.endsWith('-draft')).toBe(true);
   });
 });

@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { cleanup, render, screen } from '@testing-library/react';
 import { MemoryRouter } from 'react-router';
 import { afterEach, describe, expect, test } from 'vitest';
@@ -25,11 +27,21 @@ describe('ResearcherPrivacy', () => {
   });
 
   test('shows the draft banner for a -draft version, not otherwise', () => {
-    expect(RESEARCHER_NOTICE.version.endsWith('-draft')).toBe(true);
+    // The shipped notice is approved (T-023): not a draft, and dated.
+    expect(RESEARCHER_NOTICE.version.endsWith('-draft')).toBe(false);
+    expect(RESEARCHER_NOTICE.effective).toMatch(/^\d{4}-\d{2}-\d{2}$/);
     const { unmount } = view('2026-12-draft');
     expect(screen.getByText(/Draft, not yet in effect/)).toBeTruthy();
     unmount();
     view('2027-01');
     expect(screen.queryByText(/Draft, not yet in effect/)).toBeNull();
   });
+});
+
+test('the API template defaults to the same notice version as the site', () => {
+  // The API refuses applications that accepted another version, so a mismatch rejects every application.
+  // Vitest runs from site/ (npm --prefix site test); jsdom's import.meta.url is not a file URL.
+  const template = readFileSync(resolve(process.cwd(), '../infrastructure/api.yaml'), 'utf8');
+  const param = /^  ResearcherNoticeVersion:\n(?:    .*\n)*?    Default: (\S+)$/m.exec(template);
+  expect(param?.[1]).toBe(RESEARCHER_NOTICE.version);
 });

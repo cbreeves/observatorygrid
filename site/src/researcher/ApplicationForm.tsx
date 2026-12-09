@@ -151,7 +151,7 @@ export default function ApplicationForm(p: Props) {
   return (
     <form className="form application-form" onSubmit={submit} noValidate>
       <p className="legend" role="note">
-        <Eye /> <strong>= shown to observers reviewing your requests; never listed publicly.</strong>
+        <Eye /> <strong>= shown to observers matched to your requests; never listed publicly.</strong>
       </p>
 
       <fieldset className="panel">

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-import { useEffect, useState, type FormEvent } from 'react';
+import { useState, type FormEvent } from 'react';
 import { CheckList, Code, ErrorNote, GuardedButton, diff, errorText, names, useAdmin, useConfirm, useLoad, type PermissionInfo, type RoleInfo } from './shared';
 
 interface UserRef {
@@ -33,22 +33,19 @@ function UserDetailView({ sub, roles, permissions, me, onChanged }: { sub: strin
   const { get, send } = useAdmin();
   const detail = useLoad(() => get<UserDetail>(`/users/${encodeURIComponent(sub)}`));
   const { ask, dialog } = useConfirm();
-  const [draftRoles, setDraftRoles] = useState<string[]>([]);
-  const [draftGrants, setDraftGrants] = useState<string[]>([]);
+  // Edits remember the loaded values they were made against and count only while those are still loaded.
+  // No effect copies loaded values into state: an effect can run after the first click and overwrite it.
+  const [edits, setEdits] = useState<{ base: string; roles?: string[]; grants?: string[] }>({ base: '' });
   const [notice, setNotice] = useState<string | null>(null);
   const user = detail.data;
-  const userRoles = user?.roles.join('\0');
-  const userGrants = user?.directPermissions.join('\0');
-  useEffect(() => {
-    if (user) {
-      setDraftRoles(user.roles);
-      setDraftGrants(user.directPermissions);
-    }
-    // Reset the drafts only when the loaded values change.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [userRoles, userGrants]);
+  const base = user ? `${user.roles.join('\0')}\n${user.directPermissions.join('\0')}` : '';
+  const current = edits.base === base ? edits : { base };
+  const setEditedRoles = (roles: string[]) => setEdits({ ...current, roles });
+  const setEditedGrants = (grants: string[]) => setEdits({ ...current, grants });
 
   if (!user) return detail.error ? <ErrorNote error={detail.error} /> : <p className="muted">Loading…</p>;
+  const draftRoles = current.roles ?? user.roles;
+  const draftGrants = current.grants ?? user.directPermissions;
   const self = user.sub === me;
   const who = label(user);
   const after = async () => {
@@ -163,7 +160,7 @@ function UserDetailView({ sub, roles, permissions, me, onChanged }: { sub: strin
           saveRoles();
         }}
       >
-        <CheckList legend="Roles" options={roles} selected={draftRoles} onChange={setDraftRoles} locked={lockedRoles} />
+        <CheckList legend="Roles" options={roles} selected={draftRoles} onChange={setEditedRoles} locked={lockedRoles} />
         <div className="actions">
           <button className="button" type="submit">
             Review role changes…
@@ -178,7 +175,7 @@ function UserDetailView({ sub, roles, permissions, me, onChanged }: { sub: strin
           saveGrants();
         }}
       >
-        <CheckList legend="Direct grants" options={permissions} selected={draftGrants} onChange={setDraftGrants} locked={lockedGrants} />
+        <CheckList legend="Direct grants" options={permissions} selected={draftGrants} onChange={setEditedGrants} locked={lockedGrants} />
         <div className="actions">
           <button className="button" type="submit">
             Review grant changes…

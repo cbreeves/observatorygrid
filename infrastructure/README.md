@@ -9,7 +9,7 @@ CloudFormation templates for ObservatoryGrid:
 | `email.yaml` | `us-east-2` | SES domain identity (Easy DKIM, `mail.` MAIL FROM), TLS-only configuration set with bounce/complaint suppression, and an opt-in-only contact list for updates. |
 | `identity.yaml` | `us-east-2` | Cognito user pool (email sign-in, mail through SES), optional Google/Facebook/Apple federation, and a confidential app client whose secret is kept in Secrets Manager. |
 | `artifacts.yaml` | `us-east-2` | Private bucket for packaged Lambda code. |
-| `api.yaml` | `us-east-2` | HTTP API, auth/profile/authorizer/usage-collect/admin/researcher Lambdas, KMS keys (RSA for JWE, symmetric for data), and DynamoDB tables for profiles, sessions, authorization data, usage counts and researcher applications. The admin Lambda serves `/api/admin/*` (permissions, roles, users, route requirements, audit; `docs/design/authorization.md` §9; feature flag states, `docs/design/feature-flags.md` §6, using `ResearcherNoticeVersion` for the `researchers` flag's `everyone` precondition). The researcher Lambda serves `/api/researcher/*` (applications; `docs/design/researcher-applications.md` §5); the parameter `ResearcherNoticeVersion` (default `2026-12-draft`) is the Researcher Privacy Notice version applications must have accepted (and, while it ends in `-draft`, the admin API refuses to turn `researchers` on for everyone). |
+| `api.yaml` | `us-east-2` | HTTP API, auth/profile/authorizer/usage-collect/admin/researcher Lambdas, KMS keys (RSA for JWE, symmetric for data), and DynamoDB tables for profiles, sessions, authorization data, usage counts and researcher applications. The admin Lambda serves `/api/admin/*` (permissions, roles, users, route requirements, audit; `docs/design/authorization.md` §9; feature flag states, `docs/design/feature-flags.md` §6, using `ResearcherNoticeVersion` for the `researchers` flag's `everyone` precondition). The researcher Lambda serves `/api/researcher/*` (applications; `docs/design/researcher-applications.md` §5); the parameter `ResearcherNoticeVersion` (default `2026-12-09`, the approved notice) is the Researcher Privacy Notice version applications must have accepted (and, while it ends in `-draft`, the admin API refuses to turn `researchers` on for everyone). |
 | `deploy.py` | | Runs the deployment steps below. |
 
 `deploy.py` runs every deployment step below. It uses only the Python standard
@@ -171,7 +171,10 @@ python3 infrastructure/deploy.py api
 
 This runs `npm ci`, the tests, and the esbuild bundle in `api/`, packages
 `api.yaml` into the artifacts bucket (`api/dist/api.packaged.yaml`), and
-deploys it with `CAPABILITY_IAM`. The packaged template is larger than
+deploys it with `CAPABILITY_IAM`. It always passes `ResearcherNoticeVersion`,
+read from `site/src/legal/researcherNotice.ts`, because the stack would
+otherwise keep its previous value and refuse applications made under the
+site's notice. The packaged template is larger than
 CloudFormation's 51,200-byte inline limit, so the deploy stages it in the same
 bucket under `templates/api/`. `--authorizer-cache-seconds` sets how long
 API Gateway caches authorizer results (template default 0).

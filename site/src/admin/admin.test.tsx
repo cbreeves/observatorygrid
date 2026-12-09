@@ -188,6 +188,8 @@ async function openUser(d = detail()) {
 test('users: effective permissions are marked by source; removing a role is confirmed by name', async () => {
   routes['PUT /admin/users/sub-alice/roles'] = () => ({});
   await openUser();
+  // The drafts come from the loaded user on the same render (no empty first frame a click could be lost in).
+  expect((within(screen.getByRole('group', { name: 'Roles' })).getByRole('checkbox', { name: /^admin/ }) as HTMLInputElement).checked).toBe(true);
   expect(screen.getByText('via role admin')).toBeTruthy();
   expect(screen.getByText('via direct grant')).toBeTruthy();
   expect(screen.getByText('via every signed-in user')).toBeTruthy();
@@ -261,6 +263,7 @@ test('audit: names are looked up live; deleted accounts show deleted-user-…', 
     entries: [
       { id: 'b', at: '2026-12-02T10:00:00Z', actorSub: 'aaaaaaaa-1', action: 'user.revoke', target: 'USER#bbbbbbbb-2', targetSub: 'bbbbbbbb-2' },
       { id: 'a', at: '2026-12-01T10:00:00Z', actorSub: 'aaaaaaaa-1', action: 'permission.create', target: 'PERM#x:y', after: { description: 'd' } },
+      { id: 'c', at: '2026-11-30T10:00:00Z', actorSub: 'aaaaaaaa-1', action: 'user.roles.set', target: 'USER#deleted-user-cccccccc-3', targetSub: 'deleted-user-cccccccc-3' },
     ],
     next: null,
   });
@@ -271,6 +274,10 @@ test('audit: names are looked up live; deleted accounts show deleted-user-…', 
   render(<AuditTab />);
   await screen.findAllByText('Alice');
   await screen.findByText('deleted-user-bbbbbbbb');
+  // A sub pseudonymized by erasure is shown shortened, and never looked up.
+  await screen.findByText('deleted-user-cccccccc');
+  expect(screen.queryByText(/deleted-user-deleted-/)).toBeNull();
+  expect(calls.some((c) => c.path.includes('deleted-user-'))).toBe(false);
   expect(screen.getByText('PERM#x:y')).toBeTruthy();
   expect(calls.filter((c) => c.path === '/admin/users/aaaaaaaa-1')).toHaveLength(1);
 });
