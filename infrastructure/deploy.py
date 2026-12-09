@@ -443,12 +443,14 @@ class Deployer:
 
         self.run(["aws", "cognito-idp", "admin-add-user-to-group", "--region", REGION,
                   "--user-pool-id", pool, "--username", username, "--group-name", "admin"])
-        # Milliseconds since the epoch, like the authorizer's clock (api/src/lib/authz.ts).
+        # Epoch SECONDS: the authorizer compares it with the token's `iat`, as the admin
+        # API's tokensValidAfter does (api/src/handlers/admin.ts). Milliseconds here
+        # would make every token look stale forever.
         self.run(["aws", "dynamodb", "update-item", "--region", REGION, "--table-name", table,
                   "--key", json.dumps({"pk": s(f"USER#{sub}"), "sk": s("META")}),
                   "--update-expression", "SET tokensValidAfter = :t",
                   "--expression-attribute-values",
-                  json.dumps({":t": {"N": str(int(now.timestamp() * 1000))}})])
+                  json.dumps({":t": {"N": str(int(now.timestamp()))}})])
         # The audit entry and the version bump go together, as AuthzStore.writeWithAudit does.
         audit = {"pk": s(f"AUDIT#{at[:7]}"), "sk": s(f"{at}#{uuid.uuid4()}"), "at": s(at),
                  "actorSub": s(BOOTSTRAP_ACTOR), "action": s("bootstrap"),
