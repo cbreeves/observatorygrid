@@ -2,7 +2,7 @@
 id: T-058
 title: Equipment UI: inventory, imaging train builder, sites
 milestone: M8 Observers and equipment
-status: todo
+status: done
 depends: [T-057]
 size: L
 model: sonnet
@@ -30,8 +30,8 @@ Design: `docs/design/equipment.md` §7 (UI) and §4.1 (what the panel shows); `d
 - Request matching and any researcher-facing view.
 
 ## Acceptance criteria
-- [ ] Scope 1–5 work with the tests in Scope 6; everything uses the `site/src/ui` primitives and passes `lint:css`.
-- [ ] `tools/ci.sh` passes.
+- [x] Scope 1–5 work with the tests in Scope 6; everything uses the `site/src/ui` primitives and passes `lint:css`.
+- [x] `tools/ci.sh` passes.
 
 ## Verify
 ```bash
@@ -41,6 +41,9 @@ tools/ci.sh
 ```
 
 ## Follow-ups
--
+- Item and site editing needs no unsaved-changes warning yet (the researcher form has one); add if wanted.
+- Delete confirmations use `window.confirm`; move to the `Dialog` primitive with the rest of the app's destructive flows.
 
 ## Progress log
+
+- 2026-12-09: Built `/equipment` (site/src/equipment: Inventory, Imaging trains, Sites, Profile tabs). Left-nav item and gated route (`observers` flag + `observer` permission); `/equipment` added to `BEACON_ROUTES` and `api/src/lib/usage-pages.ts`. Item forms come from per-kind field lists (`fields.ts`) validated with `validateItem`; the train builder validates with `validateTrain` and the live panel uses `computeCapabilities` (same shared code as the API). Unknown values are listed in the train list and panel with an "Enter it" link that opens the item or site. Tests in `EquipmentPage.test.tsx` (nav gating, each kind's form and shared errors, kind-filtered selects and panel vs `computeCapabilities`, in-use delete, site round trip, profile, axe). Verify: `npm --prefix site run lint:css` ok, `npm --prefix site test` ok (223), `tools/ci.sh` CI OK. No deviations. Earlier interrupted run left no changes, so work started fresh.

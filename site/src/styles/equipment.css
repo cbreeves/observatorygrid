@@ -1,0 +1,72 @@
+/* Equipment page (docs/design/equipment.md §7): capability panel, badges, builder layout. */
+
+.builder {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: var(--space-4);
+  align-items: start;
+}
+
+@media (width <= 60rem) {
+  .builder {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.capability {
+  margin: 0;
+  font-size: var(--font-sm);
+}
+
+.capability > div {
+  display: grid;
+  grid-template-columns: var(--label-w) minmax(0, 1fr);
+  column-gap: var(--space-3);
+  padding: var(--space-1) 0;
+  border-bottom: 1px solid var(--border);
+}
+
+.capability dt {
+  color: var(--text-muted);
+}
+
+.capability dd {
+  margin: 0;
+  color: var(--heading);
+}
+
+.badge {
+  display: inline-block;
+  padding: 0 var(--space-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  font-size: var(--font-xs);
+  white-space: nowrap;
+}
+
+.badge-good {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.badge-under,
+.badge-over {
+  border-color: var(--danger);
+  color: var(--danger);
+}
+
+.plain-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.unit {
+  color: var(--text-muted);
+}
+
+.location-note {
+  margin: 0;
+  padding: 0 0 var(--space-2) var(--space-3);
+  font-size: var(--font-sm);
+}

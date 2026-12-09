@@ -20,6 +20,7 @@ import Landing from './pages/Landing';
 import Profile from './pages/Profile';
 import Register from './pages/Register';
 import SignIn from './pages/SignIn';
+import EquipmentPage from './equipment/EquipmentPage';
 import ResearcherPage from './researcher/ResearcherPage';
 import { posts } from './posts';
 import { Main } from './ui';
@@ -52,6 +53,17 @@ function ResearcherRoute() {
   return (
     <Gate item="researcher" fallback={<AppPage><NotFound /></AppPage>}>
       <AppPage><ResearcherPage /></AppPage>
+    </Gate>
+  );
+}
+
+/** /equipment: the same access as its left-nav entry (observers flag, observer permission); otherwise the not-found page. */
+function EquipmentRoute() {
+  const { ready } = useAuth();
+  if (!ready) return <AppPage><p className="muted">Loading…</p></AppPage>;
+  return (
+    <Gate item="equipment" fallback={<AppPage><NotFound /></AppPage>}>
+      <AppPage><EquipmentPage /></AppPage>
     </Gate>
   );
 }
@@ -98,6 +110,7 @@ export default function App() {
         <Route path="/signin" element={<AppPage><SignIn /></AppPage>} />
         <Route path="/profile" element={<AppPage><Profile /></AppPage>} />
         <Route path="/researcher" element={<ResearcherRoute />} />
+        <Route path="/equipment" element={<EquipmentRoute />} />
         <Route path="/admin" element={<AdminRoute />} />
         {import.meta.env.DEV && UiGallery && (
           <Route
