@@ -667,6 +667,45 @@ Resources:
                 Effect: Allow
                 Action: dynamodb:GetItem
                 Resource: !GetAtt ProfileTable.Arn
+              # Review routes (§5): approval adds the applicant to the `researcher`
+              # group; the detail view reads account facts and current groups.
+              - Sid: ReviewApplicants
+                Effect: Allow
+                Action:
+                  - cognito-idp:AdminAddUserToGroup
+                  - cognito-idp:AdminGetUser
+                  - cognito-idp:AdminListGroupsForUser
+                Resource: !ImportValue observatorygrid-user-pool-arn
+              # Approval sets the applicant's tokensValidAfter (authorization.md §4.1),
+              # and writeWithAudit bumps CONFIG/VERSION. Only these attributes, so
+              # this function can never write a grant.
+              - Sid: AuthzTokensValidAfter
+                Effect: Allow
+                Action: dynamodb:UpdateItem
+                Resource: !GetAtt AuthzTable.Arn
+                Condition:
+                  ForAllValues:StringLike:
+                    dynamodb:LeadingKeys: ['USER#*']
+                  ForAllValues:StringEquals:
+                    dynamodb:Attributes: [pk, sk, tokensValidAfter]
+              - Sid: AuthzVersion
+                Effect: Allow
+                Action: dynamodb:UpdateItem
+                Resource: !GetAtt AuthzTable.Arn
+                Condition:
+                  ForAllValues:StringEquals:
+                    dynamodb:LeadingKeys: [CONFIG]
+                    dynamodb:Attributes: [pk, sk, version]
+              # The audit entry writeWithAudit puts with each decision and terms change.
+              - Sid: AuthzAuditEntries
+                Effect: Allow
+                Action: dynamodb:PutItem
+                Resource: !GetAtt AuthzTable.Arn
+                Condition:
+                  ForAllValues:StringLike:
+                    dynamodb:LeadingKeys: ['AUDIT#*']
+                  ForAllValues:StringEquals:
+                    dynamodb:Attributes: [pk, sk, at, actorSub, action, target, targetSub, before, after]
               - Sid: UsageCounters
                 Effect: Allow
                 Action: dynamodb:UpdateItem
@@ -932,7 +971,7 @@ Resources:
   ResearcherFunction:
     Type: AWS::Lambda::Function
     Properties:
-      Description: Researcher applications (submit, edit and resubmit, withdraw, status)
+      Description: Researcher applications (submit, edit and resubmit, withdraw, status; review queue and decisions)
       Runtime: nodejs24.x
       Architectures: [arm64]
       Handler: index.handler
@@ -949,6 +988,8 @@ Resources:
           PROFILE_TABLE: !Ref ProfileTable
           USAGE_TABLE: !Ref UsageTable
           RESEARCHER_NOTICE_VERSION: !Ref ResearcherNoticeVersion
+          USER_POOL_ID: !ImportValue observatorygrid-user-pool-id
+          AUTHZ_TABLE: !Ref AuthzTable
 
   UsageCollectFunction:
     Type: AWS::Lambda::Function
@@ -1296,6 +1337,40 @@ Resources:
     Properties:
       ApiId: !Ref HttpApi
       RouteKey: POST /api/researcher/application/withdraw
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${ResearcherIntegration}
+
+  # Researcher applications, review routes (§5): researchers:review, in the route map and in code.
+  ResearcherQueueRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: GET /api/researcher-applications
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${ResearcherIntegration}
+  ResearcherDetailRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: GET /api/researcher-applications/{id}
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${ResearcherIntegration}
+  ResearcherDecisionRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: POST /api/researcher-applications/{id}/decision
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${ResearcherIntegration}
+  ResearcherResubmissionRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: PUT /api/researcher-applications/{id}/resubmission
       AuthorizationType: CUSTOM
       AuthorizerId: !Ref JweAuthorizer
       Target: !Sub integrations/${ResearcherIntegration}

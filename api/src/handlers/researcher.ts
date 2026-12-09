@@ -1,36 +1,37 @@
-// Researcher applications, applicant routes (docs/design/researcher-applications.md §5).
-// Reached only through the JWE authorizer; every route is `authenticated`, and
-// works on the caller's own applications only. The review routes (T-018) join
-// this function later.
-//
-// ApplicationsTable items (§6), all under pk USER#<sub>:
-//   APP#<createdAt>#<id>          the application: status, current form, version, notice accepted, ...
-//   APP#<createdAt>#<id>#V#<n>    an earlier version of the form, kept on resubmission
-//   APP#<createdAt>#<id>#D#<at>   a decision or resubmission change (written by the review API)
-//   OPEN                          present while an application is pending: makes "at most one
-//                                 pending application" an atomic condition
+// Researcher applications (docs/design/researcher-applications.md §5).
+// Reached only through the JWE authorizer. The applicant routes are
+// `authenticated` and work on the caller's own applications only; the review
+// routes (researcher-review.ts) require `researchers:review`, in the route map
+// and in code. Item layout: lib/applications.ts.
 import { randomUUID } from 'node:crypto';
-import { GetCommand, QueryCommand, TransactWriteCommand, type QueryCommandInput } from '@aws-sdk/lib-dynamodb';
-import type { DocClient } from '../lib/authz.ts';
+import { CognitoIdentityProviderClient } from '@aws-sdk/client-cognito-identity-provider';
+import { GetCommand, TransactWriteCommand } from '@aws-sdk/lib-dynamodb';
+import {
+  type ApplicationItem,
+  type Item,
+  isCancelled,
+  loadUser as loadUserRecords,
+  OPEN_SK,
+  RESEARCHER,
+  type UserRecords,
+} from '../lib/applications.ts';
+import { AuthzStore, type DocClient } from '../lib/authz.ts';
 import { config } from '../lib/config.ts';
 import { HttpError, json, type Result } from '../lib/http.ts';
 import { api, type Principal, type Routes } from '../lib/middleware.ts';
 import {
   type ApplicationForm,
-  type ApplicationStatus,
   currentApplication,
   nextSteps,
-  type Resubmission,
   validateApplication,
 } from '../lib/researcher-application.ts';
+import { type ReviewDeps, reviewRoutes, type Sender } from '../lib/researcher-review.ts';
 import { ddb } from '../lib/sessions.ts';
 import { count } from '../lib/usage.ts';
 
-/** The permission (and Cognito group) approval grants (§4). */
-export const RESEARCHER = 'researcher';
-export const OPEN_SK = 'OPEN';
+export { type ApplicationItem, OPEN_SK, RESEARCHER } from '../lib/applications.ts';
 
-export interface ResearcherDeps {
+export interface ResearcherDeps extends ReviewDeps {
   db: DocClient;
   tables: { applications: string; profile: string };
   /** The Researcher Privacy Notice version submissions must have accepted (RESEARCHER_NOTICE_VERSION). */
@@ -40,75 +41,9 @@ export interface ResearcherDeps {
   newId: () => string;
 }
 
-type Item = Record<string, unknown>;
-
-/** The stored application (the APP#<createdAt>#<id> item). */
-export interface ApplicationItem {
-  pk: string;
-  sk: string;
-  id: string;
-  sub: string;
-  status: ApplicationStatus;
-  /** Queue index hash key; mirrors status. */
-  statusKey: ApplicationStatus;
-  createdAt: string;
-  /** When the current version was submitted; queue index range key. */
-  submittedAt: string;
-  updatedAt: string;
-  version: number;
-  form: ApplicationForm;
-  noticeVersion: string;
-  noticeAcceptedAt: string;
-  /** Applicant's name from the profile at submission, for the reviewers' queue. */
-  name: string;
-  resubmission?: Resubmission;
-  decidedAt?: string;
-  withdrawnAt?: string;
-}
-
-const APP_SK = /^APP#[^#]+#[^#]+$/;
-const VERSION_SK = /^(APP#[^#]+#[^#]+)#V#(\d+)$/;
-const DECISION_SK = /^(APP#[^#]+#[^#]+)#D#(.+)$/;
-
 // ------------------------------------------------------------ reads
 
-async function queryAll(db: DocClient, input: Omit<QueryCommandInput, 'ExclusiveStartKey'>): Promise<Item[]> {
-  const items: Item[] = [];
-  let start: Record<string, unknown> | undefined;
-  do {
-    const page = await db.send(new QueryCommand({ ...input, ExclusiveStartKey: start }));
-    items.push(...(page.Items ?? []));
-    start = page.LastEvaluatedKey;
-  } while (start);
-  return items;
-}
-
-interface UserRecords {
-  apps: ApplicationItem[];
-  versions: Map<string, Item[]>;
-  decisions: Map<string, Item[]>;
-  open: Item | undefined;
-}
-
-async function loadUser(deps: ResearcherDeps, sub: string): Promise<UserRecords> {
-  const items = await queryAll(deps.db, {
-    TableName: deps.tables.applications,
-    KeyConditionExpression: 'pk = :pk',
-    ExpressionAttributeValues: { ':pk': `USER#${sub}` },
-    ConsistentRead: true,
-  });
-  const records: UserRecords = { apps: [], versions: new Map(), decisions: new Map(), open: undefined };
-  const push = (map: Map<string, Item[]>, key: string, item: Item) => map.set(key, [...(map.get(key) ?? []), item]);
-  for (const item of items) {
-    const sk = String(item.sk);
-    let m: RegExpExecArray | null;
-    if (sk === OPEN_SK) records.open = item;
-    else if (APP_SK.test(sk)) records.apps.push(item as unknown as ApplicationItem);
-    else if ((m = VERSION_SK.exec(sk))) push(records.versions, m[1], item);
-    else if ((m = DECISION_SK.exec(sk))) push(records.decisions, m[1], item);
-  }
-  return records;
-}
+const loadUser = (deps: ResearcherDeps, sub: string): Promise<UserRecords> => loadUserRecords(deps.db, deps.tables.applications, sub);
 
 async function applicantName(deps: ResearcherDeps, sub: string): Promise<{ name: string; email: string }> {
   const { Item } = (await deps.db.send(new GetCommand({ TableName: deps.tables.profile, Key: { sub } }))) as { Item?: Item };
@@ -206,8 +141,6 @@ function refuseUnlessMaySubmit(records: UserRecords, principal: Principal, now: 
   if (!next.canSubmitNew) throw new HttpError(409, 'cannot_submit', 'You cannot submit an application now.');
 }
 
-const isCancelled = (err: unknown) => err instanceof Error && (err.name === 'TransactionCanceledException' || err.name === 'ConditionalCheckFailedException');
-
 async function submit(deps: ResearcherDeps, principal: Principal, body: Record<string, unknown>): Promise<Result> {
   const now = new Date(deps.clock());
   const records = await loadUser(deps, principal.sub);
@@ -223,6 +156,7 @@ async function submit(deps: ResearcherDeps, principal: Principal, body: Record<s
     sk: `APP#${at}#${id}`,
     id,
     sub: principal.sub,
+    username: principal.username,
     status: 'pending',
     statusKey: 'pending',
     createdAt: at,
@@ -283,6 +217,7 @@ async function resubmit(deps: ResearcherDeps, principal: Principal, body: Record
     noticeVersion: deps.noticeVersion,
     noticeAcceptedAt: at,
     name,
+    username: principal.username,
   };
   delete updated.resubmission;
   delete updated.decidedAt;
@@ -367,6 +302,7 @@ async function getApplicationAfterWrite(deps: ResearcherDeps, principal: Princip
 
 export function researcherRoutes(deps: () => ResearcherDeps): Routes {
   return {
+    ...reviewRoutes(deps),
     'GET /api/researcher/application': { auth: 'authenticated', handle: ({ principal }) => getApplication(deps(), principal) },
     'POST /api/researcher/application': {
       auth: 'authenticated',
@@ -405,6 +341,10 @@ function productionDeps(): ResearcherDeps {
     noticeVersion: config.researcherNoticeVersion,
     clock: Date.now,
     newId: randomUUID,
+    cognito: new CognitoIdentityProviderClient({}) as unknown as Sender,
+    userPoolId: config.userPoolId,
+    authzTable: config.authzTable,
+    store: new AuthzStore({ db: ddb, table: config.authzTable }),
   };
   return production;
 }
