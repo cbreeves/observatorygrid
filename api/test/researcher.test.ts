@@ -140,6 +140,7 @@ function deps(): ResearcherDeps {
     userPoolId: 'pool',
     authzTable: 'authz',
     store: { writeWithAudit: async () => assert.fail('the applicant routes write no audit entries') },
+    mailer: { client: { send: async () => assert.fail('the applicant routes send no email') }, from: 'x', configurationSet: 'x', siteOrigin: 'https://example.test' },
   };
 }
 
