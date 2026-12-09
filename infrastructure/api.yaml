@@ -505,6 +505,9 @@ Resources:
                     dynamodb:LeadingKeys: ['PERM#*', 'ROLE#*', 'USER#*', 'ROUTE#*', 'FLAG#*']
                   ForAllValues:StringEquals:
                     dynamodb:Attributes: [pk, sk, createdBy, grantedBy, updatedBy]
+                  # ForAllValues is true when the key is absent; Null requires it present.
+                  'Null':
+                    dynamodb:Attributes: 'false'
               # Researcher applications (docs/design/researcher-applications.md §6):
               # every item of the user's partition is deleted.
               - Sid: ErasureApplications
@@ -531,6 +534,9 @@ Resources:
                     dynamodb:LeadingKeys: ['USER#*']
                   ForAllValues:StringEquals:
                     dynamodb:Attributes: [pk, sk, reviewerSub]
+                  # ForAllValues is true when the key is absent; Null requires it present.
+                  'Null':
+                    dynamodb:Attributes: 'false'
               - Sid: UnsubscribeOnDeletion
                 Effect: Allow
                 Action: ses:DeleteContact
