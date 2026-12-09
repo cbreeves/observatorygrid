@@ -23,7 +23,7 @@ Design: `docs/design/feature-flags.md` §7 (what each flag covers) and §4–§5
    The Usage tab and read API stay as they are, gated by `usage:read` only.
 2. **`researchers`:**
    - every applicant route (T-017) and review route (T-018) declares `flag: 'researchers'`;
-   - `/researcher` and the profile's "Researcher status" link (T-021) become registry entries with `{ feature: 'researchers' }`, and the route is gated.
+   - `/researcher` is the left nav's **Research Application** item (`place: 'left'`, `access: { feature: 'researchers', permission: 'authenticated' }`, already registered by T-026); the profile's "Researcher status" link (T-021) becomes a `profile` registry entry with the same access; the route is gated. Remove any other link to `/researcher` that T-021 added outside the registry.
 3. **Check for strays:** search `site/src` for any other link to `/researcher` or the beacon, and gate it.
 4. **Consistency test:** add the "every declared flag is used by a route or a nav entry" check (T-025 Scope 7).
 5. **Tests:**

@@ -24,7 +24,7 @@ Design: `docs/design/feature-flags.md` §5. Existing gating: the header's Admin 
 2. **`site/src/features/access.ts`:** `canSee(access)`, `useAccess(access)` and `<Gate access>`. All conditions must hold: the feature is enabled for this user, and the user has every listed permission (`authenticated` means signed in).
 3. **`site/src/features/nav.ts`:** the registry from §5, with places `top`, `left`, `admin` and `profile`, and `visibleIfAnyIn`. Renderers:
    - the header's top nav;
-   - a `LeftNav` component, rendered only on pages that opt in and only when it has visible items (none opt in yet; test it with a fixture);
+   - the app's **left nav**: a `LeftNav` component in the `AppPage` layout (`site/src/App.tsx`), on every app page (blog pages keep `BlogNav`). It renders the registry's `left` items, highlights the current one, and is a labelled `<nav aria-label="App">`. With no visible items it renders nothing and the page keeps its full width. On narrow screens it sits above the content as a horizontal list. Its only item for now is **Research Application** (`/researcher`), whose `access` (`researchers` flag, signed in) T-029 sets; until then, register it with access that is never satisfied (`feature: 'researchers'` with the flag off by default does this), so it can't appear early;
    - the admin tab bar;
    - the profile page's links.
 4. **Move existing UI onto it:** the header's Admin link, every admin tab (Permissions, Roles, Users, Routes, Audit, Usage), and the routes `/admin/*`. Their visibility must be the same as today.
@@ -33,6 +33,7 @@ Design: `docs/design/feature-flags.md` §5. Existing gating: the header's Admin 
 7. **Tests (Vitest):**
    - `canSee` truth table (feature on/off/roles × permission held/not × signed in/out);
    - absent items are not in the DOM (not just hidden);
+   - the left nav: absent entirely with no visible items (no empty column), present with Research Application when it is visible, current item marked;
    - `visibleIfAnyIn` (a `usage:read`-only user sees Admin with only Usage);
    - a direct URL to a hidden route gives not-found;
    - the lazy admin chunk isn't requested when hidden;

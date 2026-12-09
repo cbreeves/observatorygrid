@@ -78,7 +78,7 @@ useAccess(access): boolean   // hook form
 ```ts
 export const NAV: NavItem[] = [
   { id: 'blog',        place: 'top',     to: '/blog',        label: 'Blog' },
-  { id: 'researcher',  place: 'top',     to: '/researcher',  label: 'Researcher', access: { feature: 'researchers', permission: 'authenticated' } },
+  { id: 'researcher',  place: 'left',    to: '/researcher',  label: 'Research Application', access: { feature: 'researchers', permission: 'authenticated' } },
   { id: 'admin',       place: 'top',     to: '/admin',       label: 'Admin',      visibleIfAnyIn: 'admin' },   // shown when any admin tab is
   { id: 'admin.users', place: 'admin',   to: 'users',        label: 'Users',      access: { permission: 'admin' } },
   { id: 'admin.usage', place: 'admin',   to: 'usage',        label: 'Usage',      access: { permission: 'usage:read' } },
@@ -88,7 +88,8 @@ export const NAV: NavItem[] = [
 ];
 ```
 
-- **Places:** `top` (the header nav), `left` (a left nav, rendered only on pages that have one and only when it has visible items), `admin` (admin tabs) and `profile` (profile page links). Adding a place is adding a renderer.
+- **Places:** `top` (the header nav), `left` (the app's left nav), `admin` (admin tabs) and `profile` (profile page links). Adding a place is adding a renderer.
+- **The left nav** (decided 2026-12-09) is part of the app page layout (`AppPage`), on every app page; blog pages keep their own sidebar. Its first and only item is **Research Application**. When it has no visible items (signed out, or the `researchers` flag off for the user), it isn't rendered at all, and the page uses the full width with no empty column.
 - **A parent is visible if any child is:** the "Admin" link shows if any `admin` item is visible, so a `usage:read`-only user sees Admin with just the Usage tab.
 - **Routes use the same entries:** each gated route is wrapped in `<Gate>` with its nav entry's access, and renders the not-found page otherwise. So the link and the URL can't disagree.
 - **No hard-coded checks:** components never test `has('admin')` or a flag directly for visibility. A lint-style test greps `site/src` for direct uses outside `features/` and fails.
