@@ -1,0 +1,12 @@
+<p>This article is for administrators. It explains the <strong>Audit</strong> tab.</p>
+
+<h2 id="what">What is recorded</h2>
+<p>The <strong>audit log</strong> records every administrative change: who did it, what, to what, and when. Changes to roles, permissions, route requirements, feature flags, user access and researcher decisions are all here. An entry is written in the same step as the change, so nothing is changed without a record. Entries are added, never edited, and are kept indefinitely.</p>
+
+<h2 id="reading">Reading the log</h2>
+<p>Choose a <strong>Month</strong>; newest entries come first, and <strong>Load older entries</strong> fetches more. Each entry shows the time, the person who acted, an action name such as <code>role.create</code>, and the person or item it affected. Open <strong>Details</strong> to see the values before and after.</p>
+
+<h2 id="pseudonyms">Pseudonymized entries</h2>
+<p>When someone deletes their account, their name is removed from the log. Wherever they appear, as the person who acted or the person affected, the entry shows <code>deleted-user-</code> followed by a short code. The same code is used for the same person throughout, so you can still follow what one (now deleted) person did, but not who they were. The record of <em>what</em> changed is kept in full.</p>
+<p>An entry showing an account that no longer exists, without a pseudonym, is also normal: the name is looked up when you open the page.</p>
+<p>The log never contains passwords, tokens or profile data.</p>

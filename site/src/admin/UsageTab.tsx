@@ -3,7 +3,7 @@
 // metrics from CloudWatch. Selections live in the URL query so a view can be bookmarked.
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useAuth } from '../auth/AuthContext';
-import { Group, Stack, Toolbar } from '../ui';
+import { Group, Stack, Tip, Toolbar } from '../ui';
 import { ErrorNote, errorText } from './shared';
 import Chart, { type SeriesSpec } from './usage/Chart';
 import SeriesTable from './usage/SeriesTable';
@@ -199,9 +199,9 @@ function CounterTables({ data }: { data: CounterResponse }) {
         <thead>
           <tr>
             <th>Page</th>
-            <th className="num">Views</th>
-            <th className="num">Visits</th>
-            <th className="num">Signed-in views</th>
+            <th className="num">Views <Tip term="usage-views" /></th>
+            <th className="num">Visits <Tip term="usage-visits" /></th>
+            <th className="num">Signed-in views <Tip term="usage-signed-in" /></th>
           </tr>
         </thead>
         <tbody>
@@ -272,7 +272,7 @@ function CounterTables({ data }: { data: CounterResponse }) {
           <tr>
             <th>Route</th>
             <th className="num">Calls</th>
-            <th className="num">4xx</th>
+            <th className="num">4xx <Tip term="usage-4xx" /></th>
             <th className="num">5xx</th>
           </tr>
         </thead>

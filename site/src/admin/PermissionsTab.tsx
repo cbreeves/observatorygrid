@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import { useState, type FormEvent } from 'react';
 import { ApiError } from '../auth/api';
-import { Cluster, Stack, Toolbar } from '../ui';
+import { Cluster, Stack, Tip, Toolbar } from '../ui';
 import { Code, ErrorNote, GuardedButton, plural, useAdmin, useConfirm, useLoad, type PermissionInfo } from './shared';
 
 /** The uses a refused retire reports, shown under the error. */
@@ -120,7 +120,7 @@ export default function PermissionsTab() {
                 <tr>
                   <th>Permission</th>
                   <th>Description</th>
-                  <th>Used by</th>
+                  <th>Used by <Tip term="permission-used-by" /></th>
                   <th>Actions</th>
                 </tr>
               </thead>
