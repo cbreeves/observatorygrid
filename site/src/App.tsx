@@ -13,6 +13,7 @@ import Landing from './pages/Landing';
 import Profile from './pages/Profile';
 import Register from './pages/Register';
 import SignIn from './pages/SignIn';
+import ResearcherPage from './researcher/ResearcherPage';
 import { posts } from './posts';
 import { useUsageBeacon } from './usage/beacon';
 
@@ -58,6 +59,7 @@ export default function App() {
         <Route path="/register" element={<AppPage><Register /></AppPage>} />
         <Route path="/signin" element={<AppPage><SignIn /></AppPage>} />
         <Route path="/profile" element={<AppPage><Profile /></AppPage>} />
+        <Route path="/researcher" element={<AppPage><ResearcherPage /></AppPage>} />
         <Route path="/admin" element={<AdminRoute />} />
         <Route path="/terms" element={<AppPage><Terms /></AppPage>} />
         <Route path="/privacy" element={<AppPage><Privacy /></AppPage>} />
