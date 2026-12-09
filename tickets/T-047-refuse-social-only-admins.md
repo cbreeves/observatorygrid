@@ -2,7 +2,7 @@
 id: T-047
 title: Refuse admin for accounts that can't enrol MFA
 milestone: M7 Follow-ups
-status: todo
+status: done
 depends: [T-038, T-042]
 size: S
 model: sonnet
@@ -30,8 +30,8 @@ T-009 follow-up; decided 2026-12-09: refuse (not warn). Admin routes require TOT
 - Users who already are social-only admins: list any in the log if a test fixture suggests it, but don't change accounts (no AWS).
 
 ## Acceptance criteria
-- [ ] The three refusals and the UI behaviour exist, with tests; the design doc has the rule.
-- [ ] `tools/ci.sh` passes.
+- [x] The three refusals and the UI behaviour exist, with tests; the design doc has the rule.
+- [x] `tools/ci.sh` passes.
 
 ## Verify
 ```bash
@@ -44,3 +44,10 @@ tools/ci.sh
 -
 
 ## Progress log
+- 2026-12-09: Done.
+  - API (`admin.ts`): `EXTERNAL_PROVIDER` users are social-only. `PUT users/{sub}/roles` refuses `admin` or any added role whose grants include `admin`; `PUT users/{sub}/permissions` refuses a direct `admin` grant; `PUT roles/{role}/permissions` refuses adding `admin` when the role has social-only members, listing them by email. All 409 `social_only_admin`. Provider name comes from the user's `<pool>_<Provider>` group, falling back to the username prefix. Removals and non-admin changes are unaffected.
+  - Users tab: admin-granting roles and the `admin` grant are disabled with the reason via `locked`, unless the user already holds them (so they can be removed). Roles tab already shows API errors in the confirmation; covered by a test.
+  - Tests: 7 new API tests (each refusal, non-social still allowed, failure paths leave nothing written), 3 new site tests. `docs/design/authorization.md`: rule added.
+  - Verify: `npm --prefix api test`, `npm --prefix site test`, `tools/ci.sh` all pass.
+  - Existing social-only admins: none suggested by fixtures (the `google_u4` fixture holds no admin). Not changed, per scope.
+  - Deviation: the role-permissions message names the role's members rather than one user, since the ticket's per-user wording doesn't fit a role-level refusal.
