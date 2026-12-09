@@ -144,14 +144,21 @@ export default function Terms() {
         gives you the right to bring them elsewhere.
       </p>
 
-      <h2 id="changes">11. Changes to these terms</h2>
+      <h2 id="science-requests">11. Science requests and your data</h2>
+      <p>
+        Each request states its credit policy (co-authorship, acknowledgement, or none). Committing to a request
+        shares the details shown when you commit; it doesn&rsquo;t license any data. Data you submit in response to a
+        request is licensed only when you submit it, under the terms shown at that point.
+      </p>
+
+      <h2 id="changes">12. Changes to these terms</h2>
       <p>
         We may update these terms. We will post the new version here with a new effective date and, for material
         changes, tell you by email or when you next sign in. Continuing to use the Service after a change takes
         effect means you accept it.
       </p>
 
-      <h2 id="contact">12. Contact</h2>
+      <h2 id="contact">13. Contact</h2>
       <p>Questions about these terms: {LEGAL.contactEmail}.</p>
     </article>
   );
