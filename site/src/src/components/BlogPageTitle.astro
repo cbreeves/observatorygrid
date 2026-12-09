@@ -1,0 +1,31 @@
+---
+import Default from '@astrojs/starlight/components/PageTitle.astro';
+
+const { publishedDate } = Astro.locals.starlightRoute.entry.data;
+const formattedDate = publishedDate
+  ? new Intl.DateTimeFormat('en-US', {
+      year: 'numeric',
+      month: 'long',
+      day: 'numeric',
+      timeZone: 'UTC',
+    }).format(new Date(publishedDate))
+  : undefined;
+---
+
+{publishedDate && (
+  <div class="blog-byline">
+    <div>Published <time datetime={publishedDate}>{formattedDate}</time>.</div>
+    <div>Charles Reeves</div>
+    <div><a href="mailto:charles.reeves@clearscale.com">charles.reeves@clearscale.com</a></div>
+  </div>
+)}
+<Default><slot /></Default>
+
+<style>
+  .blog-byline {
+    color: var(--sl-color-gray-2);
+    font-size: var(--sl-text-sm);
+    line-height: 1.5;
+    margin-bottom: 1rem;
+  }
+</style>
