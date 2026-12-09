@@ -1,5 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { ApiError, apiFetch, type LoginResponse, type Profile, type TokenResponse } from './api';
+import { ApiError, NoAccessError, apiFetch, type LoginResponse, type Me, type Profile, type TokenResponse } from './api';
 
 /** Returned by signIn when the account has MFA on: pass `challenge` to completeMfa with the user's code. */
 export interface MfaRequired {
@@ -13,7 +13,14 @@ interface AuthValue {
   profile: Profile | null;
   /** Set when signed in but the profile could not be loaded. */
   profileError: string | null;
-  /** Calls an authenticated API route with the current JWE, refreshing once on 401. */
+  /** The caller's effective permissions, from GET /api/me (empty until loaded). */
+  permissions: string[];
+  has(permission: string): boolean;
+  /**
+   * Calls an authenticated API route with the current JWE. If the authorizer rejects the token
+   * (a 401/403 with no `error` field), gets a new one and repeats the call once; a second rejection
+   * throws NoAccessError. Errors from handlers are thrown as they are, never repeated.
+   */
   call<T>(path: string, init?: { method?: string; body?: unknown }): Promise<T>;
   signIn(email: string, password: string): Promise<MfaRequired | null>;
   completeMfa(challenge: string, code: string): Promise<void>;
@@ -30,6 +37,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [status, setStatus] = useState<Status>('loading');
   const [profile, setProfile] = useState<Profile | null>(null);
   const [profileError, setProfileError] = useState<string | null>(null);
+  const [permissions, setPermissions] = useState<string[]>([]);
   // The JWE is kept in memory only: never in storage, never in a readable cookie.
   const token = useRef<TokenResponse | null>(null);
   const timer = useRef<number | undefined>(undefined);
@@ -41,28 +49,41 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     token.current = null;
     setProfile(null);
     setProfileError(null);
+    setPermissions([]);
     setStatus('signedOut');
   }, []);
 
-  const accept = useCallback(async (next: TokenResponse) => {
+  /** Loads the profile and permissions with a given token. Never awaited by refresh(): it is not in anyone's waiting path. */
+  const loadAccount = useCallback(async (jwe: string) => {
+    const [profileResult, meResult] = await Promise.allSettled([
+      apiFetch<Profile>('/profile', { token: jwe }),
+      apiFetch<Me>('/me', { token: jwe }),
+    ]);
+    if (token.current?.token !== jwe) return; // Superseded by a newer token or a sign-out.
+    if (profileResult.status === 'fulfilled') {
+      setProfile(profileResult.value);
+      setProfileError(null);
+    } else {
+      const err = profileResult.reason;
+      setProfileError(err instanceof ApiError ? err.message : 'Could not load your profile.');
+    }
+    if (meResult.status === 'fulfilled') setPermissions(meResult.value.permissions);
+  }, []);
+
+  const accept = useCallback((next: TokenResponse) => {
     token.current = next;
     window.clearTimeout(timer.current);
     const delay = Math.max(next.expiresAt * 1000 - Date.now() - REFRESH_MARGIN_MS, 5_000);
     timer.current = window.setTimeout(() => void refreshRef.current(), delay);
     setStatus('signedIn');
-    try {
-      setProfile(await apiFetch<Profile>('/profile', { token: next.token }));
-      setProfileError(null);
-    } catch (err) {
-      setProfileError(err instanceof ApiError ? err.message : 'Could not load your profile.');
-    }
-  }, []);
+    void loadAccount(next.token);
+  }, [loadAccount]);
 
   /** Exchanges the HttpOnly session cookie for a fresh JWE. One request at a time. */
   const refresh = useCallback((): Promise<string | null> => {
     inflight.current ??= apiFetch<TokenResponse>('/auth/refresh', { method: 'POST' })
-      .then(async (next) => {
-        await accept(next);
+      .then((next) => {
+        accept(next);
         return next.token;
       })
       .catch((err) => {
@@ -90,11 +111,16 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       try {
         return await apiFetch<T>(path, { ...init, token: current });
       } catch (err) {
-        // HTTP API answers 401 for a missing token and 403 when the authorizer rejects one (e.g. expired).
-        if (!(err instanceof ApiError && (err.status === 401 || err.status === 403))) throw err;
+        // Only the authorizer's own rejection is safe to repeat: no handler ran. A handler's 401/403 carries `error`.
+        if (!(err instanceof ApiError && err.authorizerRejection)) throw err;
         const renewed = await refresh();
         if (!renewed) throw err;
-        return apiFetch<T>(path, { ...init, token: renewed });
+        try {
+          return await apiFetch<T>(path, { ...init, token: renewed });
+        } catch (again) {
+          if (again instanceof ApiError && again.authorizerRejection) throw new NoAccessError();
+          throw again;
+        }
       }
     },
     [refresh],
@@ -104,7 +130,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     async (email: string, password: string): Promise<MfaRequired | null> => {
       const result = await apiFetch<LoginResponse>('/auth/login', { body: { email, password } });
       if ('challenge' in result) return { challenge: result.challenge };
-      await accept(result);
+      accept(result);
       return null;
     },
     [accept],
@@ -112,7 +138,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const completeMfa = useCallback(
     async (challenge: string, code: string) => {
-      await accept(await apiFetch<TokenResponse>('/auth/mfa/challenge', { body: { challenge, code } }));
+      accept(await apiFetch<TokenResponse>('/auth/mfa/challenge', { body: { challenge, code } }));
     },
     [accept],
   );
@@ -126,8 +152,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [signedOut]);
 
   const value = useMemo(
-    () => ({ status, profile, profileError, call, signIn, completeMfa, signOut, setProfile }),
-    [status, profile, profileError, call, signIn, completeMfa, signOut],
+    () => ({
+      status, profile, profileError, permissions, has: (p: string) => permissions.includes(p),
+      call, signIn, completeMfa, signOut, setProfile,
+    }),
+    [status, profile, profileError, permissions, call, signIn, completeMfa, signOut],
   );
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }
