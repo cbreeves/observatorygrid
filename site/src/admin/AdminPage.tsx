@@ -3,6 +3,7 @@ import { useState, type ComponentType, type KeyboardEvent } from 'react';
 import { useNavItems } from '../features/NavRenderers';
 import { usePageTitle } from '../usePageTitle';
 import AuditTab from './AuditTab';
+import FeaturesTab from './FeaturesTab';
 import PermissionsTab from './PermissionsTab';
 import RolesTab from './RolesTab';
 import RoutesTab from './RoutesTab';
@@ -15,6 +16,7 @@ const COMPONENTS: Record<string, ComponentType> = {
   roles: RolesTab,
   users: UsersTab,
   routes: RoutesTab,
+  features: FeaturesTab,
   audit: AuditTab,
   usage: UsageTab,
 };
