@@ -2,7 +2,7 @@
 id: T-048
 title: Harden the authorizer's MFA-status read policy
 milestone: M7 Follow-ups
-status: todo
+status: done
 depends: []
 size: S
 model: sonnet
@@ -27,8 +27,8 @@ T-003 follow-up; ticketing decided 2026-12-09. The `ReadMfaStatusOnly` statement
 - Deploying or probing AWS (rule 2): that's T-049.
 
 ## Acceptance criteria
-- [ ] Every `ForAllValues` on `dynamodb:Attributes` also has a `Null` condition (template test); the authorizer read's projection is pinned by a test.
-- [ ] `tools/ci.sh` passes.
+- [x] Every `ForAllValues` on `dynamodb:Attributes` also has a `Null` condition (template test); the authorizer read's projection is pinned by a test.
+- [x] `tools/ci.sh` passes.
 
 ## Verify
 ```bash
@@ -40,3 +40,9 @@ tools/ci.sh
 -
 
 ## Progress log
+- 2026-12-09: Added `'Null': {dynamodb:Attributes: 'false'}` (with a comment) to all five `ForAllValues` `dynamodb:Attributes` statements in `infrastructure/api.yaml`: `ErasureAuditRewrite`, `ReadMfaStatusOnly`, `AuthzTokensValidAfter`, `AuthzVersion`, `AuthzAuditEntries`. The key is quoted because bare `Null:` parses as YAML null (cfn-lint rejected it).
+  - Condition key docs relied on: `dynamodb:Attributes` is a list of top-level attribute names the request reads or writes, and `ForAllValues` is true when the key is absent (IAM docs, multivalued condition keys), which is why `Null` is needed. Recalled from memory, not re-read, since no network or AWS access was used.
+  - `dynamodb:Select` deviation: not made required. The `Select` parameter exists only on Query/Scan (and the like), not GetItem, so requiring it would deny every authorizer GetItem. The existing `StringEqualsIfExists` stays.
+  - Tests: new `api/test/iam-template.test.ts` (every `dynamodb:Attributes` statement has the `Null` condition); `api/test/authorizer.test.ts` now also asserts every `readMfaEnabled` GetItem carries a non-empty `ProjectionExpression` (alongside the exact-input check). README note added under Design notes (deploy steps unchanged).
+  - Verify: `npm --prefix api test` (339 pass), `tools/ci.sh` (CI OK).
+  - **T-049 human check (do not run in a session):** after deploying the API stack, with credentials assumed as the authorizer role (or `aws iam simulate-principal-policy` against that role): (1) `dynamodb get-item` on the profile table with `--projection-expression "#s, #m" --expression-attribute-names '{"#s":"sub","#m":"mfaEnabled"}'` must succeed; (2) the same with no projection must return AccessDeniedException; (3) with a projection including another attribute (e.g. `email`) must be denied. Also confirm a real admin-route request through the authorizer still works. If (2) succeeds, the `Null` condition does not behave as assumed: report it.

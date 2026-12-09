@@ -315,6 +315,8 @@ test('readMfaEnabled projects only sub and mfaEnabled and is true only for true'
   item = undefined;
   assert.equal(await readMfaEnabled(db, 'profiles', SUB), false);
 
+  // The IAM policy denies a GetItem without a projection (Null on dynamodb:Attributes).
+  assert.ok(inputs.every((i) => typeof i.ProjectionExpression === 'string' && i.ProjectionExpression.length > 0));
   assert.deepEqual(inputs[0], {
     TableName: 'profiles',
     Key: { sub: SUB },
