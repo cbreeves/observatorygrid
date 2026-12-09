@@ -7,9 +7,12 @@
 #                   api/            typecheck + node tests (no bundle)
 #                   site/           typecheck (tsc -b; no vite build) + vitest + stylelint
 #                   shared/         both api and site (each imports it; its tests run with the api's)
-#                   infrastructure/ cfn-lint on the changed templates; deploy.py byte-compiled
-#                   tools/, tests/python/  Python tests
-#   --area AREA   check AREA (api, site, infrastructure, tools) whether or not it changed
+#                   infrastructure/ cfn-lint on the changed templates; deploy.py byte-compiled;
+#                                   Checkov (iac-security)
+#                   tools/, tests/python/, local-infra/*.py  Python tests; Bandit (python-security)
+#                 plus: the secrets scan, always; the license check when a package-lock.json, a
+#                 requirements file or the license lists changed (area `licenses`)
+#   --area AREA   check AREA (api, site, infrastructure, tools, licenses) whether or not it changed
 #   --all         every area
 # Dependencies are installed (npm ci, tools/.venv) only when missing or out of date.
 # Output is short; the full output is in build/check.log.
@@ -23,7 +26,7 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --all) ALL=1; shift ;;
     --area) want[$2]=1; shift 2 ;;
-    -h | --help) sed -n '3,16p' "$0"; exit 0 ;;
+    -h | --help) sed -n '3,19p' "$0"; exit 0 ;;
     *) echo "unknown option: $1 (see --help)" >&2; exit 2 ;;
   esac
 done
@@ -50,7 +53,8 @@ run() {
     exit "$rc"
   fi
   printf 'ok      %-24s %4d s  %s\n' "$name" $((SECONDS - start)) \
-    "$(grep -E '^# (pass|fail) [0-9]+$|^Ran [0-9]+ tests' "$OUT" | sed 's/^# //' | paste -sd ' ')"
+    "$(grep -E '^# (pass|fail) [0-9]+$|^Ran [0-9]+ tests|^(secrets|licenses|python-security): |^Passed checks' "$OUT" |
+       sed 's/^# //' | paste -sd ' ')"
 }
 
 deps() {
@@ -66,7 +70,7 @@ deps() {
 
 changed=$( { git diff --name-only HEAD; git ls-files --others --exclude-standard; } | sort -u)
 if [ "$ALL" = 1 ]; then
-  want=([api]=1 [site]=1 [infrastructure]=1 [tools]=1)
+  want=([api]=1 [site]=1 [infrastructure]=1 [tools]=1 [licenses]=1)
 elif [ "${#want[@]}" = 0 ]; then
   while IFS= read -r f; do
     case "$f" in
@@ -74,12 +78,17 @@ elif [ "${#want[@]}" = 0 ]; then
       site/*) want[site]=1 ;;
       shared/*) want[api]=1; want[site]=1 ;;
       infrastructure/*) want[infrastructure]=1 ;;
-      tools/* | tests/python/*) want[tools]=1 ;;
+      tools/* | tests/python/* | local-infra/*.py) want[tools]=1 ;;
+    esac
+    case "$f" in
+      *package-lock.json | *requirements.txt | tools/allowed-licenses.json | tools/license-exceptions.json \
+        | tools/check_licenses.py) want[licenses]=1 ;;
     esac
   done <<<"$changed"
 fi
+run secrets tools/scan-secrets.sh  # always: it takes a second or two
 if [ "${#want[@]}" = 0 ]; then
-  echo "no checked area changed; nothing run (use --area AREA or --all)"
+  echo "no checked area changed; only the secrets scan run (use --area AREA or --all)"
   exit 0
 fi
 
@@ -94,7 +103,7 @@ if [ -n "${want[site]:-}" ]; then
   run "site tests" npm --prefix site test --silent
   run "site lint" npm --prefix site run --silent lint:css
 fi
-if [ -n "${want[infrastructure]:-}" ] || [ -n "${want[tools]:-}" ]; then
+if [ -n "${want[infrastructure]:-}" ] || [ -n "${want[tools]:-}" ] || [ -n "${want[licenses]:-}" ]; then
   run "python venv" tools/bootstrap-venv.sh
 fi
 if [ -n "${want[infrastructure]:-}" ]; then
@@ -103,8 +112,15 @@ if [ -n "${want[infrastructure]:-}" ]; then
   [ "$ALL" = 1 ] || [ "${#yaml[@]}" = 0 ] && yaml=(infrastructure/*.yaml)
   run cfn-lint cfn-lint --ignore-checks W3002 -- "${yaml[@]}"
   run "deploy.py compiles" python3 -I -m py_compile infrastructure/deploy.py
+  run iac-security tools/security-checks.sh iac
 fi
 if [ -n "${want[tools]:-}" ]; then
   run "python tests" tools/.venv/bin/python -I -B -m unittest discover --buffer -s tests/python -t tests/python
+  run python-security tools/security-checks.sh python
+fi
+if [ -n "${want[licenses]:-}" ]; then
+  for d in api site; do run "$d deps" deps "$d"; done
+  run "local-infra venv" local-infra/bootstrap.sh
+  run licenses tools/security-checks.sh licenses
 fi
 echo "check OK (not the gate: run tools/ci.sh before marking the ticket done)"
