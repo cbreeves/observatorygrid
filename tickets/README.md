@@ -73,6 +73,12 @@ M3 Researchers    docs/design/researcher-applications.md
                   T-017+T-007+T-020 ─► T-021 /researcher page and form
                   T-018+T-008 ─► T-022 Admin UI Researchers tab
                   T-009+T-019+T-021+T-022+T-023 ─► T-024 Deploy researchers (human)
+M4 Feature flags  docs/design/feature-flags.md
+                  T-001+T-002+T-003+T-007 ─► T-025 Flag registry + server enforcement (opus)
+                  T-025+T-008 ─► T-026 Site access rule + navigation registry ─► (T-022, T-028)
+                  T-025+T-005 ─► T-027 Admin API: flags (opus) ─► T-028 Features tab (+T-026)
+                  T-025+T-026+T-018+T-021 ─► T-029 Flag usage counting and researchers
+                  Deploys wait for flags: T-009 (+T-028, T-029), T-016 (+T-029), T-024 (+T-029)
 ```
 The scheduler waits for every running ticket, including ones it did not launch, and only one scheduler runs at a time; a second `parallel` exits, since the running one picks up newly committed tickets by itself.
 
