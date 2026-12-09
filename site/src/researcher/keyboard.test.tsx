@@ -86,14 +86,15 @@ afterEach(cleanup);
 const starts = (text: string) => new RegExp('^' + text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
 
 const FORM_ORDER = [
-  'Researcher Privacy Notice', 'profile', starts('Kind of institution'), starts('Institution or organisation'), starts('Country'),
-  starts('Department, group or project (optional)'), starts('Institution website (optional)'), starts('Position'),
-  starts("Title, as you'd like it shown (optional)"), starts('ORCID iD (optional, recommended)'), starts('Supervisor or PI (optional)'),
-  'Link 1 to your work', 'Link 2 to your work', 'Link 3 to your work',
-  ...Object.values(RESEARCH_AREAS),
-  starts('Near-term goals'), starts('Long-term goals'),
-  ...Object.values(OBSERVATION_KINDS),
-  starts('Anything else reviewers should know'),
+  'Researcher Privacy Notice', 'profile', 'ⓘAbout Kind of institution', starts('Kind of institution'), starts('Institution or organisation'), starts('Country'),
+  starts('Department, group or project (optional)'), starts('Institution website (optional)'), 'ⓘAbout Position', starts('Position'),
+  starts("Title, as you'd like it shown (optional)"), 'ⓘAbout ORCID iD', starts('ORCID iD (optional, recommended)'),
+  'ⓘAbout Supervisor or PI', starts('Supervisor or PI (optional)'),
+  'ⓘAbout Links to your work', 'Link 1 to your work', 'Link 2 to your work', 'Link 3 to your work',
+  'ⓘAbout Research areas', ...Object.values(RESEARCH_AREAS),
+  'ⓘAbout Goals', starts('Near-term goals'), 'ⓘAbout Goals', starts('Long-term goals'),
+  'ⓘAbout Kinds of observations', ...Object.values(OBSERVATION_KINDS),
+  'ⓘAbout Notes for reviewers', starts('Anything else reviewers should know'),
   starts('I have read and accept'), 'Researcher Privacy Notice (opens in a new tab)',
   starts('The information above is accurate'), 'Submit application',
 ];
