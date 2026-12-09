@@ -292,6 +292,12 @@ Resources:
       LogGroupName: /observatorygrid/api/usage-collect
       RetentionInDays: !Ref LogRetentionDays
 
+  UsageReadLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: /observatorygrid/api/usage-read
+      RetentionInDays: !Ref LogRetentionDays
+
   AccessLogGroup:
     Type: AWS::Logs::LogGroup
     Properties:
@@ -506,6 +512,42 @@ Resources:
                 Action: dynamodb:UpdateItem
                 Resource: !GetAtt UsageTable.Arn
 
+  UsageReadRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: { Service: lambda.amazonaws.com }
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals:
+                aws:SourceAccount: !Ref AWS::AccountId
+      Policies:
+        - PolicyName: usage-read
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Sid: Logs
+                Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                Resource: !Sub ${UsageReadLogGroup.Arn}:*
+              - Sid: ReadCounters
+                Effect: Allow
+                # Query reads a day's counters; UpdateItem is the middleware's own API counters.
+                Action: [dynamodb:Query, dynamodb:UpdateItem]
+                Resource: !GetAtt UsageTable.Arn
+              - Sid: LambdaMetrics
+                Effect: Allow
+                # Approved exception to the least-privilege rule (CLAUDE.md rule 3;
+                # docs/design/usage-counting.md section 4.1): GetMetricData supports no
+                # resource-level permissions, so AWS accepts only Resource "*". It is
+                # read-only, and the function queries only the AWS/Lambda namespace for
+                # this stack's function names (enforced and tested in usage-read.ts).
+                Action: cloudwatch:GetMetricData
+                Resource: '*'
+
   # ---------------------------------------------------------------- Functions
 
   AuthFunction:
@@ -599,6 +641,29 @@ Resources:
           SITE_ORIGIN: !Sub https://${DomainName}
           USAGE_TABLE: !Ref UsageTable
 
+  UsageReadFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      Description: Reads the usage counters and the API's Lambda execution metrics for users with usage:read
+      Runtime: nodejs24.x
+      Architectures: [arm64]
+      Handler: index.handler
+      Code: ../api/dist/usage-read
+      MemorySize: 256
+      Timeout: 15
+      Role: !GetAtt UsageReadRole.Arn
+      LoggingConfig:
+        LogGroup: !Ref UsageReadLogGroup
+        LogFormat: JSON
+      Environment:
+        Variables:
+          USAGE_TABLE: !Ref UsageTable
+          # Label -> function name of the functions whose metrics may be read. Its own
+          # name comes from AWS_LAMBDA_FUNCTION_NAME at run time (no self-reference).
+          FUNCTION_NAMES: !Sub >-
+            {"auth":"${AuthFunction}","authorizer":"${AuthorizerFunction}",
+            "profile":"${ProfileFunction}","usage-collect":"${UsageCollectFunction}"}
+
   # ---------------------------------------------------------------- HTTP API
 
   HttpApi:
@@ -664,6 +729,15 @@ Resources:
       IntegrationUri: !GetAtt UsageCollectFunction.Arn
       PayloadFormatVersion: '2.0'
       TimeoutInMillis: 5000
+
+  UsageReadIntegration:
+    Type: AWS::ApiGatewayV2::Integration
+    Properties:
+      ApiId: !Ref HttpApi
+      IntegrationType: AWS_PROXY
+      IntegrationUri: !GetAtt UsageReadFunction.Arn
+      PayloadFormatVersion: '2.0'
+      TimeoutInMillis: 15000
 
   JweAuthorizer:
     Type: AWS::ApiGatewayV2::Authorizer
@@ -797,11 +871,36 @@ Resources:
       ApiId: !Ref HttpApi
       RouteKey: POST /api/usage/view
       Target: !Sub integrations/${UsageCollectIntegration}
+  UsageCountersRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: GET /api/usage/counters
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${UsageReadIntegration}
+  UsageLambdaRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: GET /api/usage/lambda
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${UsageReadIntegration}
 
   UsageCollectInvokePermission:
     Type: AWS::Lambda::Permission
     Properties:
       FunctionName: !Ref UsageCollectFunction
+      Action: lambda:InvokeFunction
+      Principal: apigateway.amazonaws.com
+      SourceAccount: !Ref AWS::AccountId
+      SourceArn: !Sub arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${HttpApi}/*
+
+  UsageReadInvokePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref UsageReadFunction
       Action: lambda:InvokeFunction
       Principal: apigateway.amazonaws.com
       SourceAccount: !Ref AWS::AccountId

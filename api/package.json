@@ -9,6 +9,7 @@
     "test": "node --test --experimental-strip-types test/*.test.ts"
   },
   "dependencies": {
+    "@aws-sdk/client-cloudwatch": "^3.1187.0",
     "@aws-sdk/client-cognito-identity-provider": "^3.1186.0",
     "@aws-sdk/client-dynamodb": "^3.1186.0",
     "@aws-sdk/client-kms": "^3.1186.0",

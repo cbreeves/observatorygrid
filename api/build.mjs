@@ -2,7 +2,7 @@
 import { build } from 'esbuild';
 import { rmSync } from 'node:fs';
 
-const handlers = ['auth', 'authorizer', 'profile', 'usage-collect'];
+const handlers = ['auth', 'authorizer', 'profile', 'usage-collect', 'usage-read'];
 rmSync('dist', { recursive: true, force: true });
 
 await Promise.all(
