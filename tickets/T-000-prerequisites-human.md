@@ -2,7 +2,7 @@
 id: T-000
 title: Install development prerequisites (human)
 milestone: M0 Foundations
-status: todo
+status: done
 depends: []
 size: S
 human_input: required
