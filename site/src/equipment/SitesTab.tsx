@@ -90,18 +90,18 @@ function SiteForm({ site, call, onDone }: { site?: SiteView; call: Call; onDone(
         }
       >
         <Field id="site-name" label="Name" error={errorText(errors.name)}>{text('name')}</Field>
-        <Field id="site-latitude" label="Latitude" hint={<span className="unit">° (north positive)</span>} error={errorText(errors['location.latitude'] ?? errors.location)}>{text('latitude')}</Field>
+        <Field id="site-latitude" tip="site-location" label="Latitude" hint={<span className="unit">° (north positive)</span>} error={errorText(errors['location.latitude'] ?? errors.location)}>{text('latitude')}</Field>
         <Field id="site-longitude" label="Longitude" hint={<span className="unit">° (east positive)</span>} error={errorText(errors['location.longitude'])}>{text('longitude')}</Field>
         <p className="muted location-note">Only you can see this. It's stored encrypted.</p>
         <CheckField label="Permanent observatory" hint="Leave unchecked for a temporary or travel site.">
           <input type="checkbox" checked={d.permanent} onChange={(e) => set('permanent', e.target.checked)} />
         </CheckField>
-        <Field id="site-mpc" label="MPC code" hint="Minor Planet Center observatory code (3 characters)." error={errorText(errors.mpcCode)}>{text('mpcCode')}</Field>
+        <Field id="site-mpc" tip="mpc-code" label="MPC code" hint="Minor Planet Center observatory code (3 characters)." error={errorText(errors.mpcCode)}>{text('mpcCode')}</Field>
         <Field id="site-elevation" label="Elevation" hint={<span className="unit">m</span>} error={errorText(errors.elevationM)}>{text('elevationM')}</Field>
-        <Field id="site-bortle" label="Bortle class" hint="1 (darkest) to 9." error={errorText(errors.bortle)}>{text('bortle')}</Field>
-        <Field id="site-sqm" label="Sky brightness (SQM)" hint={<span className="unit">mag/arcsec²</span>} error={errorText(errors.sqm)}>{text('sqm')}</Field>
-        <Field id="site-seeing" label="Typical seeing" hint={<span className="unit">″ FWHM</span>} error={errorText(errors.seeingArcsec)}>{text('seeingArcsec')}</Field>
-        <Field id="site-horizon" label="Minimum altitude" hint={<span className="unit">° above the horizon</span>} error={errorText(errors.horizonMinAltDeg)}>{text('horizonMinAltDeg')}</Field>
+        <Field id="site-bortle" tip="bortle" label="Bortle class" hint="1 (darkest) to 9." error={errorText(errors.bortle)}>{text('bortle')}</Field>
+        <Field id="site-sqm" tip="sqm" label="Sky brightness (SQM)" hint={<span className="unit">mag/arcsec²</span>} error={errorText(errors.sqm)}>{text('sqm')}</Field>
+        <Field id="site-seeing" tip="seeing" label="Typical seeing" hint={<span className="unit">″ FWHM</span>} error={errorText(errors.seeingArcsec)}>{text('seeingArcsec')}</Field>
+        <Field id="site-horizon" tip="horizon" label="Minimum altitude" hint={<span className="unit">° above the horizon</span>} error={errorText(errors.horizonMinAltDeg)}>{text('horizonMinAltDeg')}</Field>
         <CheckField label="Set the horizon per direction" hint="Altitude of the obstructions at each compass point.">
           <input type="checkbox" checked={d.perDirection} onChange={(e) => set('perDirection', e.target.checked)} />
         </CheckField>

@@ -54,7 +54,7 @@ export default function ProfileTab({ profile, call, reload }: { profile: Profile
   return (
     <Stack gap={3}>
       <Group title="Observer profile" actions={<button type="button" className="button" disabled={busy} onClick={save}>Save profile</button>}>
-        <Field id="profile-aavso" label="AAVSO observer code" hint="Lets us credit your variable-star measurements to you." error={errorText(errors.aavsoCode)}>
+        <Field id="profile-aavso" tip="aavso-code" label="AAVSO observer code" hint="Lets us credit your variable-star measurements to you." error={errorText(errors.aavsoCode)}>
           <input type="text" value={aavso} onChange={(e) => setAavso(e.target.value)} />
         </Field>
         <FieldGroup legend="Programs" id="profile-programs" hint="Used to match requests from programs you already take part in." error={errorText(errors.programs)}>
@@ -70,7 +70,7 @@ export default function ProfileTab({ profile, call, reload }: { profile: Profile
             <input type="text" value={other} onChange={(e) => setOther(e.target.value)} />
           </Field>
         )}
-        <Field id="profile-travel" label="Travel distance" hint={<>Some occultation requests need you to travel to the path. 0 means only from your sites. <span className="unit">km</span></>} error={errorText(errors.travelKm)}>
+        <Field id="profile-travel" tip="travel-distance" label="Travel distance" hint={<>Some occultation requests need you to travel to the path. 0 means only from your sites. <span className="unit">km</span></>} error={errorText(errors.travelKm)}>
           <input type="text" inputMode="decimal" value={travel} onChange={(e) => setTravel(e.target.value)} />
         </Field>
         <FieldGroup legend="Usually observing on" id="profile-days" hint="Used to suggest requests that fit your week." error={errorText(errors['availability.weekdays'])}>
