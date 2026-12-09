@@ -94,6 +94,18 @@ One table, retained, PITR on, encrypted with the existing data key. It is separa
 
 **Not in the profile table.** The profile function lets users update their own record (`PATCH /api/profile`) and has `UpdateItem` on that table. If grants lived there, one bug in how a profile update is built would let a user grant themselves `admin`. Keeping grants in a table that only the admin function can write, and the authorizer can only read, makes that impossible by IAM rather than by code review.
 
+**Account erasure in the auth function** (§5.1) also writes this table (as does the researcher function, `researcher-applications.md` §5). Its role (`AuthRole` in `api.yaml`) has narrow rights on `AuthzTable`, none of which can create a grant:
+
+| Right | Limited to | For |
+| --- | --- | --- |
+| `Query`, `DeleteItem` | partitions `USER#*` | the erased user's direct grants and `tokensValidAfter` |
+| `Query` | partitions `AUDIT#*`; indexes `audit-by-actor`, `audit-by-target` | finding the user's audit entries and reading each one |
+| `UpdateItem` | partitions `AUDIT#*`, attributes `actorSub`, `targetSub`, `target`, `before`, `after` | pseudonymizing audit entries |
+| `Query` | partitions `PERM#*`, `ROLE#*`, `ROUTE#*`, `FLAG#*` | reading the items a deleted admin changed |
+| `PartiQLUpdate` | partitions `PERM#*`, `ROLE#*`, `USER#*`, `ROUTE#*`, `FLAG#*`, attributes `createdBy`, `grantedBy`, `updatedBy` | pseudonymizing who wrote them |
+
+The metadata rewrite is a PartiQL `UPDATE` (`dynamodb:PartiQLUpdate`), not `UpdateItem`, on purpose: `UpdateItem` creates the item when it is missing, so with `UpdateItem` on `ROLE#*` the auth function could create a role grant (the authorizer counts any `ROLE#…/PERM#…` item as one). A PartiQL `UPDATE` only edits an existing item; when its `WHERE` matches nothing it fails with `ConditionalCheckFailedException`. `tests/python/test_api_iam.py` checks these rights.
+
 **Not role membership in DynamoDB.** Cognito stays the single record of who is in which group, so the console, the token's `cognito:groups`, and the admin UI always agree. A DynamoDB copy would need keeping in step, and someone editing a group in the console would silently have no effect.
 
 ### 5.1 Account erasure
@@ -102,6 +114,11 @@ Account deletion (existing `POST /api/auth/account/delete`) moves into one routi
 2. Profile and sessions: today's steps.
 3. `AuthzTable` `USER#<sub>` items (direct grants, `tokensValidAfter`).
 4. Audit log: every entry where the user is actor or target has that `sub` replaced with `deleted-user-<random id>`, the same id across all of that user's entries. Entries identify people only by `sub`, never by email or name (the UI looks names up live), so nothing else needs rewriting. To find the entries without a scan, the audit log is indexed by actor and by target `sub`.
+5. What the user wrote as an admin or reviewer: `createdBy`, `grantedBy` and `updatedBy` on `PERM#`, `ROLE#…/PERM#`, `USER#…/PERM#`, `ROUTE#` and `FLAG#` items, and `reviewerSub` on researcher decisions in other users' partitions (`researcher-applications.md` §6), are rewritten to the same `deleted-user-<id>` as their audit entries. Nothing else on those items changes.
+
+   **Finding them without a scan reuses the `audit-by-actor` index** rather than adding indexes. Every admin change and every review decision is written in the same transaction as its audit entry, with the writer as `actorSub` and the changed item's partition (`PERM#x`, `ROLE#r`, `USER#<sub>`, `ROUTE#…`, `FLAG#…`) or `APPLICATION#<id>` as `target`. So the eraser reads the user's audit entries, queries each target partition (or, for an application, finds it through the applications table's `by-id` index and queries its `#D#` decision items), and rewrites each attribute that still holds the `sub`, with the rewrite conditional on that. Chosen because it is the simplest option: no new attribute, no back-fill step, and no new index (CloudFormation adds at most one index per table per stack update, and an index per attribute would have needed three). Items written by `deploy.py authz-bootstrap` or the local seed carry `bootstrap`/the seed actor, not a person. These erasers run before the audit eraser, while the entries still carry the `sub`; so after a failure part-way, a retry from the start still finds everything.
+
+The erasers run in this order: `USER#` items first (privileges first), then metadata and reviewer decisions, the audit log, the email contact, the profile, the user's own researcher applications, Cognito, and sessions (`ERASERS` in `erasure.ts`, asserted by its test).
 
 A store added later (the observability store) adds its eraser to this list and a test to the erasure tests. The erasure tests check that after `eraseUser`, no store returns anything for that `sub`.
 

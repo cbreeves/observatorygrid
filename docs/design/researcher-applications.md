@@ -135,7 +135,7 @@ Applications get their own table, not the profile table: the profile function le
 
 GSI `queue` on `statusKey` and `submittedAt` for the reviewers' list; `id` lookups via a second small GSI. Encrypted with the data key, PITR, retained.
 
-- **Erasure:** account deletion deletes all of the user's `USER#<sub>` items. This is a new eraser in `eraseUser` (`authorization.md` §5.1). Decisions a deleted *reviewer* made stay on the applicant's record, with the reviewer pseudonymized like audit entries.
+- **Erasure:** account deletion deletes all of the user's `USER#<sub>` items. This is a new eraser in `eraseUser` (`authorization.md` §5.1). Decisions a deleted *reviewer* made stay on the applicant's record, with the reviewer pseudonymized like audit entries: their `reviewerSub` becomes the same `deleted-user-<id>` as their audit entries. The eraser finds the decisions without a scan from the reviewer's audit entries (`audit-by-actor`; every decision is audited with target `APPLICATION#<id>`), then the `by-id` index and a `Query` of the applicant's `…#D#` items, and rewrites `reviewerSub` with a conditional PartiQL `UPDATE`. The auth function may change only `reviewerSub`, and only on existing items (`authorization.md` §5, §5.1).
 - **Retention:** kept while the account exists, as the privacy notices say.
 
 ## 7. Email

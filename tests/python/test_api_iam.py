@@ -1,0 +1,160 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Tests of the auth function's account-erasure rights in infrastructure/api.yaml
+(docs/design/authorization.md §5, §5.1; CLAUDE.md rule 3).
+
+The auth function may delete a user's USER# records, rewrite who appears in
+audit entries, and rewrite createdBy/grantedBy/updatedBy and reviewerSub on
+existing items. It must never be able to create a grant: so no PutItem, no
+UpdateItem outside AUDIT#, no Scan, no wildcards.
+"""
+import re
+import unittest
+from pathlib import Path
+
+from cfnlint.decode import cfn_yaml
+
+ROOT = Path(__file__).resolve().parents[2]
+TEMPLATE = ROOT / "infrastructure" / "api.yaml"
+ERASURE_TS = ROOT / "api" / "src" / "lib" / "erasure.ts"
+
+AUTHZ = {"Fn::GetAtt": ["AuthzTable", "Arn"]}
+APPLICATIONS = {"Fn::GetAtt": ["ApplicationsTable", "Arn"]}
+
+
+def as_list(value):
+    return list(value) if isinstance(value, list) else [value]
+
+
+def plain(value):
+    """cfn-lint's node classes as plain dicts, lists and strings."""
+    if isinstance(value, dict):
+        return {str(k): plain(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [plain(v) for v in value]
+    return str(value) if isinstance(value, str) else value
+
+
+def auth_statements(template=None):
+    template = template or plain(cfn_yaml.load(str(TEMPLATE)))
+    role = template["Resources"]["AuthRole"]["Properties"]
+    return [s for policy in role["Policies"] for s in policy["PolicyDocument"]["Statement"]]
+
+
+def on(statements, resource, action):
+    """Statements that allow `action` on `resource`."""
+    return [s for s in statements if resource in as_list(s["Resource"]) and action in as_list(s["Action"])]
+
+
+def condition(statement, operator, key):
+    return statement.get("Condition", {}).get(operator, {}).get(key)
+
+
+class AuthRoleErasureRights(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.statements = auth_statements()
+        cls.by_sid = {s["Sid"]: s for s in cls.statements}
+
+    def test_every_statement_allows_and_has_no_wildcards(self):
+        for s in self.statements:
+            self.assertEqual(s["Effect"], "Allow", s["Sid"])
+            for action in as_list(s["Action"]):
+                self.assertNotIn("*", action, s["Sid"])
+            for resource in as_list(s["Resource"]):
+                self.assertNotEqual(resource, "*", s["Sid"])
+
+    def test_no_scan_put_or_batch_writes_on_any_table(self):
+        forbidden = {"dynamodb:Scan", "dynamodb:PutItem", "dynamodb:BatchWriteItem", "dynamodb:PartiQLInsert", "dynamodb:PartiQLDelete"}
+        for s in self.statements:
+            for resource in (AUTHZ, APPLICATIONS):
+                if resource in as_list(s["Resource"]):
+                    self.assertFalse(forbidden & set(as_list(s["Action"])), s["Sid"])
+
+    def test_every_access_to_the_authz_and_applications_tables_is_limited_by_leading_keys(self):
+        for s in self.statements:
+            for resource in (AUTHZ, APPLICATIONS):
+                if resource in as_list(s["Resource"]):
+                    keys = condition(s, "ForAllValues:StringLike", "dynamodb:LeadingKeys")
+                    self.assertTrue(keys, f"{s['Sid']} has no LeadingKeys condition")
+                    self.assertNotIn("*", keys, s["Sid"])
+
+    def test_update_item_on_authz_only_rewrites_audit_entries(self):
+        # UpdateItem creates missing items, so it must never reach a grant.
+        statements = on(self.statements, AUTHZ, "dynamodb:UpdateItem")
+        self.assertEqual([s["Sid"] for s in statements], ["ErasureAuditRewrite"])
+        s = statements[0]
+        self.assertEqual(condition(s, "ForAllValues:StringLike", "dynamodb:LeadingKeys"), ["AUDIT#*"])
+        self.assertEqual(condition(s, "ForAllValues:StringEquals", "dynamodb:Attributes"),
+                         ["pk", "sk", "actorSub", "targetSub", "target", "before", "after"])
+        self.assertEqual(on(self.statements, APPLICATIONS, "dynamodb:UpdateItem"), [])
+
+    def test_delete_only_user_records(self):
+        for resource in (AUTHZ, APPLICATIONS):
+            for s in on(self.statements, resource, "dynamodb:DeleteItem"):
+                self.assertEqual(condition(s, "ForAllValues:StringLike", "dynamodb:LeadingKeys"), ["USER#*"], s["Sid"])
+
+    def test_metadata_rewrite_is_partiql_update_of_the_by_attributes_only(self):
+        statements = on(self.statements, AUTHZ, "dynamodb:PartiQLUpdate")
+        self.assertEqual([s["Sid"] for s in statements], ["ErasureMetadataRewrite"])
+        s = statements[0]
+        self.assertEqual(as_list(s["Action"]), ["dynamodb:PartiQLUpdate"])
+        self.assertEqual(sorted(condition(s, "ForAllValues:StringLike", "dynamodb:LeadingKeys")),
+                         sorted(["PERM#*", "ROLE#*", "USER#*", "ROUTE#*", "FLAG#*"]))
+        self.assertEqual(condition(s, "ForAllValues:StringEquals", "dynamodb:Attributes"),
+                         ["pk", "sk", "createdBy", "grantedBy", "updatedBy"])
+
+    def test_reviewer_rewrite_is_partiql_update_of_reviewer_sub_only(self):
+        statements = on(self.statements, APPLICATIONS, "dynamodb:PartiQLUpdate")
+        self.assertEqual([s["Sid"] for s in statements], ["ErasureReviewerRewrite"])
+        s = statements[0]
+        self.assertEqual(as_list(s["Action"]), ["dynamodb:PartiQLUpdate"])
+        self.assertEqual(condition(s, "ForAllValues:StringLike", "dynamodb:LeadingKeys"), ["USER#*"])
+        self.assertEqual(condition(s, "ForAllValues:StringEquals", "dynamodb:Attributes"), ["pk", "sk", "reviewerSub"])
+
+    def test_metadata_reads_cover_the_partitions_but_not_config(self):
+        s = self.by_sid["ErasureMetadataRead"]
+        self.assertEqual(as_list(s["Action"]), ["dynamodb:Query"])
+        self.assertEqual(sorted(condition(s, "ForAllValues:StringLike", "dynamodb:LeadingKeys")),
+                         sorted(["PERM#*", "ROLE#*", "ROUTE#*", "FLAG#*"]))
+
+    def test_index_queries_are_exactly_the_erasure_indexes(self):
+        indexes = set()
+        for s in self.statements:
+            for resource in as_list(s["Resource"]):
+                if isinstance(resource, dict) and "Fn::Sub" in resource and "/index/" in resource["Fn::Sub"]:
+                    self.assertEqual(as_list(s["Action"]), ["dynamodb:Query"], s["Sid"])
+                    indexes.add(resource["Fn::Sub"])
+        self.assertEqual(indexes, {
+            "${AuthTable.Arn}/index/by-sub",
+            "${AuthzTable.Arn}/index/audit-by-actor",
+            "${AuthzTable.Arn}/index/audit-by-target",
+            "${ApplicationsTable.Arn}/index/by-id",
+        })
+
+    def test_the_eraser_rewrites_exactly_the_attributes_the_policy_allows(self):
+        source = ERASURE_TS.read_text()
+        attrs = re.search(r"const METADATA_ATTRIBUTES = \[([^\]]*)\]", source)
+        self.assertIsNotNone(attrs)
+        in_code = re.findall(r"'(\w+)'", attrs.group(1))
+        policy = condition(self.by_sid["ErasureMetadataRewrite"], "ForAllValues:StringEquals", "dynamodb:Attributes")
+        self.assertEqual(["pk", "sk", *in_code], policy)
+        prefixes = re.search(r"const METADATA_PARTITIONS = \[([^\]]*)\]", source)
+        self.assertIsNotNone(prefixes)
+        in_code = sorted(p + "*" for p in re.findall(r"'([A-Z]+#)'", prefixes.group(1)))
+        self.assertEqual(in_code, sorted(condition(self.by_sid["ErasureMetadataRewrite"], "ForAllValues:StringLike", "dynamodb:LeadingKeys")))
+        self.assertIn("'reviewerSub'", source)
+
+
+class Helpers(unittest.TestCase):
+    def test_on_finds_statements_by_resource_and_action(self):
+        statements = [
+            {"Sid": "A", "Effect": "Allow", "Action": ["dynamodb:Query", "dynamodb:DeleteItem"], "Resource": AUTHZ},
+            {"Sid": "B", "Effect": "Allow", "Action": "dynamodb:UpdateItem", "Resource": [APPLICATIONS]},
+        ]
+        self.assertEqual([s["Sid"] for s in on(statements, AUTHZ, "dynamodb:DeleteItem")], ["A"])
+        self.assertEqual([s["Sid"] for s in on(statements, APPLICATIONS, "dynamodb:UpdateItem")], ["B"])
+        self.assertEqual(on(statements, AUTHZ, "dynamodb:UpdateItem"), [])
+
+
+if __name__ == "__main__":
+    unittest.main()

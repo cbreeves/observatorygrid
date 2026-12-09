@@ -217,7 +217,7 @@ Resources:
         must:
           - Keep the key schema; changing it replaces the table.
           - Never get a TTL; audit entries are kept forever and only pseudonymized on account erasure.
-          - Stay writable only by the admin function; the authorizer gets read-only access. The one exception is account erasure (§5.1) in the auth function, which may only delete USER# items and rewrite who appears in AUDIT# entries, never create a grant.
+          - Stay writable only by the admin function; the authorizer gets read-only access. The one exception is account erasure (§5.1) in the auth function, which may only delete USER# items, rewrite who appears in AUDIT# entries, and rewrite createdBy/grantedBy/updatedBy on existing items through PartiQL UPDATE (which never creates an item), so it can never create a grant.
     Properties:
       BillingMode: PAY_PER_REQUEST
       AttributeDefinitions:
@@ -289,6 +289,7 @@ Resources:
         must:
           - Keep the key schema; changing it replaces the table.
           - Hold nothing outside USER#<sub> items, so account erasure (a Query and DeleteItem per item) removes all of a user's data.
+          - Let account erasure rewrite only reviewerSub on existing decision items (PartiQL UPDATE), to pseudonymize a deleted reviewer.
     Properties:
       BillingMode: PAY_PER_REQUEST
       AttributeDefinitions:
@@ -481,8 +482,34 @@ Resources:
                 Resource:
                   - !Sub ${AuthzTable.Arn}/index/audit-by-actor
                   - !Sub ${AuthzTable.Arn}/index/audit-by-target
+              # Metadata a deleted admin wrote (createdBy/grantedBy/updatedBy,
+              # authorization.md §5.1): the partitions named by their audit
+              # entries' targets are read with a Query.
+              - Sid: ErasureMetadataRead
+                Effect: Allow
+                Action: dynamodb:Query
+                Resource: !GetAtt AuthzTable.Arn
+                Condition:
+                  ForAllValues:StringLike:
+                    dynamodb:LeadingKeys: ['PERM#*', 'ROLE#*', 'ROUTE#*', 'FLAG#*']
+              # ...and the admin's sub in them is rewritten. PartiQLUpdate, not
+              # UpdateItem: a PartiQL UPDATE only edits an existing item (a
+              # WHERE that matches nothing fails), so this cannot create a
+              # grant, permission, route requirement or flag.
+              - Sid: ErasureMetadataRewrite
+                Effect: Allow
+                Action: dynamodb:PartiQLUpdate
+                Resource: !GetAtt AuthzTable.Arn
+                Condition:
+                  ForAllValues:StringLike:
+                    dynamodb:LeadingKeys: ['PERM#*', 'ROLE#*', 'USER#*', 'ROUTE#*', 'FLAG#*']
+                  ForAllValues:StringEquals:
+                    dynamodb:Attributes: [pk, sk, createdBy, grantedBy, updatedBy]
+                  # ForAllValues is true when the key is absent; Null requires it present.
+                  'Null':
+                    dynamodb:Attributes: 'false'
               # Researcher applications (docs/design/researcher-applications.md §6):
-              # every item of the user's partition is deleted; nothing is written.
+              # every item of the user's partition is deleted.
               - Sid: ErasureApplications
                 Effect: Allow
                 Action: [dynamodb:Query, dynamodb:DeleteItem]
@@ -490,6 +517,26 @@ Resources:
                 Condition:
                   ForAllValues:StringLike:
                     dynamodb:LeadingKeys: ['USER#*']
+              # Decisions a deleted reviewer made on others' applications: the
+              # application found by id (from the audit entry's target)...
+              - Sid: ErasureApplicationsById
+                Effect: Allow
+                Action: dynamodb:Query
+                Resource: !Sub ${ApplicationsTable.Arn}/index/by-id
+              # ...and reviewerSub on its existing decision items rewritten
+              # (PartiQL UPDATE: never creates an item).
+              - Sid: ErasureReviewerRewrite
+                Effect: Allow
+                Action: dynamodb:PartiQLUpdate
+                Resource: !GetAtt ApplicationsTable.Arn
+                Condition:
+                  ForAllValues:StringLike:
+                    dynamodb:LeadingKeys: ['USER#*']
+                  ForAllValues:StringEquals:
+                    dynamodb:Attributes: [pk, sk, reviewerSub]
+                  # ForAllValues is true when the key is absent; Null requires it present.
+                  'Null':
+                    dynamodb:Attributes: 'false'
               - Sid: UnsubscribeOnDeletion
                 Effect: Allow
                 Action: ses:DeleteContact

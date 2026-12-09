@@ -5,7 +5,7 @@
 import { randomUUID } from 'node:crypto';
 import { DeleteContactCommand } from '@aws-sdk/client-sesv2';
 import { AdminDeleteUserCommand, AdminUserGlobalSignOutCommand } from '@aws-sdk/client-cognito-identity-provider';
-import { DeleteCommand, QueryCommand, type QueryCommandInput, UpdateCommand } from '@aws-sdk/lib-dynamodb';
+import { DeleteCommand, ExecuteStatementCommand, QueryCommand, type QueryCommandInput, UpdateCommand } from '@aws-sdk/lib-dynamodb';
 import type { DocClient } from './authz.ts';
 
 /** Anything with the SDK's `send`; stubbed in tests. */
@@ -54,6 +54,7 @@ const PENDING_PSEUDONYM_SECONDS = 30 * 86400;
 const SESSIONS_BY_SUB = 'by-sub';
 const AUDIT_BY_ACTOR = 'audit-by-actor';
 const AUDIT_BY_TARGET = 'audit-by-target';
+const APPLICATIONS_BY_ID = 'by-id';
 
 const isNamed = (err: unknown, name: string) => err instanceof Error && err.name === name;
 
@@ -109,7 +110,8 @@ function containsSub(value: unknown, sub: string): boolean {
 
 /**
  * The erasure's pseudonym, created on the first attempt and reused by a retry,
- * so all of a user's audit entries share one. It is kept in the auth table
+ * so all of a user's audit entries, the authz metadata they wrote and their
+ * review decisions share one. It is kept in the auth table
  * (which the auth function may write; it may not write grants) only until the
  * audit eraser finishes, and expires on its own if erasure is never retried.
  */
@@ -218,6 +220,133 @@ function replaceable(entry: Record<string, unknown>) {
   return { actorSub: entry.actorSub, targetSub: entry.targetSub, target: entry.target, before: entry.before, after: entry.after };
 }
 
+// ------------------------------------------------ what the user wrote as an admin or reviewer
+
+/**
+ * Every admin change is written in the same transaction as its audit entry,
+ * with the writer as actorSub and the changed item's pk (or the application's
+ * id) as target (authorization.md §5). So the items a user stamped with their
+ * sub are found through the audit-by-actor index, without a scan and without
+ * an index of their own. These erasers therefore run before the audit
+ * pseudonymization, while the entries still carry the sub.
+ */
+async function targetsActedOnBy(sub: string, deps: ErasureDeps): Promise<Set<string>> {
+  const { db, tables } = deps;
+  const keys = await queryAll(db, {
+    TableName: tables.authz,
+    IndexName: AUDIT_BY_ACTOR,
+    KeyConditionExpression: '#a = :sub',
+    ExpressionAttributeNames: { '#a': 'actorSub' },
+    ExpressionAttributeValues: { ':sub': sub },
+  });
+  const targets = new Set<string>();
+  for (const key of keys) {
+    // KEYS_ONLY index: read the entry itself for its target.
+    const [entry] = await queryAll(db, {
+      TableName: tables.authz,
+      KeyConditionExpression: 'pk = :pk AND sk = :sk',
+      ExpressionAttributeValues: { ':pk': key.pk, ':sk': key.sk },
+      ConsistentRead: true,
+    });
+    if (entry?.actorSub === sub && typeof entry.target === 'string') targets.add(entry.target);
+  }
+  return targets;
+}
+
+/**
+ * Sets `attribute` from `sub` to `pseudonym` on one existing item, through a
+ * PartiQL UPDATE: unlike UpdateItem it never creates an item, so the auth
+ * function's role (dynamodb:PartiQLUpdate, not UpdateItem) cannot create a
+ * grant. The WHERE clause makes it conditional: if the item is gone or the
+ * attribute no longer holds the sub, nothing changes and there is nothing
+ * left to do.
+ */
+async function rewriteAttribute(db: DocClient, table: string, item: Record<string, unknown>, attribute: string, sub: string, pseudonym: string) {
+  try {
+    await db.send(
+      new ExecuteStatementCommand({
+        Statement: `UPDATE "${table}" SET "${attribute}" = ? WHERE "pk" = ? AND "sk" = ? AND "${attribute}" = ?`,
+        Parameters: [pseudonym, item.pk, item.sk, sub],
+      }),
+    );
+  } catch (err) {
+    if (!isNamed(err, 'ConditionalCheckFailedException')) throw err;
+  }
+}
+
+/** The pending pseudonym, created only when there is something to rewrite. */
+function lazyPseudonym(sub: string, deps: ErasureDeps): () => Promise<string> {
+  let pseudonym: Promise<string> | undefined;
+  return () => (pseudonym ??= pendingPseudonym(sub, deps));
+}
+
+/** AuthzTable partitions whose items name the admin who wrote them, and those attributes. */
+const METADATA_PARTITIONS = ['PERM#', 'ROLE#', 'USER#', 'ROUTE#', 'FLAG#'];
+const METADATA_ATTRIBUTES = ['createdBy', 'grantedBy', 'updatedBy'] as const;
+
+/**
+ * createdBy, grantedBy and updatedBy on permissions, role and direct grants,
+ * route requirements and flags: the deleted admin's sub becomes their
+ * pseudonym. Nothing else on the items changes.
+ */
+const authzMetadata: Eraser = {
+  name: 'authz-metadata',
+  async erase({ sub }, deps) {
+    const { db, tables } = deps;
+    const pseudonym = lazyPseudonym(sub, deps);
+    for (const target of await targetsActedOnBy(sub, deps)) {
+      if (!METADATA_PARTITIONS.some((p) => target.startsWith(p))) continue;
+      const items = await queryAll(db, {
+        TableName: tables.authz,
+        KeyConditionExpression: 'pk = :pk',
+        ExpressionAttributeValues: { ':pk': target },
+        ConsistentRead: true,
+      });
+      for (const item of items) {
+        for (const attribute of METADATA_ATTRIBUTES) {
+          if (item[attribute] === sub) await rewriteAttribute(db, tables.authz, item, attribute, sub, await pseudonym());
+        }
+      }
+    }
+  },
+};
+
+/**
+ * reviewerSub on decisions the deleted reviewer made on other people's
+ * applications (researcher-applications.md §6): found from the audit entries
+ * (target APPLICATION#<id>), then the by-id index and the applicant's
+ * partition. The decisions stay; who made them becomes the pseudonym.
+ */
+const reviewerDecisions: Eraser = {
+  name: 'reviewer-decisions',
+  async erase({ sub }, deps) {
+    const { db, tables } = deps;
+    const pseudonym = lazyPseudonym(sub, deps);
+    for (const target of await targetsActedOnBy(sub, deps)) {
+      if (!target.startsWith('APPLICATION#')) continue;
+      const apps = await queryAll(db, {
+        TableName: tables.applications,
+        IndexName: APPLICATIONS_BY_ID,
+        KeyConditionExpression: '#id = :id',
+        ExpressionAttributeNames: { '#id': 'id' },
+        ExpressionAttributeValues: { ':id': target.slice('APPLICATION#'.length) },
+      });
+      for (const app of apps) {
+        // Gone (the applicant was erased) means nothing to rewrite.
+        const decisions = await queryAll(db, {
+          TableName: tables.applications,
+          KeyConditionExpression: 'pk = :pk AND begins_with(sk, :d)',
+          ExpressionAttributeValues: { ':pk': app.pk, ':d': `${String(app.sk)}#D#` },
+          ConsistentRead: true,
+        });
+        for (const decision of decisions) {
+          if (decision.reviewerSub === sub) await rewriteAttribute(db, tables.applications, decision, 'reviewerSub', sub, await pseudonym());
+        }
+      }
+    }
+  },
+};
+
 /** Marketing contact. Runs while the email is still known (the profile goes next). */
 const emailContact: Eraser = {
   name: 'email-contact',
@@ -305,6 +434,8 @@ const sessions: Eraser = {
  */
 export const ERASERS: readonly Eraser[] = Object.freeze([
   authzUser,
+  authzMetadata,
+  reviewerDecisions,
   auditPseudonyms,
   emailContact,
   profile,
