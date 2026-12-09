@@ -27,8 +27,9 @@ import {
   cognito, exchangeCode, getClientSecret, secretHash, supportedIdentityProviders, verifyAccessToken, verifyIdToken, type TokenSet,
 } from '../lib/cognito.ts';
 import {
-  assertSameSite, clearCookie, errorResult, getCookie, HttpError, json, readJson, redirect, setCookie, str, type Result,
+  clearCookie, getCookie, HttpError, json, redirect, setCookie, str, type Result,
 } from '../lib/http.ts';
+import { api, type Routes } from '../lib/middleware.ts';
 import { encryptJwe } from '../lib/jwe.ts';
 import { jwePublicKey } from '../lib/kms.ts';
 import { deleteProfile, getProfile, setMfaEnabled, upsertProfileFromSignIn } from '../lib/profiles.ts';
@@ -57,48 +58,26 @@ const MFA_CHALLENGE_SECONDS = 5 * 60;
 const ISSUER = 'ObservatoryGrid';
 const callbackUrl = () => `${config.siteOrigin}/api/auth/callback`;
 
-export async function handler(event: APIGatewayProxyEventV2): Promise<Result> {
-  try {
-    switch (event.routeKey) {
-      case 'GET /api/auth/providers':
-        return await providers();
-      case 'POST /api/auth/register':
-        return await register(event);
-      case 'POST /api/auth/confirm':
-        return await confirm(event);
-      case 'POST /api/auth/resend':
-        return await resend(event);
-      case 'POST /api/auth/login':
-        return await login(event);
-      case 'POST /api/auth/mfa/challenge':
-        return await mfaChallenge(event);
-      case 'POST /api/auth/mfa/setup':
-        return await mfaSetup(event);
-      case 'POST /api/auth/mfa/verify':
-        return await mfaVerify(event);
-      case 'POST /api/auth/mfa/disable':
-        return await mfaDisable(event);
-      case 'POST /api/auth/forgot':
-        return await forgot(event);
-      case 'POST /api/auth/reset':
-        return await reset(event);
-      case 'POST /api/auth/refresh':
-        return await refresh(event);
-      case 'POST /api/auth/account/delete':
-        return await deleteAccount(event);
-      case 'POST /api/auth/logout':
-        return await logout(event);
-      case 'GET /api/auth/social/{provider}':
-        return await socialStart(event);
-      case 'GET /api/auth/callback':
-        return await socialCallback(event);
-      default:
-        return json(404, { error: 'not_found' });
-    }
-  } catch (err) {
-    return errorResult(cognitoError(err));
-  }
-}
+export const routes: Routes = {
+  'GET /api/auth/providers': { handle: () => providers() },
+  'POST /api/auth/register': { csrf: true, handle: ({ body }) => register(body) },
+  'POST /api/auth/confirm': { csrf: true, handle: ({ body }) => confirm(body) },
+  'POST /api/auth/resend': { csrf: true, handle: ({ body }) => resend(body) },
+  'POST /api/auth/login': { csrf: true, handle: ({ body }) => login(body) },
+  'POST /api/auth/mfa/challenge': { csrf: true, handle: ({ body }) => mfaChallenge(body) },
+  'POST /api/auth/mfa/setup': { csrf: true, body: false, handle: ({ event }) => mfaSetup(event) },
+  'POST /api/auth/mfa/verify': { csrf: true, handle: ({ event, body }) => mfaVerify(event, body) },
+  'POST /api/auth/mfa/disable': { csrf: true, handle: ({ event, body }) => mfaDisable(event, body) },
+  'POST /api/auth/forgot': { csrf: true, handle: ({ body }) => forgot(body) },
+  'POST /api/auth/reset': { csrf: true, handle: ({ body }) => reset(body) },
+  'POST /api/auth/refresh': { csrf: true, body: false, handle: ({ event }) => refresh(event) },
+  'POST /api/auth/account/delete': { csrf: true, handle: ({ event, body }) => deleteAccount(event, body) },
+  'POST /api/auth/logout': { csrf: true, body: false, handle: ({ event }) => logout(event) },
+  'GET /api/auth/social/{provider}': { handle: ({ event }) => socialStart(event) },
+  'GET /api/auth/callback': { handle: ({ event }) => socialCallback(event) },
+};
+
+export const handler = api(routes, { mapError: cognitoError });
 
 function email(body: Record<string, unknown>): string {
   const value = str(body, 'email', 254).toLowerCase();
@@ -106,9 +85,7 @@ function email(body: Record<string, unknown>): string {
   return value;
 }
 
-async function register(event: APIGatewayProxyEventV2): Promise<Result> {
-  assertSameSite(event);
-  const body = readJson(event);
+async function register(body: Record<string, unknown>): Promise<Result> {
   const address = email(body);
   const out = await cognito.send(
     new SignUpCommand({
@@ -126,9 +103,7 @@ async function register(event: APIGatewayProxyEventV2): Promise<Result> {
   return json(200, { next: 'confirm', destination: out.CodeDeliveryDetails?.Destination });
 }
 
-async function confirm(event: APIGatewayProxyEventV2): Promise<Result> {
-  assertSameSite(event);
-  const body = readJson(event);
+async function confirm(body: Record<string, unknown>): Promise<Result> {
   const address = email(body);
   await cognito.send(
     new ConfirmSignUpCommand({
@@ -141,18 +116,15 @@ async function confirm(event: APIGatewayProxyEventV2): Promise<Result> {
   return json(200, { next: 'signin' });
 }
 
-async function resend(event: APIGatewayProxyEventV2): Promise<Result> {
-  assertSameSite(event);
-  const address = email(readJson(event));
+async function resend(body: Record<string, unknown>): Promise<Result> {
+  const address = email(body);
   await cognito.send(
     new ResendConfirmationCodeCommand({ ClientId: config.clientId, SecretHash: await secretHash(address), Username: address }),
   );
   return json(200, { next: 'confirm' });
 }
 
-async function login(event: APIGatewayProxyEventV2): Promise<Result> {
-  assertSameSite(event);
-  const body = readJson(event);
+async function login(body: Record<string, unknown>): Promise<Result> {
   const address = email(body);
   const out = await cognito.send(
     new AdminInitiateAuthCommand({
@@ -175,9 +147,7 @@ async function login(event: APIGatewayProxyEventV2): Promise<Result> {
 }
 
 /** Second sign-in step: the code from the user's authenticator app. */
-async function mfaChallenge(event: APIGatewayProxyEventV2): Promise<Result> {
-  assertSameSite(event);
-  const body = readJson(event);
+async function mfaChallenge(body: Record<string, unknown>): Promise<Result> {
   const id = str(body, 'challenge', 128);
   const code = totpCode(body);
 
@@ -215,7 +185,6 @@ async function mfaChallenge(event: APIGatewayProxyEventV2): Promise<Result> {
 
 /** Starts TOTP enrollment: returns the shared secret and an otpauth:// URI for a QR code. */
 async function mfaSetup(event: APIGatewayProxyEventV2): Promise<Result> {
-  assertSameSite(event);
   const { session } = await requireSession(event);
   const profile = await requirePasswordAccount(session.sub);
 
@@ -228,9 +197,8 @@ async function mfaSetup(event: APIGatewayProxyEventV2): Promise<Result> {
 }
 
 /** Finishes enrollment with a first code from the app, then makes TOTP required at sign-in. */
-async function mfaVerify(event: APIGatewayProxyEventV2): Promise<Result> {
-  assertSameSite(event);
-  const code = totpCode(readJson(event));
+async function mfaVerify(event: APIGatewayProxyEventV2, body: Record<string, unknown>): Promise<Result> {
+  const code = totpCode(body);
   const { session } = await requireSession(event);
   await requirePasswordAccount(session.sub);
 
@@ -252,9 +220,7 @@ async function mfaVerify(event: APIGatewayProxyEventV2): Promise<Result> {
  * Turning MFA off is a step-up action: the caller must prove the password and
  * a current code, so a stolen session cookie alone cannot remove the second factor.
  */
-async function mfaDisable(event: APIGatewayProxyEventV2): Promise<Result> {
-  assertSameSite(event);
-  const body = readJson(event);
+async function mfaDisable(event: APIGatewayProxyEventV2, body: Record<string, unknown>): Promise<Result> {
   const password = str(body, 'password', 256);
   const code = totpCode(body);
   const { session } = await requireSession(event);
@@ -312,9 +278,7 @@ const ses = new SESv2Client({});
  * run so that a failure part-way can be retried: the Cognito user goes last,
  * and the next sign-in would recreate a deleted profile until it does.
  */
-async function deleteAccount(event: APIGatewayProxyEventV2): Promise<Result> {
-  assertSameSite(event);
-  const body = readJson(event);
+async function deleteAccount(event: APIGatewayProxyEventV2, body: Record<string, unknown>): Promise<Result> {
   const { session } = await requireSession(event);
   const profile = await getProfile(session.sub);
   if (!profile) throw new HttpError(404, 'no_profile', 'No profile found. Sign out and sign in again.');
@@ -397,9 +361,8 @@ function tokenSet(result: AuthenticationResultType | undefined): TokenSet {
   return { accessToken: result.AccessToken, idToken: result.IdToken, refreshToken: result.RefreshToken };
 }
 
-async function forgot(event: APIGatewayProxyEventV2): Promise<Result> {
-  assertSameSite(event);
-  const address = email(readJson(event));
+async function forgot(body: Record<string, unknown>): Promise<Result> {
+  const address = email(body);
   try {
     await cognito.send(
       new ForgotPasswordCommand({ ClientId: config.clientId, SecretHash: await secretHash(address), Username: address }),
@@ -411,9 +374,7 @@ async function forgot(event: APIGatewayProxyEventV2): Promise<Result> {
   return json(200, { next: 'reset' });
 }
 
-async function reset(event: APIGatewayProxyEventV2): Promise<Result> {
-  assertSameSite(event);
-  const body = readJson(event);
+async function reset(body: Record<string, unknown>): Promise<Result> {
   const address = email(body);
   await cognito.send(
     new ConfirmForgotPasswordCommand({
@@ -429,7 +390,6 @@ async function reset(event: APIGatewayProxyEventV2): Promise<Result> {
 
 /** Issues a new JWE from the session's refresh token. Called on page load and before expiry. */
 async function refresh(event: APIGatewayProxyEventV2): Promise<Result> {
-  assertSameSite(event);
   const id = getCookie(event, SESSION_COOKIE);
   const session = id ? await loadSession(id) : undefined;
   if (!id || !session) return json(401, { error: 'no_session' }, [clearCookie(SESSION_COOKIE)]);
@@ -449,7 +409,6 @@ async function refresh(event: APIGatewayProxyEventV2): Promise<Result> {
 }
 
 async function logout(event: APIGatewayProxyEventV2): Promise<Result> {
-  assertSameSite(event);
   const id = getCookie(event, SESSION_COOKIE);
   const session = id ? await loadSession(id) : undefined;
   if (id && session) {
