@@ -1,6 +1,11 @@
 import { Link } from 'react-router';
 import { usePageTitle } from '../usePageTitle';
 import { LEGAL, effectiveDate } from './details';
+import { isDraftVersion, RESEARCHER_NOTICE } from './researcherNotice';
+
+// The researcher row appears only once the Researcher Privacy Notice is approved (T-023):
+// a draft notice is not in effect, so the policy must not point to it.
+const researcherNoticeInEffect = !isDraftVersion(RESEARCHER_NOTICE.version);
 
 export default function Privacy() {
   usePageTitle('Privacy Policy');
@@ -52,14 +57,16 @@ export default function Privacy() {
               <td>Your browser</td>
               <td>Security, abuse prevention, and troubleshooting, kept in logs for 30 days</td>
             </tr>
-            <tr>
-              <td>Researcher application, if you apply to become a researcher</td>
-              <td>You</td>
-              <td>
-                Covered by the <Link to="/privacy/researchers">Researcher Privacy Notice</Link> (draft), which
-                explains what is collected and who can see it
-              </td>
-            </tr>
+            {researcherNoticeInEffect && (
+              <tr>
+                <td>Researcher application, if you apply to become a researcher</td>
+                <td>You</td>
+                <td>
+                  Covered by the <Link to="/privacy/researchers">Researcher Privacy Notice</Link>, which explains
+                  what is collected and who can see it
+                </td>
+              </tr>
+            )}
           </tbody>
         </table>
       </div>
