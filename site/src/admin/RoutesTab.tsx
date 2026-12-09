@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import { useState } from 'react';
+import { Group, Stack } from '../ui';
 import { CheckList, Code, ErrorNote, diff, names, useAdmin, useConfirm, useLoad, type PermissionInfo } from './shared';
 
 interface RouteInfo {
@@ -78,87 +79,111 @@ export default function RoutesTab() {
 
   return (
     <section aria-labelledby="routes-h">
-      <h2 id="routes-h">Routes</h2>
-      <ErrorNote error={data.error} />
-      {data.loading && !data.data && <p className="muted">Loading…</p>}
-      {data.data && (
-        <>
-          {routes.some((r) => r.unmapped) && (
-            <p className="error" role="status">
-              Routes marked “Unmapped” have no requirement and are denied to everyone until you map them.
-            </p>
-          )}
-          <ul className="admin-cards">
-            {routes.map((r) => (
-              <li key={r.routeKey} className={`panel${r.unmapped ? ' admin-unmapped' : ''}`}>
-                <h3>
-                  <Code>{r.routeKey}</Code> {r.unmapped && <strong className="admin-flag">Unmapped</strong>}
-                </h3>
-                {editing === r.routeKey ? (
-                  <form
-                    className="form"
-                    onSubmit={(e) => {
-                      e.preventDefault();
-                      save(r);
-                    }}
-                  >
-                    <CheckList
-                      legend={`Requirements of ${r.routeKey}`}
-                      options={data.data!.permissions}
-                      selected={draft}
-                      onChange={setDraft}
-                      locked={r.adminFloor ? { admin: 'admin routes always require it' } : {}}
-                    />
-                    <div className="actions">
-                      <button className="button" type="submit">
-                        Review changes…
-                      </button>
-                      <button className="button button-quiet" type="button" onClick={() => setEditing(null)}>
-                        Cancel
-                      </button>
-                    </div>
-                  </form>
-                ) : (
+      <Stack gap={5}>
+        <h2 id="routes-h">Routes</h2>
+        <ErrorNote error={data.error} />
+        {data.loading && !data.data && <p className="muted">Loading…</p>}
+        {data.data && (
+          <>
+            {routes.some((r) => r.unmapped) && (
+              <p className="error" role="status">
+                Routes marked “Unmapped” have no requirement and are denied to everyone until you map them.
+              </p>
+            )}
+            <Stack as="ul" gap={5} className="admin-cards">
+              {routes.map((r) => {
+                const title = (
                   <>
-                    <p>
-                      Requires: {r.permissions.length ? names(r.permissions) : <span className="muted">{r.authorizer ? 'nothing mapped' : 'public route (no authorizer)'}</span>}
-                    </p>
-                    {r.authorizer && (
-                      <button
-                        className="button button-quiet"
-                        type="button"
-                        aria-label={`Edit requirements of ${r.routeKey}`}
-                        onClick={() => {
-                          setEditing(r.routeKey);
-                          setDraft(r.adminFloor && !r.permissions.includes('admin') ? ['admin', ...r.permissions] : r.permissions);
+                    <Code>{r.routeKey}</Code> {r.unmapped && <strong className="admin-flag">Unmapped</strong>}
+                  </>
+                );
+                return (
+                  <li key={r.routeKey}>
+                    {editing === r.routeKey ? (
+                      <form
+                        onSubmit={(e) => {
+                          e.preventDefault();
+                          save(r);
                         }}
                       >
-                        Edit
-                      </button>
+                        <Group
+                          title={title}
+                          tone={r.unmapped ? 'danger' : 'default'}
+                          actions={
+                            <>
+                              <button className="button" type="submit">
+                                Review changes…
+                              </button>
+                              <button className="button button-secondary" type="button" onClick={() => setEditing(null)}>
+                                Cancel
+                              </button>
+                            </>
+                          }
+                        >
+                          <CheckList
+                            legend={`Requirements of ${r.routeKey}`}
+                            options={data.data!.permissions}
+                            selected={draft}
+                            onChange={setDraft}
+                            locked={r.adminFloor ? { admin: 'admin routes always require it' } : {}}
+                          />
+                        </Group>
+                      </form>
+                    ) : (
+                      <Group
+                        title={title}
+                        tone={r.unmapped ? 'danger' : 'default'}
+                        actions={
+                          r.authorizer && (
+                            <button
+                              className="button button-secondary"
+                              type="button"
+                              aria-label={`Edit requirements of ${r.routeKey}`}
+                              onClick={() => {
+                                setEditing(r.routeKey);
+                                setDraft(r.adminFloor && !r.permissions.includes('admin') ? ['admin', ...r.permissions] : r.permissions);
+                              }}
+                            >
+                              Edit
+                            </button>
+                          )
+                        }
+                      >
+                        <p>
+                          Requires: {r.permissions.length ? names(r.permissions) : <span className="muted">{r.authorizer ? 'nothing mapped' : 'public route (no authorizer)'}</span>}
+                        </p>
+                      </Group>
                     )}
-                  </>
-                )}
-              </li>
-            ))}
-          </ul>
-          {data.data.stale.length > 0 && (
-            <>
-              <h3>Stale requirements</h3>
-              <p className="muted">These routes no longer exist in the API.</p>
-              <ul className="admin-cards">
-                {data.data.stale.map((s) => (
-                  <li key={s.routeKey} className="panel">
-                    <Code>{s.routeKey}</Code> requires {names(s.permissions)}{' '}
-                    <button className="button button-quiet" type="button" onClick={() => removeStale(s)} aria-label={`Remove stale requirement ${s.routeKey}`}>
-                      Remove
-                    </button>
                   </li>
-                ))}
-              </ul>
-            </>
-          )}
-        </>
-      )}
+                );
+              })}
+            </Stack>
+            {data.data.stale.length > 0 && (
+              <Stack gap={3}>
+                <h3>Stale requirements</h3>
+                <p className="muted">These routes no longer exist in the API.</p>
+                <Stack as="ul" gap={5} className="admin-cards">
+                  {data.data.stale.map((s) => (
+                    <li key={s.routeKey}>
+                      <Group
+                        actions={
+                          <button className="button button-secondary" type="button" onClick={() => removeStale(s)} aria-label={`Remove stale requirement ${s.routeKey}`}>
+                            Remove
+                          </button>
+                        }
+                      >
+                        <p>
+                          <Code>{s.routeKey}</Code> requires {names(s.permissions)}
+                        </p>
+                      </Group>
+                    </li>
+                  ))}
+                </Stack>
+              </Stack>
+            )}
+          </>
+        )}
+      </Stack>
       {dialog}
     </section>
   );

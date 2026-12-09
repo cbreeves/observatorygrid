@@ -2,7 +2,7 @@
 id: T-038
 title: Admin tabs onto the UI primitives
 milestone: M6 UI density
-status: todo
+status: done
 depends: [T-036]
 size: L
 model: sonnet
@@ -32,10 +32,10 @@ Design: `docs/design/ui.md` §5 (`Group`, `Toolbar`, `PageHeader`, tables, tabs,
 - Narrow-screen layouts (desktop only, `docs/design/ui.md` §3).
 
 ## Acceptance criteria
-- [ ] Every admin tab in Scope 1–5 uses the primitives; every action button is inside the group it acts on.
-- [ ] The Users tab's role and grant buttons are in their own group footers (test).
-- [ ] Gaps follow the proximity rule (only `--space-2/3` inside groups, `--space-5` between them); `lint:css` passes.
-- [ ] `tools/ci.sh` passes.
+- [x] Every admin tab in Scope 1–5 uses the primitives; every action button is inside the group it acts on.
+- [x] The Users tab's role and grant buttons are in their own group footers (test).
+- [x] Gaps follow the proximity rule (only `--space-2/3` inside groups, `--space-5` between them); `lint:css` passes.
+- [x] `tools/ci.sh` passes.
 
 ## Verify
 ```bash
@@ -48,3 +48,11 @@ tools/ci.sh
 -
 
 ## Progress log
+- 2026-12-09: Moved the Permissions, Roles, Users, Routes, Features, Audit and Researchers tabs onto the primitives.
+  - `AdminPage` uses `PageHeader` and `.tabs`. Create and search forms are `Toolbar`s above their tables or lists.
+  - Role, route and feature cards are `Group`s, and each edit's buttons are in that group's footer. Roles and Direct grants in the Users tab are separate `Group`s (`FieldGroup` of `CheckField`s) with their own "Review … changes…" buttons. Revoke and sign-out are in their own group, titled "Access and sessions" (a new title, so the group has a heading).
+  - The Researchers queue is a `.table` under a `Toolbar`. The detail and the decision and terms forms are `Group`s with their actions in the footer.
+  - `ConfirmDialog` uses the `.dialog` layout, with Cancel as the secondary button. `GuardedButton` defaults to `.button-sm`. `CheckList` is a `FieldGroup`.
+  - `admin.css` lost the legacy tabs, cards, row-actions, create/search, checks, dialog and review-form rules. I kept `.admin-table` because UsageTab (T-039) still uses it.
+  - Tests: one markup test changed. The Routes ordering test now reads level-2 headings, because `Group` titles are `h2` (it filters out the tab's own "Routes" heading). New tests: the Users role, grant and sessions buttons are in their own group footers; Permissions, Roles, Users and Audit controls are in a `Toolbar`; the Researchers filter is in a `Toolbar` above a `.table`. Routes and Features have no create or search controls, so they have no Toolbar test.
+  - Verify: `npm --prefix site run lint:css` passes, `npm --prefix site test` passes, `tools/ci.sh` passes.

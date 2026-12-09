@@ -255,3 +255,10 @@ test('the header count is fetched again after a decision', async () => {
   fireEvent.click(within(dialog()).getByRole('button', { name: 'Approve' }));
   await waitFor(() => expect(countCalls()).toBe(2));
 });
+
+test('the queue filter sits in a Toolbar above a compact table', async () => {
+  render(<ResearchersTab />);
+  const row = (await screen.findByRole('cell', { name: 'Alice Example' })).closest('table')!;
+  expect(row.classList.contains('table')).toBe(true);
+  expect(screen.getByLabelText('Status').closest('.toolbar')).not.toBeNull();
+});
