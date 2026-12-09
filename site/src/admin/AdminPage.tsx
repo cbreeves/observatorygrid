@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import { useState, type ComponentType, type KeyboardEvent } from 'react';
 import { useNavItems } from '../features/NavRenderers';
+import { PageHeader } from '../ui';
 import { usePageTitle } from '../usePageTitle';
 import AuditTab from './AuditTab';
 import FeaturesTab from './FeaturesTab';
@@ -47,12 +48,12 @@ export default function AdminPage() {
 
   return (
     <div className="admin">
-      <h1>Admin</h1>
+      <PageHeader title="Admin" />
       {!current ? (
         <p className="muted">There is nothing to manage here with your permissions yet.</p>
       ) : (
         <>
-          <div role="tablist" aria-label="Admin sections" className="admin-tabs" onKeyDown={onKeyDown}>
+          <div role="tablist" aria-label="Admin sections" className="tabs admin-tabs" onKeyDown={onKeyDown}>
             {visible.map((t) => (
               <button
                 key={t.id}
@@ -68,7 +69,7 @@ export default function AdminPage() {
               </button>
             ))}
           </div>
-          <div id="admin-panel" role="tabpanel" aria-labelledby={`admin-tab-${current.id}`}>
+          <div id="admin-panel" role="tabpanel" aria-labelledby={`admin-tab-${current.id}`} className="admin-panel">
             <current.Component key={current.id} />
           </div>
         </>

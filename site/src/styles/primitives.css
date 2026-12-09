@@ -485,7 +485,7 @@
   flex-direction: column;
   gap: var(--space-3);
   width: 100%;
-  max-width: 32rem;
+  max-width: var(--dialog-w);
   max-height: 90vh;
   overflow-y: auto;
   padding: var(--space-4);

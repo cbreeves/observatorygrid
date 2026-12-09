@@ -46,6 +46,8 @@ export const FLAGS = {
 
 Changes go through `writeWithAudit` (an audit entry plus a `CONFIG/VERSION` bump), so every function's cached copy refreshes within ~10 s, as route requirements do.
 
+**Propagation delay.** A flag change reaches a signed-in caller after the authorizer's cache TTL (`AuthorizerCacheSeconds`, 0 by default) plus about 10 s, because each function instance re-checks the version at most every 10 s and instances disagree meanwhile. The site copes (T-044): when a route behind a flag that `/api/me` reported as on answers 404 `not_found`, the API call helper keeps the nav item and page, retries for about 15 s, and only then re-reads `/api/me`. The Features tab tells admins that changes reach everyone within about 10 seconds.
+
 **Preconditions for `everyone`:** a flag may name a check, `everyoneRequires`, that must pass before it can be set to `everyone`. The admin API refuses otherwise, with the reason. The first such check: `researcherNoticeInEffect` (the API's `RESEARCHER_NOTICE_VERSION` doesn't end in `-draft`). `roles` is allowed without it, so a beta can test against a draft notice.
 
 ## 4. Enforcement on the server

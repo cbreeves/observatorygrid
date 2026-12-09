@@ -196,7 +196,7 @@
 
 .page {
   width: 100%;
-  max-width: 34rem;
+  max-width: var(--page-w);
 }
 
 .page h1,

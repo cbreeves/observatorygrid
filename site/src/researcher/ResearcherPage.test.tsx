@@ -32,6 +32,20 @@ vi.mock('../auth/AuthContext', () => ({
   }),
 }));
 
+// The form's rules come from shared/ (also the API's); this wrapper only records the calls.
+const validated = vi.hoisted(() => ({ inputs: [] as Record<string, unknown>[] }));
+vi.mock('../../../shared/researcher-application', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../../shared/researcher-application')>();
+  return {
+    ...actual,
+    validateApplication: (input: Record<string, unknown>) => {
+      validated.inputs.push(input);
+      return actual.validateApplication(input);
+    },
+  };
+});
+
+import { INSTITUTION_KINDS, POSITIONS, validateApplication } from '../../../shared/researcher-application';
 import ResearcherPage from './ResearcherPage';
 import ResearcherStatusLine from './ResearcherStatusLine';
 
@@ -99,6 +113,18 @@ describe('the form', () => {
     expect(screen.getByLabelText(/^Position/).closest('.field')!.textContent).toContain('shown to observers');
   });
 
+  test('the submit button is in the last group footer, and every 👁 marker is inside its label', async () => {
+    await view();
+    const submit = screen.getByRole('button', { name: 'Submit application' });
+    expect(submit.closest('.group-footer')).toBeTruthy();
+    expect(submit.closest('form')!.querySelectorAll('.group-footer')).toHaveLength(1);
+    const markers = [...document.querySelectorAll('.application-form .field-marker')];
+    expect(markers).toHaveLength(13);
+    for (const m of markers) expect(m.closest('label, legend')).toBeTruthy();
+    // The marker is inline after the label text, not on a line of its own.
+    expect(screen.getByLabelText(/^Position/).closest('.field')!.querySelector('label .field-marker')).toBeTruthy();
+  });
+
   test('independent researcher: the institution label becomes "Affiliation, if any" and is optional', async () => {
     await view();
     fireEvent.change(screen.getByLabelText(/Kind of institution/), { target: { value: 'independent' } });
@@ -115,6 +141,22 @@ describe('the form', () => {
     fireEvent.change(screen.getByLabelText(/ORCID/), { target: { value: '0000-0002-1825-0098' } });
     fireEvent.click(screen.getByRole('button', { name: 'Submit application' }));
     expect(document.getElementById(screen.getByLabelText(/ORCID/).getAttribute('aria-describedby')!.split(' ').pop()!)!.textContent).toMatch(/check character/);
+    expect(calls.filter((c) => c.method !== 'GET')).toHaveLength(0);
+  });
+
+  test('the form uses the shared rules (shared/researcher-application.ts): its lists, and its validation', async () => {
+    await view();
+    const options = (label: RegExp) => [...(screen.getByLabelText(label) as HTMLSelectElement).options].map((o) => o.textContent).filter((t) => t && !/choose|select/i.test(t));
+    expect(options(/Kind of institution/)).toEqual(Object.values(INSTITUTION_KINDS));
+    expect(options(/^Position/)).toEqual(Object.values(POSITIONS));
+    fillRequired();
+    fireEvent.change(screen.getByLabelText(/ORCID/), { target: { value: '0000-0002-1825-0098' } });
+    validated.inputs = [];
+    fireEvent.click(screen.getByRole('button', { name: 'Submit application' }));
+    expect(validated.inputs).toHaveLength(1);
+    const result = validateApplication(validated.inputs[0]);
+    expect(result.ok ? {} : result.errors).toEqual({ orcid: 'invalid' });
+    expect(screen.getByLabelText(/ORCID/).getAttribute('aria-invalid')).toBe('true');
     expect(calls.filter((c) => c.method !== 'GET')).toHaveLength(0);
   });
 

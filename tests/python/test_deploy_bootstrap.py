@@ -40,6 +40,19 @@ elif (svc, op) == ("cognito-idp", "admin-get-user"):
 elif (svc, op) == ("cognito-idp", "get-group"):
     if cfg["group_exists"]: print("{}")
     else: fail("An error occurred (ResourceNotFoundException) when calling GetGroup")
+elif (svc, op) == ("dynamodb", "scan"):
+    meta = args[args.index("--projection-expression") + 1] == "pk, #uses"
+    items = [i for i in cfg.get("table", [])
+             if (i["sk"]["S"] == "META" and i["pk"]["S"].startswith("PERM#")) == meta]
+    print(json.dumps({"Items": items}))
+elif (svc, op) == ("dynamodb", "update-item") and "PERM#" in args[args.index("--key") + 1]:
+    key = args[args.index("--key") + 1]
+    name = json.loads(key)["pk"]["S"][len("PERM#"):]
+    with open(os.environ["FAKE_AWS_LOG"]) as f:
+        tries = sum(1 for l in f if key in json.loads(l))
+    if name in cfg.get("conflict_once", []) and tries == 1:
+        fail("An error occurred (ConditionalCheckFailedException) when calling UpdateItem")
+    print("{}")
 elif (svc, op) == ("dynamodb", "put-item"):
     item = json.loads(args[args.index("--item") + 1])
     if cfg["existing"] == "all" or item["pk"]["S"] in cfg["existing"]:
@@ -53,6 +66,7 @@ RESEARCHER_ROUTES = ["GET /api/researcher/application", "POST /api/researcher/ap
                      "PUT /api/researcher/application", "POST /api/researcher/application/withdraw"]
 REVIEW_ROUTES = ["GET /api/researcher-applications", "GET /api/researcher-applications/{id}",
                  "POST /api/researcher-applications/{id}/decision",
+                 "POST /api/researcher-applications/{id}/email-preview",
                  "PUT /api/researcher-applications/{id}/resubmission"]
 
 USER = {"Username": "user-1", "Attributes": [{"Name": "sub", "Value": "sub-123"},
@@ -64,7 +78,7 @@ MUTATING = {("cognito-idp", "create-group"), ("cognito-idp", "admin-add-user-to-
 
 class BootstrapTest(unittest.TestCase):
     def run_step(self, *extra, users=(USER,), mfa=("SOFTWARE_TOKEN_MFA",), group_exists=False,
-                 existing=(), outputs=None):
+                 existing=(), outputs=None, step="authz-bootstrap", table=(), conflict_once=()):
         with tempfile.TemporaryDirectory() as tmp:
             tmp = Path(tmp)
             aws = tmp / "aws"
@@ -74,12 +88,13 @@ class BootstrapTest(unittest.TestCase):
                 "outputs": outputs if outputs is not None else
                 {"api": {"AuthzTableName": "authz-table"}, "identity": {"UserPoolId": "pool-1"}},
                 "users": list(users), "mfa": list(mfa), "group_exists": group_exists,
-                "existing": existing if existing == "all" else list(existing)}))
+                "existing": existing if existing == "all" else list(existing),
+                "table": list(table), "conflict_once": list(conflict_once)}))
             env = dict(os.environ, PATH=f"{tmp}{os.pathsep}{os.environ['PATH']}",
                        FAKE_AWS_LOG=str(tmp / "log"), FAKE_AWS_CONFIG=str(tmp / "config.json"))
             result = subprocess.run(
-                [sys.executable, "-I", str(DEPLOY), "authz-bootstrap",
-                 "--admin-email", "me@example.com", *extra],
+                [sys.executable, "-I", str(DEPLOY), step,
+                 *(["--admin-email", "me@example.com"] if step == "authz-bootstrap" else []), *extra],
                 capture_output=True, text=True, env=env)
             log = tmp / "log"
             calls = [json.loads(l) for l in log.read_text().splitlines()] if log.exists() else []
@@ -262,3 +277,109 @@ class BootstrapTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def ddb_item(pk, sk, **attrs):
+    item = {"pk": {"S": pk}, "sk": {"S": sk}}
+    for k, v in attrs.items():
+        item[k] = {"N": str(v)} if isinstance(v, int) else {"SS": list(v)}
+    return item
+
+
+# Permission counts as the back-fill sees them: `observe` counted wrong (1 for 3 uses),
+# `old` never counted (no `uses`), `idle` right.
+TABLE = [
+    ddb_item("PERM#observe", "META", uses=1),
+    ddb_item("PERM#old", "META"),
+    ddb_item("PERM#idle", "META", uses=0),
+    ddb_item("ROLE#observers", "PERM#observe"),
+    ddb_item("USER#u1", "PERM#observe"),
+    ddb_item("ROUTE#POST /api/obs", "META", permissions=["observe", "authenticated"]),
+    ddb_item("ROUTE#GET /api/old", "META", permissions=["old"]),
+    # A grant of a permission that no longer exists counts for nothing.
+    ddb_item("ROLE#observers", "PERM#ghost"),
+]
+
+
+class UseCountsTest(unittest.TestCase):
+    """The `uses` back-fill (docs/design/authorization.md §5): `authz-uses`, also run by authz-bootstrap."""
+
+    @classmethod
+    def setUpClass(cls):
+        sys.path.insert(0, str(DEPLOY.parent))
+        import deploy  # noqa: E402
+        cls.deploy = deploy
+
+    run_step = BootstrapTest.run_step
+
+    @staticmethod
+    def updates(calls):
+        return [c for c in calls if c[1] == "update-item" and "PERM#" in c[c.index("--key") + 1]]
+
+    def test_permission_uses_counts_grants_and_requirements_but_not_authenticated(self):
+        self.assertEqual(self.deploy.permission_uses(TABLE), {"observe": 3, "old": 1, "ghost": 1})
+
+    def test_fresh_bootstrap_items_carry_their_counts(self):
+        admin_routes = ["GET /api/admin/a", "PUT /api/admin/b"]
+        items = self.deploy.bootstrap_authz_items("2026-12-09T00:00:00.000Z", admin_routes)
+        uses = {i["pk"]["S"]: int(i["uses"]["N"]) for i in items if i["pk"]["S"].startswith("PERM#")}
+        self.assertEqual(uses, {
+            "PERM#admin": 1 + len(admin_routes),
+            "PERM#usage:read": 1 + len(self.deploy.BOOTSTRAP_USAGE_READ_ROUTES),
+            "PERM#researcher": 1,
+            "PERM#researchers:review": 1 + len(self.deploy.BOOTSTRAP_REVIEW_ROUTES),
+        })
+        self.assertTrue(all("uses" not in i for i in items if not i["pk"]["S"].startswith("PERM#")))
+
+    def test_authz_uses_corrects_each_wrong_count_conditionally(self):
+        result, calls = self.run_step(step="authz-uses", table=TABLE)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        scans = [c for c in calls if c[1] == "scan"]
+        self.assertEqual(len(scans), 2)
+        self.assertTrue(all("--consistent-read" in c for c in scans))
+        # The permissions are read before their uses.
+        self.assertEqual(scans[0][scans[0].index("--projection-expression") + 1], "pk, #uses")
+        updates = {json.loads(c[c.index("--key") + 1])["pk"]["S"]: c for c in self.updates(calls)}
+        self.assertEqual(set(updates), {"PERM#observe", "PERM#old"})
+        observe = updates["PERM#observe"]
+        self.assertEqual(observe[observe.index("--condition-expression") + 1], "attribute_exists(pk) AND #uses = :before")
+        self.assertEqual(json.loads(observe[observe.index("--expression-attribute-values") + 1]),
+                         {":n": {"N": "3"}, ":before": {"N": "1"}})
+        old = updates["PERM#old"]
+        self.assertEqual(old[old.index("--condition-expression") + 1], "attribute_exists(pk) AND attribute_not_exists(#uses)")
+        self.assertEqual(json.loads(old[old.index("--expression-attribute-values") + 1]), {":n": {"N": "1"}})
+        self.assertEqual(old[old.index("--update-expression") + 1], "SET #uses = :n")
+
+    def test_a_count_changed_meanwhile_is_counted_again(self):
+        result, calls = self.run_step(step="authz-uses", table=TABLE, conflict_once=["observe"])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("changed meanwhile", result.stdout)
+        self.assertEqual(len([c for c in calls if c[1] == "scan"]), 4, "both scans again")
+        keys = [json.loads(c[c.index("--key") + 1])["pk"]["S"] for c in self.updates(calls)]
+        self.assertEqual(keys.count("PERM#observe"), 2)
+
+    def test_backfill_gives_up_if_counts_keep_changing(self):
+        with self.assertRaises(self.deploy.DeployError):
+            self.deploy.backfill_uses(lambda: {"observe": 1}, lambda: TABLE, lambda *_: False, attempts=3)
+
+    def test_backfill_writes_nothing_when_every_count_is_right(self):
+        writes = []
+        self.deploy.backfill_uses(lambda: {"observe": 3, "old": 1, "idle": 0}, lambda: TABLE,
+                                  lambda *a: writes.append(a) or True)
+        self.assertEqual(writes, [])
+
+    def test_dry_run_and_review_change_nothing(self):
+        result, calls = self.run_step("--dry-run", step="authz-uses", table=TABLE)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.updates(calls), [])
+        self.assertIn("dry run: not executed", result.stdout)
+        result, calls = self.run_step("--review", step="authz-uses", table=TABLE)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(self.updates(calls), [])
+
+    def test_bootstrap_ends_with_the_backfill(self):
+        result, calls = self.run_step(table=TABLE)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        ops = [c[1] for c in calls]
+        self.assertLess(ops.index("transact-write-items"), ops.index("scan"))
+        self.assertEqual(len(self.updates(calls)), 2)

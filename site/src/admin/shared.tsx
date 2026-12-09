@@ -2,6 +2,7 @@
 import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { ApiError } from '../auth/api';
 import { useAuth } from '../auth/AuthContext';
+import { CheckField, FieldGroup, Stack } from '../ui';
 
 /** The message to show for anything thrown by an API call. */
 export function errorText(err: unknown): string {
@@ -108,18 +109,22 @@ export function ConfirmDialog({ pending, onClose, extraError }: { pending: Pendi
   };
 
   return (
-    <div className="admin-backdrop">
-      <div ref={box} className="admin-dialog" role="dialog" aria-modal="true" aria-labelledby={titleId} onKeyDown={onKeyDown}>
-        <h2 id={titleId}>{pending.title}</h2>
-        <ul className="admin-effects">
-          {pending.effects.map((effect, i) => (
-            <li key={i}>{effect}</li>
-          ))}
-        </ul>
-        {error !== null && <ErrorNote error={errorText(error)} />}
-        {error !== null && extraError?.(error)}
-        <div className="actions">
-          <button ref={cancel} type="button" className="button button-quiet" onClick={onClose} disabled={busy}>
+    <div className="dialog-backdrop">
+      <div ref={box} className="dialog" role="dialog" aria-modal="true" aria-labelledby={titleId} onKeyDown={onKeyDown}>
+        <h2 id={titleId} className="dialog-title">
+          {pending.title}
+        </h2>
+        <Stack gap={3} className="dialog-body">
+          <ul className="admin-effects">
+            {pending.effects.map((effect, i) => (
+              <li key={i}>{effect}</li>
+            ))}
+          </ul>
+          {error !== null && <ErrorNote error={errorText(error)} />}
+          {error !== null && extraError?.(error)}
+        </Stack>
+        <div className="dialog-footer">
+          <button ref={cancel} type="button" className="button button-secondary" onClick={onClose} disabled={busy}>
             Cancel
           </button>
           <button type="button" className="button" onClick={() => void confirm()} disabled={busy}>
@@ -142,7 +147,7 @@ export function useConfirm(extraError?: (err: unknown) => ReactNode) {
 export function GuardedButton({
   reason,
   children,
-  className = 'button button-quiet',
+  className = 'button button-quiet button-sm',
   ...rest
 }: { reason?: string | null; children: ReactNode; className?: string } & Omit<React.ButtonHTMLAttributes<HTMLButtonElement>, 'className'>) {
   const id = useId();
@@ -174,26 +179,30 @@ export function CheckList({
   onChange(next: string[]): void;
   locked?: Record<string, string>;
 }) {
+  const id = useId();
   return (
-    <fieldset className="admin-checks">
-      <legend>{legend}</legend>
+    <FieldGroup legend={legend} id={id}>
       {options.length === 0 && <p className="muted">Nothing to choose from.</p>}
       {options.map((o) => (
-        <label key={o.name} className="checkbox">
+        <CheckField
+          key={o.name}
+          label={
+            <>
+              <code>{o.name}</code>
+              {o.name in locked && <span className="hint"> ({locked[o.name]})</span>}
+              {o.description && <span className="hint"> {o.description}</span>}
+            </>
+          }
+        >
           <input
             type="checkbox"
             checked={selected.includes(o.name)}
             disabled={o.name in locked}
             onChange={(e) => onChange(e.target.checked ? [...selected, o.name].sort() : selected.filter((n) => n !== o.name))}
           />
-          <span>
-            <code>{o.name}</code>
-            {o.name in locked && <span className="hint"> ({locked[o.name]})</span>}
-            {o.description && <span className="hint"> {o.description}</span>}
-          </span>
-        </label>
+        </CheckField>
       ))}
-    </fieldset>
+    </FieldGroup>
   );
 }
 
@@ -235,4 +244,5 @@ export interface RoleInfo {
   description: string;
   permissions: string[];
   protected: boolean;
+  memberCount: number;
 }

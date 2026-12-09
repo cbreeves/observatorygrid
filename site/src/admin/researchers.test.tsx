@@ -2,8 +2,6 @@
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router';
-import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
 import { ApiError } from '../auth/api';
 
 type Call = { path: string; method: string; body?: unknown };
@@ -29,7 +27,6 @@ vi.mock('./usage/Chart', () => ({ default: () => null }));
 import AdminPage from './AdminPage';
 import ResearchersTab from './ResearchersTab';
 import PendingCount from '../components/PendingCount';
-import { emailPreview } from './researchers';
 
 const FORM = {
   institution: 'Example University',
@@ -74,9 +71,19 @@ beforeEach(() => {
     'GET /researcher-applications?limit=1': () => ({ applications: [], cursor: null, pendingCount: 3 }),
     'GET /researcher-applications?status=pending': () => ({ applications: [listItem()], cursor: null, pendingCount: 3 }),
     'GET /researcher-applications/a1': () => detail(),
+    // Stands in for the API's rendering (api/src/lib/researcher-email.ts); the tab must show it as is.
+    'POST /researcher-applications/a1/email-preview': (c) => apiPreview(c.body as Record<string, unknown>),
   };
 });
 afterEach(cleanup);
+
+/** A recognisable rendering of the draft, so a test can tell the tab shows the API's answer. */
+const apiPreview = (draft: Record<string, unknown>) => ({
+  subject: `API subject: ${String(draft.decision)}`,
+  text: `API text for ${JSON.stringify(draft)}\n`,
+});
+const previews = () => calls.filter((c) => c.path === '/researcher-applications/a1/email-preview');
+const decisionPost = () => calls.find((c) => c.path === '/researcher-applications/a1/decision');
 
 const open = async () => {
   render(<ResearchersTab />);
@@ -143,8 +150,8 @@ test('approve: confirmation names the effect and the request carries the version
   fireEvent.click(screen.getByRole('button', { name: 'Approve…' }));
   expect(within(dialog()).getByText('Alice Example will become a researcher.')).toBeTruthy();
   fireEvent.click(within(dialog()).getByRole('button', { name: 'Approve' }));
-  await waitFor(() => expect(calls.find((c) => c.method === 'POST')).toBeTruthy());
-  expect(calls.find((c) => c.method === 'POST')).toEqual({ path: '/researcher-applications/a1/decision', method: 'POST', body: { decision: 'approve', version: 2, note: 'checked ORCID' } });
+  await waitFor(() => expect(decisionPost()).toBeTruthy());
+  expect(decisionPost()).toEqual({ path: '/researcher-applications/a1/decision', method: 'POST', body: { decision: 'approve', version: 2, note: 'checked ORCID' } });
 });
 
 test('reject: each resubmission option has its own confirmation text and body', async () => {
@@ -161,8 +168,8 @@ test('reject: each resubmission option has its own confirmation text and body', 
       fireEvent.click(screen.getByRole('button', { name: 'Reject…' }));
       expect(within(dialog()).getByText(expectText)).toBeTruthy();
       fireEvent.click(within(dialog()).getByRole('button', { name: 'Reject' }));
-      await waitFor(() => expect(calls.find((c) => c.method === 'POST')).toBeTruthy());
-      expect(calls.find((c) => c.method === 'POST')!.body).toEqual({ decision: 'reject', message: 'Please add detail', version: 2, ...body });
+      await waitFor(() => expect(decisionPost()).toBeTruthy());
+      expect(decisionPost()!.body).toEqual({ decision: 'reject', message: 'Please add detail', version: 2, ...body });
       await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
     };
     await attempt('Alice Example can edit and resubmit.', { resubmission: 'edit' });
@@ -178,27 +185,47 @@ test('reject: each resubmission option has its own confirmation text and body', 
   }
 });
 
-test('reject previews the email, including the message and the next steps', async () => {
+test('the email preview is the API\'s rendering of the draft, asked for once typing stops', async () => {
   await open();
+  // Approve is the starting draft.
+  await waitFor(() => expect(document.querySelector('.review-email')?.textContent).toBe(apiPreview({ decision: 'approve' }).text));
+  expect(screen.getByText('Subject: API subject: approve')).toBeTruthy();
+  expect(previews().every((c) => c.method === 'POST')).toBe(true);
+
   fireEvent.click(screen.getByLabelText('Reject'));
-  fireEvent.change(screen.getByLabelText(/Message to the applicant/), { target: { value: 'Add a link to your work' } });
-  const pre = document.querySelector('.review-email')!;
-  expect(pre.textContent).toContain('Hello Alice Example,');
-  expect(pre.textContent).toContain('Add a link to your work');
-  expect(pre.textContent).toContain('You can edit your application and resubmit it:');
-  expect(pre.textContent).not.toContain('Internal');
+  fireEvent.change(screen.getByLabelText(/Internal note/), { target: { value: 'SECRET-NOTE' } });
+  for (const value of ['A', 'Ad', 'Add a link to your work']) fireEvent.change(screen.getByLabelText(/Message to the applicant/), { target: { value } });
+  const draft = { decision: 'reject', resubmission: 'edit', message: 'Add a link to your work' };
+  await waitFor(() => expect(document.querySelector('.review-email')!.textContent).toBe(apiPreview(draft).text));
+  expect(screen.getByText('Subject: API subject: reject')).toBeTruthy();
+  // Debounced: no request for the half-typed message; the internal note is never sent for a preview.
+  expect(previews().map((c) => c.body)).not.toContainEqual({ ...draft, message: 'A' });
+  expect(previews().map((c) => c.body)).not.toContainEqual({ ...draft, message: 'Ad' });
+  expect(JSON.stringify(previews())).not.toContain('SECRET-NOTE');
+
+  fireEvent.click(screen.getByLabelText(/May submit a new application after/));
+  fireEvent.change(screen.getByLabelText('Days'), { target: { value: '10' } });
+  await waitFor(() => expect(previews().at(-1)!.body).toEqual({ decision: 'reject', resubmission: 'after_days', days: 10, message: 'Add a link to your work' }));
+  fireEvent.click(screen.getByLabelText('Banned from resubmission'));
+  fireEvent.change(screen.getByLabelText(/Message to the applicant/), { target: { value: '   ' } });
+  await waitFor(() => expect(previews().at(-1)!.body).toEqual({ decision: 'reject', resubmission: 'banned' }));
+  await waitFor(() => expect(document.querySelector('.review-email')!.textContent).toBe(apiPreview({ decision: 'reject', resubmission: 'banned' }).text));
 });
 
-test('the email preview uses the wording of the API template', () => {
-  const api = readFileSync(join(process.cwd(), '../api/src/lib/researcher-email.ts'), 'utf8');
-  const origin = 'https://example.test';
-  const base = { name: 'Alice', origin, choice: 'edit' as const, days: 30, message: 'M', now: 0 };
-  for (const e of [emailPreview({ ...base, decision: 'approve' }), emailPreview({ ...base, decision: 'reject' }), emailPreview({ ...base, decision: 'reject', choice: 'banned' })]) {
-    expect(api).toContain(e.subject);
-    for (const line of e.text.split('\n').filter((l) => /[a-z]{4}/.test(l) && !l.includes('Alice') && !l.includes(origin) && l !== 'M')) {
-      expect(api, line).toContain(line.replace(/'/g, "'"));
-    }
-  }
+test('the site keeps no copy of the email: the preview waits for the API, and says so when it fails', async () => {
+  let fail = false;
+  routes['POST /researcher-applications/a1/email-preview'] = (c) => {
+    if (fail) throw new ApiError(500, 'error', 'The preview could not be loaded.');
+    return apiPreview(c.body as Record<string, unknown>);
+  };
+  await open();
+  expect(screen.getByText('Loading the preview…')).toBeTruthy();
+  expect(document.querySelector('.review-email')).toBeNull();
+  await waitFor(() => expect(document.querySelector('.review-email')).not.toBeNull());
+  fail = true;
+  fireEvent.click(screen.getByLabelText('Reject'));
+  expect(await screen.findByText(/The preview could not be loaded\./)).toBeTruthy();
+  expect(document.querySelector('.review-email')).toBeNull();
 });
 
 test('change resubmission terms on a rejected application', async () => {
@@ -254,4 +281,11 @@ test('the header count is fetched again after a decision', async () => {
   fireEvent.click(screen.getByRole('button', { name: 'Approve…' }));
   fireEvent.click(within(dialog()).getByRole('button', { name: 'Approve' }));
   await waitFor(() => expect(countCalls()).toBe(2));
+});
+
+test('the queue filter sits in a Toolbar above a compact table', async () => {
+  render(<ResearchersTab />);
+  const row = (await screen.findByRole('cell', { name: 'Alice Example' })).closest('table')!;
+  expect(row.classList.contains('table')).toBe(true);
+  expect(screen.getByLabelText('Status').closest('.toolbar')).not.toBeNull();
 });

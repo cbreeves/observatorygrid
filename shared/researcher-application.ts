@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
-// The application form's rules, copied from api/src/lib/researcher-application.ts so the form refuses what the
-// API refuses (docs/design/researcher-applications.md §5: "the same rules in the API and the form").
-// rules.test.tsx runs one table of cases against this copy and checks the lists and limits still match the API's.
-
+// Researcher applications (docs/design/researcher-applications.md §2): the form's fields, lists, limits and
+// validation, as pure functions. Shared by the API (api/src/lib, api/src/handlers) and the site's form
+// (site/src/researcher), so both refuse the same things (§5). No imports, no Node or DOM-only APIs.
 // ------------------------------------------------------------ choices (§2)
 
 export const INSTITUTION_KINDS = {

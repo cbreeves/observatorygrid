@@ -4,9 +4,9 @@
   "version": "0.1.0",
   "type": "module",
   "scripts": {
-    "typecheck": "tsc --noEmit",
+    "typecheck": "tsc --noEmit && tsc -p ../shared",
     "build": "node build.mjs",
-    "test": "node --test --experimental-strip-types test/*.test.ts",
+    "test": "node --test --experimental-strip-types test/*.test.ts ../shared/test/*.test.ts",
     "gen:flags": "node scripts/gen-flag-names.mjs"
   },
   "dependencies": {

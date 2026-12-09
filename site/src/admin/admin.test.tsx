@@ -48,8 +48,8 @@ const perm = (name: string, o: Partial<{ reserved: boolean; roles: number; users
 });
 const PERMS = [perm('admin', { reserved: true }), perm('authenticated', { reserved: true }), perm('observations:submit', { roles: 1 })];
 const ROLES = [
-  { name: 'admin', description: 'Admins', permissions: ['admin'], protected: true },
-  { name: 'observer', description: 'Observers', permissions: ['observations:submit'], protected: false },
+  { name: 'admin', description: 'Admins', permissions: ['admin'], protected: true, memberCount: 1 },
+  { name: 'observer', description: 'Observers', permissions: ['observations:submit'], protected: false, memberCount: 0 },
 ];
 
 beforeEach(() => {
@@ -164,6 +164,15 @@ test('roles: a role the server says has members becomes disabled with the reason
   expect(screen.getByText(/still has members. Remove them/)).toBeTruthy();
 });
 
+test('roles: Delete is disabled up front, with the reason, for a role that has members', async () => {
+  routes['GET /admin/roles'] = () => ({ roles: [...ROLES, { name: 'busy', description: 'Busy', permissions: [], protected: false, memberCount: 3 }] });
+  render(<RolesTab />);
+  await screen.findByText('Busy');
+  expect((screen.getByRole('button', { name: 'Delete busy' }) as HTMLButtonElement).disabled).toBe(true);
+  expect(screen.getByText(/This role has 3 members. Remove them/)).toBeTruthy();
+  expect((screen.getByRole('button', { name: 'Delete observer' }) as HTMLButtonElement).disabled).toBe(false);
+});
+
 const USER = { sub: 'sub-alice', email: 'alice@example.test', name: 'Alice', status: 'CONFIRMED', enabled: true };
 const detail = (over: object = {}) => ({
   ...USER,
@@ -201,6 +210,17 @@ test('users: effective permissions are marked by source; removing a role is conf
   await waitFor(() => expect(calls.find((c) => c.method === 'PUT')?.body).toEqual({ roles: [] }));
 });
 
+test('users: provider groups are read-only text, not role checkboxes, and are not sent on save', async () => {
+  routes['PUT /admin/users/sub-alice/roles'] = () => ({});
+  await openUser(detail({ roles: ['admin'], providerGroups: ['us-east-1_AbC123_Facebook'] }));
+  expect(screen.getByText('Signs in with Facebook')).toBeTruthy();
+  expect(screen.queryByRole('checkbox', { name: /Facebook/ })).toBeNull();
+  fireEvent.click(within(screen.getByRole('group', { name: 'Roles' })).getByRole('checkbox', { name: /^admin/ }));
+  fireEvent.click(screen.getByRole('button', { name: 'Review role changes…' }));
+  fireEvent.click(within(dialog()).getByRole('button', { name: 'Change roles' }));
+  await waitFor(() => expect(calls.find((c) => c.method === 'PUT')?.body).toEqual({ roles: [] }));
+});
+
 test('users: granting a permission directly is confirmed; revoke and sign-out name their effect', async () => {
   routes['PUT /admin/users/sub-alice/permissions'] = () => ({});
   routes['POST /admin/users/sub-alice/revoke'] = () => ({});
@@ -226,6 +246,39 @@ test('users: your own admin cannot be removed and you cannot sign yourself out',
   expect(screen.getByText(/cannot sign yourself out/)).toBeTruthy();
 });
 
+test('users: a social-only user cannot be given admin, by role or by grant, with the reason shown', async () => {
+  routes['GET /admin/roles'] = () => ({
+    roles: [...ROLES, { name: 'ops', description: 'Operations', permissions: ['admin'], protected: false, memberCount: 0 }],
+  });
+  await openUser(detail({ status: 'EXTERNAL_PROVIDER', roles: [], directPermissions: [], effectivePermissions: ['authenticated'], providerGroups: ['us-east-1_AbC123_Google'] }));
+  const roleBoxes = within(screen.getByRole('group', { name: 'Roles' }));
+  for (const name of [/^admin/, /^ops/]) expect((roleBoxes.getByRole('checkbox', { name }) as HTMLInputElement).disabled).toBe(true);
+  expect((roleBoxes.getByRole('checkbox', { name: /^observer/ }) as HTMLInputElement).disabled).toBe(false);
+  const grantBoxes = within(screen.getByRole('group', { name: 'Direct grants' }));
+  expect((grantBoxes.getByRole('checkbox', { name: /^admin/ }) as HTMLInputElement).disabled).toBe(true);
+  expect(screen.getAllByText(/Google sign-in only: can't set up two-factor authentication, which admin requires/).length).toBe(3);
+});
+
+test('users: a user who can enrol MFA is not locked out of admin', async () => {
+  await openUser(detail({ roles: [], directPermissions: [], effectivePermissions: ['authenticated'] }));
+  const boxes = screen.getAllByRole('checkbox', { name: /^admin/ }) as HTMLInputElement[];
+  expect(boxes.every((b) => !b.disabled)).toBe(true);
+});
+
+test('roles: the 409 for social-only members is shown in the confirmation', async () => {
+  const message = "These members sign in with a social provider only and can't set up two-factor authentication, which admin requires: bea@example.test.";
+  routes['PUT /admin/roles/observer/permissions'] = () => {
+    throw new ApiError(409, 'social_only_admin', message);
+  };
+  render(<RolesTab />);
+  await screen.findByText('Observers');
+  fireEvent.click(screen.getByRole('button', { name: 'Edit observer' }));
+  fireEvent.click(screen.getByRole('checkbox', { name: /^admin/ }));
+  fireEvent.click(screen.getByRole('button', { name: 'Review changes…' }));
+  fireEvent.click(within(dialog()).getByRole('button', { name: 'Save changes' }));
+  await within(dialog()).findByText(message);
+});
+
 test('routes: unmapped first, admin locked on admin routes, stale listed for removal', async () => {
   routes['GET /admin/routes'] = () => ({
     routes: [
@@ -238,7 +291,7 @@ test('routes: unmapped first, admin locked on admin routes, stale listed for rem
   routes['PUT /admin/routes/GET%20%2Fapi%2Fzzz'] = () => ({});
   render(<RoutesTab />);
   await screen.findByText('GET /api/zzz');
-  const headings = screen.getAllByRole('heading', { level: 3 }).map((h) => h.textContent);
+  const headings = screen.getAllByRole('heading', { level: 2 }).map((h) => h.textContent).filter((t) => t !== 'Routes');
   expect(headings[0]).toContain('GET /api/zzz');
   expect(headings[0]).toContain('Unmapped');
 
@@ -258,19 +311,16 @@ test('routes: unmapped first, admin locked on admin routes, stale listed for rem
   await waitFor(() => expect(calls.find((c) => c.path.endsWith('old'))?.body).toEqual({ permissions: [] }));
 });
 
-test('audit: names are looked up live; deleted accounts show deleted-user-…', async () => {
+test('audit: names come with the page, with no per-person lookups; deleted accounts show deleted-user-…', async () => {
   routes['GET /admin/audit?month=' + new Date().toISOString().slice(0, 7)] = () => ({
     entries: [
       { id: 'b', at: '2026-12-02T10:00:00Z', actorSub: 'aaaaaaaa-1', action: 'user.revoke', target: 'USER#bbbbbbbb-2', targetSub: 'bbbbbbbb-2' },
       { id: 'a', at: '2026-12-01T10:00:00Z', actorSub: 'aaaaaaaa-1', action: 'permission.create', target: 'PERM#x:y', after: { description: 'd' } },
       { id: 'c', at: '2026-11-30T10:00:00Z', actorSub: 'aaaaaaaa-1', action: 'user.roles.set', target: 'USER#deleted-user-cccccccc-3', targetSub: 'deleted-user-cccccccc-3' },
     ],
+    people: { 'aaaaaaaa-1': { name: 'Alice', email: 'a@example.test' }, 'bbbbbbbb-2': null },
     next: null,
   });
-  routes['GET /admin/users/aaaaaaaa-1'] = () => ({ name: 'Alice', email: 'a@example.test' });
-  routes['GET /admin/users/bbbbbbbb-2'] = () => {
-    throw new ApiError(404, 'not_found', 'There is no such user.');
-  };
   render(<AuditTab />);
   await screen.findAllByText('Alice');
   await screen.findByText('deleted-user-bbbbbbbb');
@@ -279,7 +329,7 @@ test('audit: names are looked up live; deleted accounts show deleted-user-…', 
   expect(screen.queryByText(/deleted-user-deleted-/)).toBeNull();
   expect(calls.some((c) => c.path.includes('deleted-user-'))).toBe(false);
   expect(screen.getByText('PERM#x:y')).toBeTruthy();
-  expect(calls.filter((c) => c.path === '/admin/users/aaaaaaaa-1')).toHaveLength(1);
+  expect(calls.filter((c) => c.path.startsWith('/admin/users/'))).toHaveLength(0);
 });
 
 test('the admin code is a separate chunk, not in the main bundle', { timeout: 120_000 }, async () => {
@@ -328,7 +378,7 @@ const FLAGS = {
 
 function featuresRoutes() {
   routes['GET /admin/features'] = () => FLAGS;
-  routes['GET /admin/roles'] = () => ({ roles: [...ROLES, { name: 'beta', description: 'Beta', permissions: [], protected: false }] });
+  routes['GET /admin/roles'] = () => ({ roles: [...ROLES, { name: 'beta', description: 'Beta', permissions: [], protected: false, memberCount: 0 }] });
 }
 const row = (name: string) => within(screen.getByRole('listitem', { name }));
 
@@ -409,4 +459,48 @@ test('features: stale states are listed separately and can be deleted', async ()
   fireEvent.click(within(dialog()).getByRole('button', { name: 'Delete state' }));
   await waitFor(() => expect(calls.some((c) => c.method === 'DELETE' && c.path === '/admin/features/old-flag')).toBe(true));
   await waitFor(() => expect(calls.some((c) => c.method === 'REFRESH')).toBe(true));
+});
+
+// ---- layout (docs/design/ui.md §5): actions live in their own group's footer; create/search controls in a Toolbar
+
+test('users: the role and grant buttons are in their own groups, not attached to the group below', async () => {
+  await openUser();
+  const roleGroup = screen.getByRole('button', { name: 'Review role changes…' }).closest('.group') as HTMLElement;
+  const grantGroup = screen.getByRole('button', { name: 'Review grant changes…' }).closest('.group') as HTMLElement;
+  expect(roleGroup).not.toBe(grantGroup);
+  expect(roleGroup.querySelector('.group-footer')?.contains(screen.getByRole('button', { name: 'Review role changes…' }))).toBe(true);
+  expect(within(roleGroup).getByRole('group', { name: 'Roles' })).toBeTruthy();
+  expect(within(roleGroup).queryByRole('group', { name: 'Direct grants' })).toBeNull();
+  expect(grantGroup.querySelector('.group-footer')?.contains(screen.getByRole('button', { name: 'Review grant changes…' }))).toBe(true);
+  expect(within(grantGroup).getByRole('group', { name: 'Direct grants' })).toBeTruthy();
+  const sessions = screen.getByRole('button', { name: 'Revoke access now' }).closest('.group') as HTMLElement;
+  expect(sessions).not.toBe(roleGroup);
+  expect(sessions).not.toBe(grantGroup);
+  expect(sessions.querySelector('.group-footer')?.contains(screen.getByRole('button', { name: 'Sign out everywhere' }))).toBe(true);
+});
+
+test('each tab renders its create or search controls inside a Toolbar', async () => {
+  routes['GET /admin/audit?month=' + new Date().toISOString().slice(0, 7)] = () => ({ entries: [], next: null });
+  const inToolbar = (el: HTMLElement) => expect(el.closest('.toolbar')).not.toBeNull();
+
+  render(<PermissionsTab />);
+  await screen.findByText('observations:submit');
+  inToolbar(screen.getByLabelText(/^Name/));
+  inToolbar(screen.getByRole('button', { name: 'Create…' }));
+  cleanup();
+
+  render(<RolesTab />);
+  await screen.findByText('Observers');
+  inToolbar(screen.getByLabelText(/^Name/));
+  inToolbar(screen.getByRole('button', { name: 'Create…' }));
+  cleanup();
+
+  render(<UsersTab />);
+  inToolbar(screen.getByLabelText('Search by email'));
+  inToolbar(screen.getByRole('button', { name: 'Search' }));
+  cleanup();
+
+  render(<AuditTab />);
+  inToolbar(screen.getByLabelText('Month'));
+  cleanup();
 });

@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
-import { useId, useState, type FormEvent, type ReactNode } from 'react';
+import { useId, useState, type FormEvent } from 'react';
 import { Link } from 'react-router';
 import { COUNTRY_OPTIONS } from './countries';
 import type { Draft } from './formState';
 import {
   INSTITUTION_KINDS, LIMITS, OBSERVATION_KINDS, POSITIONS, RESEARCH_AREAS, validateApplication,
   type FieldErrors,
-} from './rules';
+} from '../../../shared/researcher-application';
 import { RESEARCHER_NOTICE } from '../legal/researcherNotice';
+import { CheckField, Field, FieldGroup, Group, Stack } from '../ui';
 
 const MESSAGES: Record<string, string> = {
   required: 'This is required.',
@@ -38,30 +39,7 @@ export interface Props {
   error: string | null;
 }
 
-/** The text of a field, its observer marker and hint, and its error, linked with aria-describedby. */
-function Field({
-  id, label, observer, hint, error, count, children,
-}: {
-  id: string; label: string; observer?: boolean; hint?: string; error?: string; count?: ReactNode; children: ReactNode;
-}) {
-  return (
-    <div className="field">
-      <label htmlFor={id}>
-        {label}
-        {observer && <Eye />}
-      </label>
-      {children}
-      {hint && <span id={`${id}-hint`} className="hint">{hint}</span>}
-      {count}
-      {error && <span id={`${id}-error`} className="error" role="alert">{error}</span>}
-    </div>
-  );
-}
-
-const Eye = () => <span className="eye" title="Shown to observers"> <span aria-hidden="true">👁</span><span className="sr-only"> (shown to observers)</span></span>;
-
-const describedBy = (id: string, hint: boolean, error: boolean) =>
-  [hint ? `${id}-hint` : '', error ? `${id}-error` : ''].filter(Boolean).join(' ') || undefined;
+const Eye = () => <span className="eye" title="Shown to observers"><span aria-hidden="true">👁</span><span className="sr-only"> (shown to observers)</span></span>;
 
 export default function ApplicationForm(p: Props) {
   const uid = useId();
@@ -87,35 +65,39 @@ export default function ApplicationForm(p: Props) {
   const toggle = (key: 'researchAreas' | 'observationKinds', value: string) =>
     set(key, d[key].includes(value) ? d[key].filter((v) => v !== value) : [...d[key], value]);
 
+  const err = (key: keyof FieldErrors) => (errors[key] ? errorMessage(key, errors[key]!) : undefined);
+
   const text = (key: keyof Draft & string, label: string, o: { observer?: boolean; max?: number; hint?: string; type?: string; autoComplete?: string; labelText?: string } = {}) => (
-    <Field id={id(key)} label={o.labelText ?? label} observer={o.observer} hint={o.hint} error={errors[key as keyof FieldErrors] && errorMessage(key, errors[key as keyof FieldErrors]!)}>
+    <Field id={id(key)} label={o.labelText ?? label} marker={o.observer && <Eye />} hint={o.hint} error={err(key as keyof FieldErrors)}>
       <input
-        id={id(key)} type={o.type ?? 'text'} value={d[key] as string} maxLength={o.max} autoComplete={o.autoComplete ?? 'off'}
-        aria-invalid={errors[key as keyof FieldErrors] ? true : undefined}
-        aria-describedby={describedBy(id(key), !!o.hint, !!errors[key as keyof FieldErrors])}
+        type={o.type ?? 'text'} value={d[key] as string} maxLength={o.max} autoComplete={o.autoComplete ?? 'off'}
         onChange={(e) => set(key, e.target.value as never)}
       />
     </Field>
   );
 
-  const area = (key: 'nearTermGoals' | 'longTermGoals' | 'notesForReviewers', label: string, max: number, o: { observer?: boolean; hint?: string }) => (
-    <Field
-      id={id(key)} label={label} observer={o.observer} hint={o.hint}
-      error={errors[key] && errorMessage(key, errors[key]!)}
-      count={<span className="hint count" aria-live="off">{d[key].length} / {max}</span>}
-    >
-      <textarea
-        id={id(key)} rows={5} value={d[key]}
-        aria-invalid={errors[key] ? true : undefined}
-        aria-describedby={describedBy(id(key), !!o.hint, !!errors[key])}
-        onChange={(e) => set(key, e.target.value)}
-      />
+  const select = (key: 'institutionKind' | 'country' | 'position', label: string, options: [string, string][], autoComplete?: string) => (
+    <Field id={id(key)} label={label} marker={<Eye />} error={err(key)}>
+      <select value={d[key]} autoComplete={autoComplete} onChange={(e) => set(key, e.target.value)}>
+        <option value="">Choose…</option>
+        {options.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+      </select>
     </Field>
   );
 
-  const choices = (key: 'researchAreas' | 'observationKinds', legend: string, options: Record<string, string>, observer: boolean, required: boolean) => (
-    <fieldset className="choices" aria-describedby={errors[key] ? id(`${key}-error`) : undefined}>
-      <legend>{legend}{required && <span className="hint"> (choose at least one)</span>}{observer && <Eye />}</legend>
+  const area = (key: 'nearTermGoals' | 'longTermGoals' | 'notesForReviewers', label: string, max: number, o: { observer?: boolean; hint?: string }) => (
+    <Field
+      id={id(key)} label={label} marker={o.observer && <Eye />} hint={o.hint} error={err(key)}
+      count={<span className="field-hint count" aria-live="off">{d[key].length} / {max}</span>}
+    >
+      <textarea rows={5} value={d[key]} onChange={(e) => set(key, e.target.value)} />
+    </Field>
+  );
+
+  const choices = (key: 'researchAreas' | 'observationKinds', legend: string, options: Record<string, string>, required: boolean) => (
+    <FieldGroup
+      id={id(key)} legend={<>{legend}{required && <span className="field-hint"> (choose at least one)</span>}</>} marker={<Eye />} error={err(key)}
+    >
       <div className="choice-grid">
         {Object.entries(options).map(([value, label]) => (
           <label key={value} className="checkbox">
@@ -124,8 +106,7 @@ export default function ApplicationForm(p: Props) {
           </label>
         ))}
       </div>
-      {errors[key] && <span id={id(`${key}-error`)} className="error" role="alert">{errorMessage(key, errors[key]!)}</span>}
-    </fieldset>
+    </FieldGroup>
   );
 
   const submit = (e: FormEvent) => {
@@ -149,113 +130,88 @@ export default function ApplicationForm(p: Props) {
   const linkErr = errors.links && errorMessage('links', errors.links);
 
   return (
-    <form className="form application-form" onSubmit={submit} noValidate>
-      <p className="legend" role="note">
-        <Eye /> <strong>= shown to observers matched to your requests; never listed publicly.</strong>
-      </p>
+    <form className="application-form" onSubmit={submit} noValidate>
+      <Stack gap={5}>
+        <p className="legend" role="note">
+          <Eye /> <strong>= shown to observers matched to your requests; never listed publicly.</strong>
+        </p>
 
-      <fieldset className="panel">
-        <legend><h2>About your institution</h2></legend>
-        <div className="readonly">
-          <p><strong>Name:</strong> {p.name}</p>
-          <p><strong>Account email:</strong> {p.email}</p>
-          <p className="hint">Change these on your <Link to="/profile">profile</Link>. Your email is not shown to observers.</p>
-        </div>
-        <Field id={id('institutionKind')} label="Kind of institution" observer error={errors.institutionKind && errorMessage('institutionKind', errors.institutionKind)}>
-          <select
-            id={id('institutionKind')} value={d.institutionKind} aria-invalid={errors.institutionKind ? true : undefined}
-            aria-describedby={describedBy(id('institutionKind'), false, !!errors.institutionKind)}
-            onChange={(e) => set('institutionKind', e.target.value)}
+        <Group title="About your institution">
+          <div className="readonly">
+            <p><strong>Name:</strong> {p.name}</p>
+            <p><strong>Account email:</strong> {p.email}</p>
+            <p className="field-hint">Change these on your <Link to="/profile">profile</Link>. Your email is not shown to observers.</p>
+          </div>
+          {select('institutionKind', 'Kind of institution', Object.entries(INSTITUTION_KINDS))}
+          {text('institution', 'Institution or organisation', {
+            observer: true, max: LIMITS.institution,
+            labelText: independent ? 'Affiliation, if any' : 'Institution or organisation',
+          })}
+          {select('country', 'Country', COUNTRY_OPTIONS, 'country')}
+          {text('department', 'Department, group or project (optional)', { observer: true, max: LIMITS.department })}
+          {text('institutionWebsite', 'Institution website (optional)', { observer: true, max: LIMITS.url, type: 'url', hint: 'Starts with https://' })}
+        </Group>
+
+        <Group title="About you">
+          {select('position', 'Position', Object.entries(POSITIONS))}
+          {text('title', "Title, as you'd like it shown (optional)", { observer: true, max: LIMITS.title })}
+          {text('orcid', 'ORCID iD (optional, recommended)', { observer: true, max: 19, hint: 'For example 0000-0002-1825-0097' })}
+          {text('supervisor', 'Supervisor or PI (optional)', {
+            max: LIMITS.supervisor,
+            hint: 'Name only, no email. Shown to reviewers only; for students.',
+          })}
+          <FieldGroup
+            id={id('links')} legend={`Links to your work (optional, up to ${LIMITS.links})`} marker={<Eye />} error={linkErr}
+            hint="Publications (ADS, arXiv), a lab or personal page, or an AAVSO, MPC or BAA observer page. Each starts with https://"
           >
-            <option value="">Choose…</option>
-            {Object.entries(INSTITUTION_KINDS).map(([v, l]) => <option key={v} value={v}>{l}</option>)}
-          </select>
-        </Field>
-        {text('institution', 'Institution or organisation', {
-          observer: true, max: LIMITS.institution,
-          labelText: independent ? 'Affiliation, if any' : 'Institution or organisation',
-        })}
-        <Field id={id('country')} label="Country" observer error={errors.country && errorMessage('country', errors.country)}>
-          <select
-            id={id('country')} value={d.country} autoComplete="country" aria-invalid={errors.country ? true : undefined}
-            aria-describedby={describedBy(id('country'), false, !!errors.country)}
-            onChange={(e) => set('country', e.target.value)}
-          >
-            <option value="">Choose…</option>
-            {COUNTRY_OPTIONS.map(([c, n]) => <option key={c} value={c}>{n}</option>)}
-          </select>
-        </Field>
-        {text('department', 'Department, group or project (optional)', { observer: true, max: LIMITS.department })}
-        {text('institutionWebsite', 'Institution website (optional)', { observer: true, max: LIMITS.url, type: 'url', hint: 'Starts with https://' })}
-      </fieldset>
+            <Stack gap={1}>
+              {[0, 1, 2].map((i) => (
+                <input
+                  key={i} type="url" aria-label={`Link ${i + 1} to your work`} value={d.links[i]} maxLength={LIMITS.url} autoComplete="off"
+                  aria-invalid={linkErr ? true : undefined}
+                  onChange={(e) => {
+                    const links = [...d.links] as Draft['links'];
+                    links[i] = e.target.value;
+                    set('links', links);
+                  }}
+                />
+              ))}
+            </Stack>
+          </FieldGroup>
+        </Group>
 
-      <fieldset className="panel">
-        <legend><h2>About you</h2></legend>
-        <Field id={id('position')} label="Position" observer error={errors.position && errorMessage('position', errors.position)}>
-          <select
-            id={id('position')} value={d.position} aria-invalid={errors.position ? true : undefined}
-            aria-describedby={describedBy(id('position'), false, !!errors.position)}
-            onChange={(e) => set('position', e.target.value)}
-          >
-            <option value="">Choose…</option>
-            {Object.entries(POSITIONS).map(([v, l]) => <option key={v} value={v}>{l}</option>)}
-          </select>
-        </Field>
-        {text('title', "Title, as you'd like it shown (optional)", { observer: true, max: LIMITS.title })}
-        {text('orcid', 'ORCID iD (optional, recommended)', { observer: true, max: 19, hint: 'For example 0000-0002-1825-0097' })}
-        {text('supervisor', 'Supervisor or PI (optional)', {
-          max: LIMITS.supervisor,
-          hint: 'Name only, no email. Shown to reviewers only; for students.',
-        })}
-        <fieldset className="choices" aria-describedby={linkErr ? id('links-error') : undefined}>
-          <legend>Links to your work (optional, up to {LIMITS.links}) <Eye /></legend>
-          <p className="hint">Publications (ADS, arXiv), a lab or personal page, or an AAVSO, MPC or BAA observer page. Each starts with https://</p>
-          {[0, 1, 2].map((i) => (
-            <input
-              key={i} type="url" aria-label={`Link ${i + 1} to your work`} value={d.links[i]} maxLength={LIMITS.url} autoComplete="off"
-              aria-invalid={linkErr ? true : undefined}
-              onChange={(e) => {
-                const links = [...d.links] as Draft['links'];
-                links[i] = e.target.value;
-                set('links', links);
-              }}
-            />
-          ))}
-          {linkErr && <span id={id('links-error')} className="error" role="alert">{linkErr}</span>}
-        </fieldset>
-      </fieldset>
+        <Group title="Your research">
+          {choices('researchAreas', 'Research areas', RESEARCH_AREAS, true)}
+          {area('nearTermGoals', 'Near-term goals: what would you like to observe in the next 6–12 months, and why?', LIMITS.nearTermGoals, {
+            observer: true, hint: `At least ${LIMITS.nearTermGoalsMin} characters.`,
+          })}
+          {area('longTermGoals', 'Long-term goals: where is this work heading?', LIMITS.longTermGoals, { observer: true })}
+          {choices('observationKinds', 'Kinds of observations you expect to request (optional)', OBSERVATION_KINDS, false)}
+          {area('notesForReviewers', 'Anything else reviewers should know (optional)', LIMITS.notesForReviewers, {
+            hint: 'Shown to reviewers only.',
+          })}
+        </Group>
 
-      <fieldset className="panel">
-        <legend><h2>Your research</h2></legend>
-        {choices('researchAreas', 'Research areas', RESEARCH_AREAS, true, true)}
-        {area('nearTermGoals', 'Near-term goals: what would you like to observe in the next 6–12 months, and why?', LIMITS.nearTermGoals, {
-          observer: true, hint: `At least ${LIMITS.nearTermGoalsMin} characters.`,
-        })}
-        {area('longTermGoals', 'Long-term goals: where is this work heading?', LIMITS.longTermGoals, { observer: true })}
-        {choices('observationKinds', 'Kinds of observations you expect to request (optional)', OBSERVATION_KINDS, true, false)}
-        {area('notesForReviewers', 'Anything else reviewers should know (optional)', LIMITS.notesForReviewers, {
-          hint: 'Shown to reviewers only.',
-        })}
-      </fieldset>
-
-      <fieldset className="panel">
-        <legend><h2>Accept and submit</h2></legend>
-        <label className="checkbox">
-          <input id={id('accept')} type="checkbox" checked={accepted} onChange={(e) => setAccepted(e.target.checked)} />
-          <span>
-            I have read and accept the{' '}
-            <a href="/privacy/researchers" target="_blank" rel="noopener noreferrer">Researcher Privacy Notice<span className="sr-only"> (opens in a new tab)</span></a>{' '}
-            <span className="hint">(version {RESEARCHER_NOTICE.version})</span>
-          </span>
-        </label>
-        <label className="checkbox">
-          <input type="checkbox" checked={accurate} onChange={(e) => setAccurate(e.target.checked)} />
-          <span>The information above is accurate, and I'm applying on my own behalf.</span>
-        </label>
-        {checkErr && <p className="error" role="alert">{checkErr}</p>}
-        {p.error && <p className="error" role="alert">{p.error}</p>}
-        <button className="button" type="submit" disabled={p.busy}>{p.busy ? 'Sending…' : p.submitLabel}</button>
-      </fieldset>
+        <Group
+          title="Accept and submit"
+          actions={<button className="button" type="submit" disabled={p.busy}>{p.busy ? 'Sending…' : p.submitLabel}</button>}
+        >
+          <CheckField label={
+            <>
+              I have read and accept the{' '}
+              <a href="/privacy/researchers" target="_blank" rel="noopener noreferrer">Researcher Privacy Notice<span className="sr-only"> (opens in a new tab)</span></a>{' '}
+              <span className="field-hint">(version {RESEARCHER_NOTICE.version})</span>
+            </>
+          }>
+            <input id={id('accept')} type="checkbox" checked={accepted} onChange={(e) => setAccepted(e.target.checked)} />
+          </CheckField>
+          <CheckField label="The information above is accurate, and I'm applying on my own behalf.">
+            <input type="checkbox" checked={accurate} onChange={(e) => setAccurate(e.target.checked)} />
+          </CheckField>
+          {checkErr && <p className="error" role="alert">{checkErr}</p>}
+          {p.error && <p className="error" role="alert">{p.error}</p>}
+        </Group>
+      </Stack>
     </form>
   );
 }

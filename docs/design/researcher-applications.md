@@ -105,6 +105,7 @@ Reviewers (`researchers:review`):
 | `GET /api/researcher-applications?status=&cursor=` | queue: pending first, oldest first, paginated |
 | `GET /api/researcher-applications/{id}` | one application with its versions and decisions, the applicant's earlier applications, and account facts: account age, email verified, MFA on, sign-in method |
 | `POST /api/researcher-applications/{id}/decision` | `{ decision: 'approve' }` or `{ decision: 'reject', resubmission: 'edit' \| 'after_days' \| 'banned', days?, message?, note? }` |
+| `POST /api/researcher-applications/{id}/email-preview` | the email a drafted decision would send (body as for `decision`; `version` and `note` not needed): `{ subject, text }`, rendered by the API's email template; no side effects (T-051) |
 | `PUT /api/researcher-applications/{id}/resubmission` | change a rejected application's resubmission option (`{ resubmission, days?, note? }`) |
 
 Rules:

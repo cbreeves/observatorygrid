@@ -18,7 +18,7 @@ App screens are compact and consistent, in the spirit of VMware's Clarity design
 
 ## 3. Decisions
 
-1. **Desktop only for now.** The target is 1280px and wider; layouts may assume at least 1024px. There's no work on narrow screens. Existing narrow-screen media queries may be deleted when their area is reworked.
+1. **Desktop only for now.** Pages use the desktop width (`--page-w`, 64rem); a narrow single-column container (the old `.page { max-width: 34rem }`) is a mobile pattern and isn't used. Added 2026-12-09 after the T-040 review found the application form squeezed to 544px. The target is 1280px and wider; layouts may assume at least 1024px. There's no work on narrow screens. Existing narrow-screen media queries may be deleted when their area is reworked.
 2. **Label-left forms.** The label goes in a fixed column, with the control beside it.
 3. **Reading pages (blog, legal) are a little more compact too:** 15px text with a 1.6 line height (was 16px with 1.7).
 4. **Stylelint enforces the tokens** (§6).
@@ -41,9 +41,13 @@ All defined in `site/src/styles/tokens.css`. They are the only place raw lengths
 | `--control-h` | 28px | inputs, selects, buttons |
 | `--control-h-sm` | 24px | row actions in tables |
 | `--row-h` | 32px | table rows, nav items, tabs |
-| `--label-w` | 11rem | the label column of a form |
+| `--label-w` | 15.5rem (11rem until the T-040 review: about 40% wider) | the label column of a form |
 | `--control-w` | 28rem | default width of text inputs (textareas may span the row) |
 | `--radius` | 3px | controls, panels, dialogs |
+| `--page-w` | 64rem | the content width of every app page (`.page`, admin, `/researcher`, profile) |
+| `--form-w` | label + gap + control (about 44rem) | pages that are a single form column (sign-in, registration) |
+| `--read-w` | 72ch | blog posts, legal pages, landing |
+| `--dialog-w` | 32rem | dialogs |
 | `--topbar-h` / `--sidebar-w` | 48px / 14rem | app shell (were 56px / 18rem) |
 
 Colours stay as they are (`--bg`, `--text`, `--accent` and the rest) and move into `tokens.css` unchanged.
@@ -81,7 +85,7 @@ Buttons that act on a group are always in that group's footer, never placed afte
 
 ## 6. Guardrails
 
-- **Stylelint** (`stylelint` and `stylelint-config-standard`, both MIT) runs on `site/src/**/*.css` in `tools/check.sh` (the `site` area) and `tools/ci.sh`. Its built-in `declaration-property-value-allowed-list` allows only `0`, `auto`, `var(--space-*)` (also negated, or inside `calc()`) for `margin*`, `padding*`, `gap`, `row-gap`, `column-gap`, and only `var(--font-*)` or `inherit` for `font-size`. `tokens.css` is exempt. Any other exception needs a `stylelint-disable-next-line` comment that gives the reason.
+- **Stylelint** (`stylelint` and `stylelint-config-standard`, both MIT) runs on `site/src/**/*.css` in `tools/check.sh` (the `site` area) and `tools/ci.sh`. Its built-in `declaration-property-value-allowed-list` allows only `0`, `auto`, `var(--space-*)` (also negated, or inside `calc()`) for `margin*`, `padding*`, `gap`, `row-gap`, `column-gap`, only `var(--font-*)` or `inherit` for `font-size`, and only the width tokens, `100%` or `none` for `max-width`. `tokens.css` is exempt. Any other exception needs a `stylelint-disable-next-line` comment that gives the reason.
 - **No inline spacing:** a site test fails if a `.tsx` file passes margin, padding, gap or font size through `style={{…}}`.
 - **UI gallery:** in development builds only, `/dev/ui` shows every primitive and state (field with marker, hint and error; groups with actions; toolbar with table; dialog; buttons). The production bundle doesn't include it. It's the reference for reviews and for ticket sessions.
 - **CLAUDE.md** gains one line under Code style: site UI follows `docs/design/ui.md`, and stylelint enforces the tokens.
@@ -114,3 +118,7 @@ site/src/styles/
 | T-038 | Admin tabs onto the primitives (Permissions, Roles, Users, Routes, Features, Audit, Researchers) | T-036 | `admin.css` and `site/src/admin/*` except Usage |
 | T-039 | Shell, `/researcher` views, Usage tab, reading pages | T-036 | `shell.css`, `usage.css`, `researcher.css`, `content.css` |
 | T-040 | Review the UI against this document (human) | T-037, T-038, T-039 | — |
+
+## Help and keyboard
+
+Tips (`Tip`, glossary), the help panel and center, and the keyboard and focus rules are designed in `docs/design/help.md` (§3–§5); T-087 copies the keyboard rules into this document.

@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { apiFetch } from '../auth/api';
+import { Cluster } from '../ui';
 
 const LABELS: Record<string, string> = {
   google: 'Continue with Google',
@@ -20,11 +21,13 @@ export default function SocialButtons() {
   if (providers.length === 0) return null;
   return (
     <div className="social">
-      {providers.map((p) => (
-        <a key={p} href={`/api/auth/social/${p}`} className={`button social-${p}`}>
-          {LABELS[p]}
-        </a>
-      ))}
+      <Cluster gap={2}>
+        {providers.map((p) => (
+          <a key={p} href={`/api/auth/social/${p}`} className={`button social-${p}`}>
+            {LABELS[p]}
+          </a>
+        ))}
+      </Cluster>
       <p className="divider"><span>or use your email</span></p>
     </div>
   );

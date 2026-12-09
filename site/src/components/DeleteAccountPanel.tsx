@@ -2,6 +2,7 @@ import { useState, type FormEvent } from 'react';
 import { useNavigate } from 'react-router';
 import { ApiError, apiFetch, type Profile } from '../auth/api';
 import { useAuth } from '../auth/AuthContext';
+import { Field, Group } from '../ui';
 
 /** Permanent account deletion. Uses the session cookie, like the MFA controls. */
 export default function DeleteAccountPanel({ profile }: { profile: Profile }) {
@@ -43,49 +44,64 @@ export default function DeleteAccountPanel({ profile }: { profile: Profile }) {
     setError(null);
   };
 
+  const intro = (
+    <p>
+      Permanently delete your account, profile, and email subscription, and sign out everywhere. This cannot be
+      undone. Your account is removed immediately; copies in encrypted backups and logs are removed within 30
+      days.
+    </p>
+  );
+
+  if (!open) {
+    return (
+      <Group
+        title="Delete account"
+        tone="danger"
+        actions={
+          <button className="button button-danger" type="button" onClick={() => setOpen(true)}>
+            Delete my account…
+          </button>
+        }
+      >
+        {intro}
+      </Group>
+    );
+  }
+
   return (
-    <section className="panel panel-danger">
-      <h2>Delete account</h2>
-      <p>
-        Permanently delete your account, profile, and email subscription, and sign out everywhere. This cannot be
-        undone. Your account is removed immediately; copies in encrypted backups and logs are removed within 30
-        days.
-      </p>
-      {!open ? (
-        <button className="button button-danger" type="button" onClick={() => setOpen(true)}>
-          Delete my account…
-        </button>
-      ) : (
-        <form className="form" onSubmit={submit}>
-          <label>
-            Type <strong>{profile.email}</strong> to confirm
-            <input required autoComplete="off" spellCheck={false} value={confirmEmail}
-              onChange={(e) => setConfirmEmail(e.target.value)} />
-          </label>
-          {passwordAccount && (
-            <label>
-              Password
-              <input required type="password" autoComplete="current-password" value={password}
-                onChange={(e) => setPassword(e.target.value)} />
-            </label>
-          )}
-          {passwordAccount && profile.mfaEnabled && (
-            <label>
-              Authentication code
-              <input required inputMode="numeric" autoComplete="one-time-code" pattern="[0-9 ]{6,7}" maxLength={7}
-                value={code} onChange={(e) => setCode(e.target.value)} />
-            </label>
-          )}
-          {error && <p className="error" role="alert">{error}</p>}
-          <div className="actions">
+    <form onSubmit={submit}>
+      <Group
+        title="Delete account"
+        tone="danger"
+        actions={
+          <>
             <button className="button button-danger" type="submit"
               disabled={busy || confirmEmail.trim().toLowerCase() !== profile.email.toLowerCase()}>
               {busy ? 'Deleting…' : 'Delete my account'}
             </button>
             <button className="button button-quiet" type="button" onClick={cancel} disabled={busy}>Cancel</button>
-          </div>
-        </form>
-      )}
-    </section>
+          </>
+        }
+      >
+        {intro}
+        <Field id="delete-confirm-email" label={<>Type <strong>{profile.email}</strong> to confirm</>}>
+          <input required autoComplete="off" spellCheck={false} value={confirmEmail}
+            onChange={(e) => setConfirmEmail(e.target.value)} />
+        </Field>
+        {passwordAccount && (
+          <Field id="delete-password" label="Password">
+            <input required type="password" autoComplete="current-password" value={password}
+              onChange={(e) => setPassword(e.target.value)} />
+          </Field>
+        )}
+        {passwordAccount && profile.mfaEnabled && (
+          <Field id="delete-code" label="Authentication code">
+            <input required inputMode="numeric" autoComplete="one-time-code" pattern="[0-9 ]{6,7}" maxLength={7}
+              value={code} onChange={(e) => setCode(e.target.value)} />
+          </Field>
+        )}
+        {error && <p className="error" role="alert">{error}</p>}
+      </Group>
+    </form>
   );
 }

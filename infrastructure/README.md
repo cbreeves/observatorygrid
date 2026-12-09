@@ -29,7 +29,7 @@ script.
 | --- | --- |
 | `--dry-run` | Print the commands that would change anything (deploys, uploads, local builds) without running them. Read-only lookups still run. |
 | `--review` | Create each change set without executing it (`--no-execute-changeset`), for review in the console. |
-| `--admin-email` | The user `authz-bootstrap` makes an admin (required for that step; it does not support `--review`). |
+| `--admin-email` | The user `authz-bootstrap` makes an admin (required for that step; it does not support `--review`, and neither does `authz-uses`). |
 | `--wait` | Wait for SES verification (up to `--wait-minutes`, default 30). |
 
 `python3 infrastructure/deploy.py lint` validates the templates with `cfn-lint`,
@@ -217,16 +217,42 @@ and says what to do. It reads the table name from the API stack's
    `PERM#researchers:review` with the role grant `admin → researchers:review`,
    and the four applicant routes `GET`, `POST` and `PUT /api/researcher/application`
    and `POST /api/researcher/application/withdraw` → `authenticated`, and the
-   four review routes `GET /api/researcher-applications`,
+   five review routes `GET /api/researcher-applications`,
    `GET /api/researcher-applications/{id}`,
-   `POST /api/researcher-applications/{id}/decision` and
+   `POST /api/researcher-applications/{id}/decision`,
+   `POST /api/researcher-applications/{id}/email-preview` and
    `PUT /api/researcher-applications/{id}/resubmission` → `researchers:review`
    (`docs/design/researcher-applications.md` §4, §5);
 3. adds the user to `admin`, sets their `tokensValidAfter` to now, writes an
-   audit entry (actor `bootstrap`) and increments `CONFIG/VERSION`.
+   audit entry (actor `bootstrap`) and increments `CONFIG/VERSION`;
+4. recounts each permission's uses, as `authz-uses` does (below). The
+   permissions it puts carry their count already (`uses`); this step counts
+   the grants it added to a table that had them.
 
 A second run changes nothing except a new audit entry, the version, and
 `tokensValidAfter`. Design: `docs/design/authorization.md` §6.
+
+#### Use counts (`authz-uses`)
+
+```sh
+python3 infrastructure/deploy.py authz-uses
+```
+
+Every permission item (`PERM#<name>` / `META`) keeps `uses`: the number of
+role grants, direct grants and route requirements that name it. The admin API
+moves it in the same transaction as each of those changes, and retires a
+permission only while it is 0 (`docs/design/authorization.md` §5). This step
+sets it from the data: a strongly consistent `scan` of the permissions, then
+one of the grants and route requirements, then a conditional `update-item`
+(`SET #uses = :n`, only if `uses` is still what was read) for each count that
+is wrong. If an admin changes a permission's uses meanwhile, it counts again.
+It is idempotent and safe to run while the admin API is in use; `--dry-run`
+prints what it would do and runs nothing (not even the scans).
+
+Run it once after the `api` deploy that introduces use counts (T-052), and
+whenever a retirement is refused with uses that no longer exist (for example
+after account erasure removed a deleted user's direct grants, which it does
+not count down).
 
 ### How sign-in and the encrypted tokens work
 
@@ -252,7 +278,10 @@ A second run changes nothing except a new audit entry, the version, and
   authorization data is seeded, every protected route, `/api/profile`
   included, is denied. The authorizer result is not cached by default
   (`AuthorizerCacheSeconds=0`). Raising it also requires adding
-  `$context.routeKey` to the authorizer's identity sources.
+  `$context.routeKey` to the authorizer's identity sources. A feature-flag or
+  route-requirement change takes that cache TTL plus about 10 s (each function
+  instance re-checks the configuration version at most every 10 s) to reach a
+  signed-in caller.
 - State-changing auth routes require an `x-og-request` header and a matching
   `Origin`, on top of `SameSite=Lax`.
 - Two-factor authentication is optional TOTP (authenticator apps) for

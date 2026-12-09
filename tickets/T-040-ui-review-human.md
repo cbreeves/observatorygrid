@@ -2,7 +2,7 @@
 id: T-040
 title: Review the compact UI (human)
 milestone: M6 UI density
-status: todo
+status: done
 depends: [T-037, T-038, T-039]
 size: S
 human_input: required

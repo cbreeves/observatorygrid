@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import { useState, type FormEvent } from 'react';
 import { ApiError } from '../auth/api';
+import { Cluster, Stack, Toolbar } from '../ui';
 import { Code, ErrorNote, GuardedButton, plural, useAdmin, useConfirm, useLoad, type PermissionInfo } from './shared';
 
 /** The uses a refused retire reports, shown under the error. */
@@ -80,102 +81,100 @@ export default function PermissionsTab() {
 
   return (
     <section aria-labelledby="perm-h">
-      <h2 id="perm-h">Permissions</h2>
-      <ErrorNote error={list.error} />
-      {list.loading && !list.data && <p className="muted">Loading…</p>}
-      {list.data && (
-        <div className="table-wrap">
-          <table className="admin-table">
-            <thead>
-              <tr>
-                <th>Permission</th>
-                <th>Description</th>
-                <th>Used by</th>
-                <th>Actions</th>
-              </tr>
-            </thead>
-            <tbody>
-              {list.data.map((p) => (
-                <tr key={p.name}>
-                  <td>
-                    <Code>{p.name}</Code>
-                  </td>
-                  <td>
-                    {editing === p.name ? (
-                      <form
-                        className="form"
-                        onSubmit={(e) => {
-                          e.preventDefault();
-                          saveDescription(p);
-                        }}
-                      >
-                        <label>
-                          Description of {p.name}
-                          <input value={draft} onChange={(e) => setDraft(e.target.value)} maxLength={500} />
-                        </label>
-                        <div className="actions">
-                          <button className="button" type="submit" disabled={!draft.trim()}>
-                            Save…
-                          </button>
-                          <button className="button button-quiet" type="button" onClick={() => setEditing(null)}>
-                            Cancel
-                          </button>
-                        </div>
-                      </form>
-                    ) : (
-                      p.description
-                    )}
-                  </td>
-                  <td>
-                    {plural(p.usage.roles, 'role', 'roles')}, {plural(p.usage.users, 'user', 'users')}, {plural(p.usage.routes, 'route', 'routes')}
-                  </td>
-                  <td>
-                    <div className="admin-row-actions">
-                      <GuardedButton
-                        reason={p.name === 'authenticated' ? 'It is implicit and has no description to edit.' : null}
-                        onClick={() => {
-                          setEditing(p.name);
-                          setDraft(p.description);
-                        }}
-                        aria-label={`Edit description of ${p.name}`}
-                      >
-                        Edit
-                      </GuardedButton>
-                      <GuardedButton
-                        reason={p.reserved ? `“${p.name}” is built in.` : null}
-                        onClick={() => retire(p)}
-                        aria-label={`Retire ${p.name}`}
-                      >
-                        Retire
-                      </GuardedButton>
-                    </div>
-                  </td>
+      <Stack gap={5}>
+        <h2 id="perm-h">Permissions</h2>
+        <form onSubmit={create} aria-label="Create a permission">
+          <Toolbar>
+            <label className="toolbar-field">
+              Name
+              <input className="control" value={name} onChange={(e) => setName(e.target.value)} placeholder="observations:submit" maxLength={64} autoComplete="off" />
+            </label>
+            <label className="toolbar-field">
+              Description
+              <input className="control" value={description} onChange={(e) => setDescription(e.target.value)} maxLength={500} />
+            </label>
+            <button className="button" type="submit" disabled={!name.trim() || !description.trim()}>
+              Create…
+            </button>
+            <span className="hint">Lowercase, like <code>resource:action</code>.</span>
+          </Toolbar>
+        </form>
+        <ErrorNote error={list.error} />
+        {list.loading && !list.data && <p className="muted">Loading…</p>}
+        {list.data && (
+          <div className="table-scroll">
+            <table className="table">
+              <thead>
+                <tr>
+                  <th>Permission</th>
+                  <th>Description</th>
+                  <th>Used by</th>
+                  <th>Actions</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      )}
-
-      <form className="form admin-create" onSubmit={create}>
-        <h3>Create a permission</h3>
-        <label>
-          Name
-          <input value={name} onChange={(e) => setName(e.target.value)} placeholder="observations:submit" maxLength={64} autoComplete="off" />
-          <span className="hint">Lowercase, like <code>resource:action</code>.</span>
-        </label>
-        <label>
-          Description
-          <input value={description} onChange={(e) => setDescription(e.target.value)} maxLength={500} />
-        </label>
-        <div className="actions">
-          <button className="button" type="submit" disabled={!name.trim() || !description.trim()}>
-            Create…
-          </button>
-        </div>
-      </form>
+              </thead>
+              <tbody>
+                {list.data.map((p) => (
+                  <tr key={p.name}>
+                    <td>
+                      <Code>{p.name}</Code>
+                    </td>
+                    <td>
+                      {editing === p.name ? (
+                        <form
+                          onSubmit={(e) => {
+                            e.preventDefault();
+                            saveDescription(p);
+                          }}
+                        >
+                          <Cluster gap={2}>
+                            <label>
+                              <span className="visually-hidden">Description of {p.name}</span>
+                              <input className="control" value={draft} onChange={(e) => setDraft(e.target.value)} maxLength={500} />
+                            </label>
+                            <button className="button button-sm" type="submit" disabled={!draft.trim()}>
+                              Save…
+                            </button>
+                            <button className="button button-quiet button-sm" type="button" onClick={() => setEditing(null)}>
+                              Cancel
+                            </button>
+                          </Cluster>
+                        </form>
+                      ) : (
+                        p.description
+                      )}
+                    </td>
+                    <td>
+                      {plural(p.usage.roles, 'role', 'roles')}, {plural(p.usage.users, 'user', 'users')}, {plural(p.usage.routes, 'route', 'routes')}
+                    </td>
+                    <td>
+                      <Cluster gap={2}>
+                        <GuardedButton
+                          reason={p.name === 'authenticated' ? 'It is implicit and has no description to edit.' : null}
+                          onClick={() => {
+                            setEditing(p.name);
+                            setDraft(p.description);
+                          }}
+                          aria-label={`Edit description of ${p.name}`}
+                        >
+                          Edit
+                        </GuardedButton>
+                        <GuardedButton
+                          reason={p.reserved ? `“${p.name}” is built in.` : null}
+                          onClick={() => retire(p)}
+                          aria-label={`Retire ${p.name}`}
+                        >
+                          Retire
+                        </GuardedButton>
+                      </Cluster>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </Stack>
       {dialog}
     </section>
   );
 }
-

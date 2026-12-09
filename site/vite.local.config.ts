@@ -9,7 +9,7 @@
 // HTTPS (up.sh --https): OG_LOCAL_HTTPS_CERT and OG_LOCAL_HTTPS_KEY name the mkcert files.
 import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { defineConfig } from 'vite';
+import { defineConfig, searchForWorkspaceRoot } from 'vite';
 import react from '@vitejs/plugin-react';
 
 const csp = resolve(__dirname, '../local-infra/.generated/csp.json');
@@ -27,6 +27,8 @@ const serve = {
   https,
   headers,
   proxy: { '/api': { target: 'http://127.0.0.1:3000', changeOrigin: false } },
+  // ../shared: plain TypeScript shared with the API (imported by relative path).
+  fs: { allow: [searchForWorkspaceRoot(process.cwd()), resolve(__dirname, '../shared')] },
 };
 
 export default defineConfig({

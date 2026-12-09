@@ -58,9 +58,17 @@ class Plan(unittest.TestCase):
     def test_authz_seeds_are_deploy_bootstrap_plus_the_reviewer_role(self):
         bootstrap = deploy.bootstrap_authz_items(AT, self.admin_routes, actor=seed.SEED_ACTOR)
         planned = [w["item"] for w in self.plan["authz"]]
-        self.assertEqual(planned[:len(bootstrap)], bootstrap, "the same items AWS gets, in the same order")
+        # The same items AWS gets, in the same order; only the use counts differ, by the extra grant.
+        def without_uses(items):
+            return [{k: v for k, v in i.items() if k != "uses"} for i in items]
+        self.assertEqual(without_uses(planned[:len(bootstrap)]), without_uses(bootstrap))
         extra = {self.key(i) for i in planned[len(bootstrap):]}
         self.assertEqual(extra, {("ROLE#reviewer", "PERM#researchers:review")})
+        uses = {self.key(i)[0]: int(i["uses"]["N"]) for i in planned if self.key(i)[0].startswith("PERM#")}
+        aws_uses = {self.key(i)[0]: int(i["uses"]["N"]) for i in bootstrap if self.key(i)[0].startswith("PERM#")}
+        self.assertEqual(uses, {**aws_uses, "PERM#researchers:review": aws_uses["PERM#researchers:review"] + 1})
+        self.assertEqual(uses, {f"PERM#{p}": n for p, n in deploy.permission_uses(planned).items()
+                                if f"PERM#{p}" in uses})
         keys = [self.key(i) for i in planned]
         self.assertEqual(len(keys), len(set(keys)), "no item twice")
         # The bootstrap's own data: every permission, grant and route requirement is there.
@@ -162,7 +170,7 @@ class Plan(unittest.TestCase):
         self.assertTrue(0 < len(f["longTermGoals"]) <= 1500)
         self.assertLessEqual(len(f["institution"]), 150)
         self.assertLessEqual(len(f["links"]), 3)
-        rules = (ROOT / "api" / "src" / "lib" / "researcher-application.ts").read_text()
+        rules = (ROOT / "shared" / "researcher-application.ts").read_text()
         for key in (f["institutionKind"], f["position"], *f["researchAreas"], *f["observationKinds"]):
             self.assertRegex(rules, rf"\n  {key}: '", key)
         self.assertIn(f" {f['country']} ", rules)

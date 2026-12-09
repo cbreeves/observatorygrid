@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Shapes of the review API (api/src/lib/researcher-review.ts) and the pure helpers of the Researchers tab.
-import { OBSERVER_FIELDS, type ApplicationForm } from '../researcher/rules';
+import { OBSERVER_FIELDS, type ApplicationForm } from '../../../shared/researcher-application';
 
 export type Status = 'pending' | 'approved' | 'rejected' | 'withdrawn';
 export type StoredResubmission = { option: 'edit' } | { option: 'after'; after: string } | { option: 'banned' };
@@ -88,38 +88,11 @@ export function storedTermsText(r: StoredResubmission | null): string {
   return `may apply again from ${dateText(Date.parse(r.after))}`;
 }
 
-/**
- * The email the applicant gets; mirrors api/src/lib/researcher-email.ts (T-019), whose wording
- * researchers.test.tsx checks this copy against.
- */
-export function emailPreview(opts: {
-  decision: 'approve' | 'reject';
-  name: string;
-  origin: string;
-  choice: ResubmissionChoice;
-  days: number;
-  message: string;
-  now: number;
-}): { subject: string; text: string } {
-  const link = `${opts.origin.replace(/\/+$/, '')}/researcher`;
-  const hello = opts.name ? `Hello ${opts.name},` : 'Hello,';
-  const footer = 'You receive this email because of an action on your ObservatoryGrid account.';
-  if (opts.decision === 'approve') {
-    return {
-      subject: 'Your researcher application was approved',
-      text: [hello, '', 'Your researcher application on ObservatoryGrid has been approved.', 'You now have the researcher role. Visit the link below to get started:', '', link, '', footer].join('\n') + '\n',
-    };
-  }
-  const message = opts.message.trim();
-  const next =
-    opts.choice === 'edit'
-      ? ['You can edit your application and resubmit it:', '', link]
-      : opts.choice === 'banned'
-        ? ["You can't submit further applications.", '', `Your application and its status stay visible at ${link}`]
-        : [`You can apply again from ${new Date(opts.now + opts.days * 86_400_000).toISOString().slice(0, 10)}:`, '', link];
-  return {
-    subject: 'Your researcher application was not approved',
-    text:
-      [hello, '', 'Your researcher application on ObservatoryGrid was not approved.', '', ...(message ? ['The reviewer wrote:', '', message, ''] : []), ...next, '', footer].join('\n') + '\n',
-  };
+/** What `POST /api/researcher-applications/{id}/email-preview` answers: the email a drafted decision would send. */
+export interface EmailPreview {
+  subject: string;
+  text: string;
 }
+
+/** Milliseconds the Researchers tab waits after the last change to the draft before asking for its email preview. */
+export const PREVIEW_DELAY_MS = 300;

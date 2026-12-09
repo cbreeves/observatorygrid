@@ -1,8 +1,9 @@
 // Researcher applications, review routes (docs/design/researcher-applications.md
-// §3, §5): the queue, one application in full, approve or reject, and changing a
-// rejection's resubmission terms. Served by ResearcherFunction next to the
-// applicant routes. Every route requires `researchers:review` in code (the
-// route's `auth`), on top of the authorizer's route map.
+// §3, §5): the queue, one application in full, approve or reject, the preview of
+// a decision's email, and changing a rejection's resubmission terms. Served by
+// ResearcherFunction next to the applicant routes. Every route requires
+// `researchers:review` in code (the route's `auth`), on top of the authorizer's
+// route map.
 //
 // Rules:
 // - Decisions are conditional on the application's status and version, so two
@@ -39,8 +40,9 @@ import { auditOrUndo, retried, type Sleep } from './audit-guard.ts';
 import type { AuthzStore, DocClient, TransactItem } from './authz.ts';
 import { HttpError, json, type Result } from './http.ts';
 import type { Principal, Routes } from './middleware.ts';
-import { type ApplicationStatus, FORM_FIELDS, type Resubmission } from './researcher-application.ts';
-import { approvedEmail, type Mailer, rejectedEmail, sendEmail } from './researcher-email.ts';
+import { FORM_FIELDS } from '../../../shared/researcher-application.ts';
+import type { ApplicationStatus, Resubmission } from './researcher-application.ts';
+import { approvedEmail, type Email, type Mailer, rejectedEmail, sendEmail } from './researcher-email.ts';
 import { count } from './usage.ts';
 
 /** Anything with the SDK's `send`; stubbed in tests. */
@@ -493,22 +495,32 @@ function openDelete(deps: ReviewDeps, app: ApplicationItem): TransactItem {
   };
 }
 
-async function decide(deps: ReviewDeps, principal: Principal, event: APIGatewayProxyEventV2, body: Record<string, unknown>): Promise<Result> {
-  const id = idParam(event);
+interface DecisionDraft {
+  decision: 'approve' | 'reject';
+  /** Present on a rejection. */
+  choice?: ResubmissionChoice;
+  /** The message to the applicant, on a rejection; absent when empty. */
+  message?: string;
+}
+
+/** `decision`, and for a rejection its terms and message: what a decision and its email preview both read. */
+function readDecision(body: Record<string, unknown>, now: number): DecisionDraft {
   const decision = body.decision;
   if (decision !== 'approve' && decision !== 'reject') bad('invalid_decision', 'decision must be "approve" or "reject".');
-  const version = readVersion(body);
-  const now = deps.clock();
-  let choice: ResubmissionChoice | undefined;
-  let message: string | undefined;
   if (decision === 'reject') {
-    choice = readResubmission(body, now);
-    message = optionalText(body, 'message', MAX_MESSAGE);
-  } else {
-    for (const key of ['resubmission', 'days', 'message'] as const) {
-      if (body[key] !== undefined && body[key] !== null) bad(`invalid_${key}`, `An approval takes no ${key}.`);
-    }
+    return { decision, choice: readResubmission(body, now), message: optionalText(body, 'message', MAX_MESSAGE) };
   }
+  for (const key of ['resubmission', 'days', 'message'] as const) {
+    if (body[key] !== undefined && body[key] !== null) bad(`invalid_${key}`, `An approval takes no ${key}.`);
+  }
+  return { decision };
+}
+
+async function decide(deps: ReviewDeps, principal: Principal, event: APIGatewayProxyEventV2, body: Record<string, unknown>): Promise<Result> {
+  const id = idParam(event);
+  const now = deps.clock();
+  const { decision, choice, message } = readDecision(body, now);
+  const version = readVersion(body);
   const note = optionalText(body, 'note', MAX_NOTE);
 
   const found = await find(deps, id);
@@ -594,18 +606,37 @@ async function notifyApplicant(deps: ReviewDeps, app: ApplicationItem, message: 
   try {
     const profile = await profileOf(deps, app.sub);
     if (!profile?.email) throw new Error('NoEmailAddress');
-    const name = profile.name || undefined;
-    const siteOrigin = deps.mailer.siteOrigin;
-    const email =
-      app.status === 'approved'
-        ? approvedEmail({ name, siteOrigin })
-        : rejectedEmail({ name, siteOrigin, resubmission: app.resubmission as Resubmission, message });
+    const email = decisionEmail(deps, profile.name, app.status === 'approved' ? undefined : (app.resubmission as Resubmission), message);
     await sendEmail(deps.mailer, profile.email, email);
     return true;
   } catch (err) {
     console.error('researcher: decision saved; email not sent', { id: app.id, error: errName(err) });
     return false;
   }
+}
+
+/** The decision email: an approval without `resubmission`, a rejection with it. */
+function decisionEmail(deps: ReviewDeps, name: string | undefined, resubmission: Resubmission | undefined, message: string | undefined): Email {
+  const siteOrigin = deps.mailer.siteOrigin;
+  return resubmission
+    ? rejectedEmail({ name: name || undefined, siteOrigin, resubmission, message })
+    : approvedEmail({ name: name || undefined, siteOrigin });
+}
+
+/**
+ * The email a drafted decision would send (`{ subject, text }`), rendered by
+ * researcher-email.ts, so the Researchers tab keeps no copy of the wording.
+ * No side effects: nothing is written, sent, counted or audited. The body is
+ * read as a decision's (`decision`, and for a rejection `resubmission`, `days`,
+ * `message`); `version` and `note` are not needed and are ignored.
+ */
+async function emailPreview(deps: ReviewDeps, event: APIGatewayProxyEventV2, body: Record<string, unknown>): Promise<Result> {
+  const id = idParam(event);
+  const draft = readDecision(body, deps.clock());
+  const { app } = await find(deps, id);
+  const profile = await profileOf(deps, app.sub);
+  const email = decisionEmail(deps, profile?.name ?? app.name, draft.choice?.stored, draft.message);
+  return json(200, { subject: email.subject, text: email.text });
 }
 
 const usernameOf = (app: ApplicationItem) => app.username ?? app.sub;
@@ -739,6 +770,11 @@ export function reviewRoutes(deps: () => ReviewDeps): Routes {
       auth: RESEARCHERS_REVIEW,
       flag: 'researchers',
       handle: ({ principal, event, body }) => decide(deps(), principal, event, body),
+    },
+    'POST /api/researcher-applications/{id}/email-preview': {
+      auth: RESEARCHERS_REVIEW,
+      flag: 'researchers',
+      handle: ({ event, body }) => emailPreview(deps(), event, body),
     },
     'PUT /api/researcher-applications/{id}/resubmission': {
       auth: RESEARCHERS_REVIEW,
