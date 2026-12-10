@@ -30,6 +30,14 @@ import creatingARequest from './articles/creating-a-request.html?raw';
 import creditPolicies from './articles/credit-policies.html?raw';
 import reviewingCommitments from './articles/reviewing-commitments.html?raw';
 import adminModeratingRequests from './articles/admin-moderating-requests.html?raw';
+import respondingToARequest from './articles/responding-to-a-request.html?raw';
+import observationLicense from './articles/observation-license.html?raw';
+import fileHeadersAndLocation from './articles/file-headers-and-location.html?raw';
+import uploadingFiles from './articles/uploading-files.html?raw';
+import submittingAndComments from './articles/submitting-and-comments.html?raw';
+import whatResearchersSee from './articles/what-researchers-see.html?raw';
+import responseRetention from './articles/response-retention.html?raw';
+import reviewingResponses from './articles/reviewing-responses.html?raw';
 
 export const AREAS = [
   'Getting started',
@@ -66,6 +74,11 @@ const EQUIPMENT_ACCESS: Access = { feature: 'observers', permission: 'observer' 
 const REQUESTS_ACCESS: Access = { feature: 'requests', permission: 'observer' };
 /** Researchers' request screens: the same rule as the My requests navigation item (requests flag, requests:create). */
 const RESEARCHER_REQUESTS_ACCESS: Access = { feature: 'requests', permission: 'requests:create' };
+
+/** The observer's response screens: the same rule as the My responses navigation item (responses flag, observer permission). */
+const RESPONSES_ACCESS: Access = { feature: 'responses', permission: 'observer' };
+/** The researcher's response screens: the same rule as the Responses to my requests item (responses flag, requests:create). */
+const RESEARCHER_RESPONSES_ACCESS: Access = { feature: 'responses', permission: 'requests:create' };
 
 export const ARTICLES: HelpArticle[] = [
   {
@@ -333,6 +346,86 @@ export const ARTICLES: HelpArticle[] = [
     routes: ['/admin'],
     access: { feature: 'requests', permission: 'requests:moderate' },
     html: adminModeratingRequests,
+  },
+  {
+    id: 'responding-to-a-request',
+    title: 'Responding to a request',
+    area: 'Responding and uploading',
+    summary: 'The steps from a commitment to a submitted response: night, license, upload, review, submit.',
+    keywords: ['response','respond','night','window','submit','draft','commitment','new response'],
+    routes: ['/requests/committed', '/responses', '/responses/:id'],
+    access: RESPONSES_ACCESS,
+    html: respondingToARequest,
+  },
+  {
+    id: 'observation-license',
+    title: 'The Observation License in plain words',
+    area: 'Responding and uploading',
+    summary: 'Who you license, for what, what you keep, and why you cannot withdraw after submitting.',
+    keywords: ['license','observation license','copyright','non-commercial','credit','withdraw','irrevocable'],
+    routes: ['/responses/:id'],
+    access: RESPONSES_ACCESS,
+    html: observationLicense,
+  },
+  {
+    id: 'file-headers-and-location',
+    title: 'File headers and your location',
+    area: 'Responding and uploading',
+    summary: 'Image headers can carry your exact coordinates and name; we warn but never change your files.',
+    keywords: ['header','fits','sitelat','sitelong','obsgeo','observer','location','privacy','coordinates'],
+    routes: ['/responses/:id'],
+    access: RESPONSES_ACCESS,
+    html: fileHeadersAndLocation,
+  },
+  {
+    id: 'uploading-files',
+    title: 'Uploading files',
+    area: 'Responding and uploading',
+    summary: 'Zip or organized frames, categories and groups, large files and resuming, accepted formats and quotas.',
+    keywords: ['upload','zip','frames','bias','dark','flat','dark-flat','light','group','master','multipart','resume','quota','xisf','ser','fits'],
+    routes: ['/responses/:id'],
+    access: RESPONSES_ACCESS,
+    html: uploadingFiles,
+  },
+  {
+    id: 'submitting-and-comments',
+    title: 'Submitting and comments',
+    area: 'Responding and uploading',
+    summary: 'What submitting does, the review and warnings, and the comment thread with the researcher.',
+    keywords: ['submit','review','warnings','comments','email','received','frozen'],
+    routes: ['/responses/:id'],
+    access: RESPONSES_ACCESS,
+    html: submittingAndComments,
+  },
+  {
+    id: 'what-researchers-see',
+    title: 'What researchers see',
+    area: 'Responding and uploading',
+    summary: 'What the researcher can read about your response, and what they never see.',
+    keywords: ['researcher','privacy','visible','region','analysis','license record'],
+    routes: ['/responses/:id'],
+    access: RESPONSES_ACCESS,
+    html: whatResearchersSee,
+  },
+  {
+    id: 'response-retention',
+    title: 'Retention',
+    area: 'Responding and uploading',
+    summary: 'How long submitted files are kept, and what happens at the end and when you delete your account.',
+    keywords: ['retention','delete','expire','one year','files deleted'],
+    routes: ['/responses', '/responses/:id'],
+    access: RESPONSES_ACCESS,
+    html: responseRetention,
+  },
+  {
+    id: 'reviewing-responses',
+    title: 'Reading responses to your request',
+    area: 'Responding and uploading',
+    summary: 'The list of submitted responses, a response page, warnings, the license record and marking received.',
+    keywords: ['researcher','responses','files','warnings','received','license record','download','retention'],
+    routes: ['/requests/:id/responses', '/responses/:id'],
+    access: RESEARCHER_RESPONSES_ACCESS,
+    html: reviewingResponses,
   },
 ];
 

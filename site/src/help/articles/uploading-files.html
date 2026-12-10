@@ -1,0 +1,32 @@
+<p>Files go straight from your browser to our storage, so large files work, and an interrupted upload can continue. You need to have accepted the <a data-help="observation-license">Observation License</a> first.</p>
+
+<h2 id="modes">Zip or organized frames</h2>
+<ul>
+  <li><strong>One zip file</strong>: pack everything into a single <code>.zip</code>. Simple, but we can't tell your science frames from your calibration frames until the analysis reads them. Zips that contain programs or scripts (such as <code>.exe</code>, <code>.bat</code> or <code>.sh</code>), unusually compressed contents or paths that climb out of the folder are refused.</li>
+  <li><strong>Organized frames</strong>: put each file in its section. Better for the researcher and for our checks.</li>
+</ul>
+<p>You can switch before you submit. Switching deletes the files uploaded so far, after you confirm.</p>
+
+<h2 id="categories">Categories and groups</h2>
+<p>In organized mode each file belongs to a <strong>category</strong> and a <strong>group</strong>:</p>
+<ul>
+  <li><strong>Science (light) frames</strong>: group by target and filter, for example <code>M 57/R</code>.</li>
+  <li><strong>Bias</strong>: no group needed.</li>
+  <li><strong>Darks</strong>: group by exposure and sensor temperature, for example <code>300s -10C</code>.</li>
+  <li><strong>Flats</strong>: group by filter.</li>
+  <li><strong>Dark-flats</strong>: group by exposure.</li>
+  <li><strong>Other</strong>: logs, timing files and notes (<code>.csv</code>, <code>.txt</code>, <code>.log</code>).</li>
+</ul>
+<p>Leave the group empty and we suggest one from the file's header. Calibration sections have <strong>These are master frames</strong> for files you already stacked: say so for the whole batch.</p>
+
+<h2 id="formats">Accepted files</h2>
+<p>FITS (<code>.fits .fit .fts</code>, also compressed <code>.fz</code>), XISF, SER and video (<code>.ser .adv .avi</code>), camera raw (<code>.cr2 .cr3 .nef .arw .dng .orf .raf</code>), and zip, in zip mode only. Names may use letters, digits, spaces and <code>. _ - +</code>, up to 200 characters.</p>
+
+<h2 id="large">Large files, pausing and resuming</h2>
+<p>Files over 100 MB, and every zip, upload in 64 MB parts, a few at a time. You can <strong>Pause</strong> and <strong>Resume</strong>, and <strong>Retry</strong> after an error. If you reload the page or lose your connection, the response lists <strong>Unfinished uploads</strong>: choose the <em>same file</em> again to continue from the last part that arrived. Unfinished uploads that you never continue are cleaned up after a week.</p>
+
+<h2 id="quotas">Quotas</h2>
+<p>A response can hold <strong>200 GB</strong>, and all your responses together <strong>1 TB</strong>. Starting an upload reserves its size against both; cancelling gives it back. Files that turn out larger than you declared, or that would pass a quota, are refused. The review shows how much you have used.</p>
+
+<h2 id="checks">Checks after upload</h2>
+<p>Each file is checked on arrival, without opening the whole file: does its header match the category (a "dark" that says it is a light frame), is its filter or exposure within what the request asks, is its date in your night, and does it carry a location or your name (<a data-help="file-headers-and-location">File headers and your location</a>). These are <strong>warnings</strong>; only a zip with programs inside, or something suspicious about its contents, blocks submitting.</p>

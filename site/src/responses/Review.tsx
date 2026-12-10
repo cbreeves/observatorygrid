@@ -3,7 +3,7 @@
 // warnings per file, the blocking items, and Submit with its irrevocability confirmation.
 import { useRef, useState } from 'react';
 import { OBSERVER_QUOTA_BYTES, RESPONSE_QUOTA_BYTES } from '../../../shared/responses';
-import { Dialog, ErrorNote, Group, Stack } from '../ui';
+import { Dialog, ErrorNote, Group, Stack, Tip } from '../ui';
 import { formatBytes } from './format';
 import type { FileView, ResponseView } from './types';
 
@@ -61,7 +61,7 @@ export default function Review({ response, files, blockers, busyUploads, onSubmi
       <Stack gap={3}>
         <p>
           {response.fileCount} file{response.fileCount === 1 ? '' : 's'}, {formatBytes(response.bytes)} of {formatBytes(RESPONSE_QUOTA_BYTES)} for this response
-          (and {formatBytes(OBSERVER_QUOTA_BYTES)} in all your responses).
+          (and {formatBytes(OBSERVER_QUOTA_BYTES)} in all your responses). <Tip term="quota" />
         </p>
         <Warnings files={files} />
         {blocked && (
