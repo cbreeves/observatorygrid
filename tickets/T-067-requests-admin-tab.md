@@ -2,7 +2,7 @@
 id: T-067
 title: Admin Requests tab: moderation
 milestone: M9 Science requests
-status: todo
+status: done
 depends: [T-063]
 size: S
 model: sonnet
@@ -25,8 +25,8 @@ Design: `docs/design/science-requests.md` §3.6 (unpublish) and §9. API: T-063 
 - Editing requests as an admin.
 
 ## Acceptance criteria
-- [ ] Scope 1–2 with tests.
-- [ ] `tools/ci.sh` passes.
+- [x] Scope 1–2 with tests.
+- [x] `tools/ci.sh` passes.
 
 ## Verify
 ```bash
@@ -35,6 +35,8 @@ tools/ci.sh
 ```
 
 ## Follow-ups
--
+- `GET /api/admin/requests` (T-063) returns no researcher display name or commitment count; the tab shows `ownerName`/`commitments` when present and a dash otherwise. Add both to the API's admin view.
 
 ## Progress log
+
+- 2026-12-09: Added the `admin.requests` registry entry (flag `requests`, permission `requests:moderate`), `RequestsTab` (table, status filter, unpublish dialog with required reason; row updates from the response and shows the reason) and `requests-tab.test.tsx` (visibility by flag/permission, filter, unpublish sends the trimmed reason, API error keeps the dialog open). `npm --prefix site test` 313 passed; `tools/ci.sh` OK. Deviation: researcher and commitments columns show a dash until the API provides them (see Follow-ups).
