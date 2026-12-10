@@ -1,0 +1,833 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://observatorygrid.space/schemas/analysis.json",
+  "title": "ObservatoryGrid frame analysis",
+  "x-schemaVersion": 1,
+  "x-csvColumns": [
+    "fileId",
+    "entry",
+    "part",
+    "name",
+    "group",
+    "status",
+    "reason.code",
+    "reason.message",
+    "frameType",
+    "typeMethod",
+    "sha256",
+    "image.width",
+    "image.height",
+    "image.sampleType",
+    "image.saturationAdu",
+    "image.median",
+    "image.mean",
+    "image.std",
+    "image.min",
+    "image.max",
+    "science.starCount",
+    "science.fwhmPx",
+    "science.fwhmArcsec",
+    "science.hfrPx",
+    "science.eccentricity",
+    "science.backgroundMedian",
+    "science.backgroundNoise",
+    "science.medianSnr",
+    "science.saturatedFraction",
+    "science.solve.status",
+    "science.solve.reason.code",
+    "science.solve.reason.message",
+    "science.solve.hintSource",
+    "science.solve.raDeg",
+    "science.solve.decDeg",
+    "science.solve.rotationDeg",
+    "science.solve.scaleArcsecPerPx",
+    "science.solve.fovWidthDeg",
+    "science.solve.fovHeightDeg",
+    "science.solve.targetInField",
+    "bias.readNoiseAdu",
+    "dark.noiseAdu",
+    "dark.hotPixels",
+    "dark.hotPixelFraction",
+    "dark.hotThresholdAdu",
+    "flat.medianPercentOfSaturation",
+    "flat.cornerToCenter",
+    "flat.clippedFraction",
+    "headerHints.dateObs",
+    "headerHints.exposureSeconds",
+    "headerHints.filter",
+    "headerHints.imageType",
+    "headerHints.wcs",
+    "flags"
+  ],
+  "$ref": "#/$defs/document",
+  "$defs": {
+    "rowReason": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "code",
+        "message"
+      ],
+      "properties": {
+        "code": {
+          "enum": [
+            "unsupported-format",
+            "unsupported-layout",
+            "not-fits",
+            "truncated",
+            "unreadable",
+            "empty",
+            "too-large",
+            "zip-limit",
+            "unsafe-path",
+            "executable",
+            "encrypted",
+            "internal-error"
+          ]
+        },
+        "message": {
+          "type": "string",
+          "maxLength": 500
+        }
+      }
+    },
+    "solveReason": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "code",
+        "message"
+      ],
+      "properties": {
+        "code": {
+          "enum": [
+            "no-hints",
+            "no-scale",
+            "no-solution",
+            "too-few-stars",
+            "timeout",
+            "solver-missing",
+            "database-missing",
+            "solver-error",
+            "no-output"
+          ]
+        },
+        "message": {
+          "type": "string",
+          "maxLength": 500
+        }
+      }
+    },
+    "image": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "width",
+        "height",
+        "sampleType",
+        "saturationAdu",
+        "median",
+        "mean",
+        "std",
+        "min",
+        "max"
+      ],
+      "properties": {
+        "width": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "height": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "sampleType": {
+          "enum": [
+            "uint8",
+            "int8",
+            "uint16",
+            "int16",
+            "uint32",
+            "int32",
+            "uint64",
+            "int64",
+            "float32",
+            "float64"
+          ]
+        },
+        "saturationAdu": {
+          "type": "number"
+        },
+        "median": {
+          "type": "number"
+        },
+        "mean": {
+          "type": "number"
+        },
+        "std": {
+          "type": "number"
+        },
+        "min": {
+          "type": "number"
+        },
+        "max": {
+          "type": "number"
+        }
+      }
+    },
+    "solve": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "status",
+        "reason",
+        "hintSource",
+        "raDeg",
+        "decDeg",
+        "rotationDeg",
+        "scaleArcsecPerPx",
+        "fovWidthDeg",
+        "fovHeightDeg",
+        "targetInField"
+      ],
+      "properties": {
+        "status": {
+          "enum": [
+            "solved",
+            "not-solved"
+          ]
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/solveReason"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "hintSource": {
+          "enum": [
+            "request-target",
+            "header-wcs",
+            null
+          ]
+        },
+        "raDeg": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "decDeg": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "rotationDeg": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "scaleArcsecPerPx": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "fovWidthDeg": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "fovHeightDeg": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "targetInField": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      }
+    },
+    "science": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "starCount",
+        "fwhmPx",
+        "fwhmArcsec",
+        "hfrPx",
+        "eccentricity",
+        "backgroundMedian",
+        "backgroundNoise",
+        "medianSnr",
+        "saturatedFraction",
+        "solve"
+      ],
+      "properties": {
+        "starCount": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "fwhmPx": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "fwhmArcsec": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "hfrPx": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "eccentricity": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "backgroundMedian": {
+          "type": "number"
+        },
+        "backgroundNoise": {
+          "type": "number"
+        },
+        "medianSnr": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "saturatedFraction": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "solve": {
+          "$ref": "#/$defs/solve"
+        }
+      }
+    },
+    "bias": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "readNoiseAdu"
+      ],
+      "properties": {
+        "readNoiseAdu": {
+          "type": "number"
+        }
+      }
+    },
+    "dark": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "noiseAdu",
+        "hotPixels",
+        "hotPixelFraction",
+        "hotThresholdAdu"
+      ],
+      "properties": {
+        "noiseAdu": {
+          "type": "number"
+        },
+        "hotPixels": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "hotPixelFraction": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "hotThresholdAdu": {
+          "type": "number"
+        }
+      }
+    },
+    "flat": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "medianPercentOfSaturation",
+        "cornerToCenter",
+        "clippedFraction"
+      ],
+      "properties": {
+        "medianPercentOfSaturation": {
+          "type": "number"
+        },
+        "cornerToCenter": {
+          "type": "number"
+        },
+        "clippedFraction": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        }
+      }
+    },
+    "headerHints": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "dateObs",
+        "exposureSeconds",
+        "filter",
+        "imageType",
+        "wcs"
+      ],
+      "properties": {
+        "dateObs": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "exposureSeconds": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "filter": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "imageType": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "wcs": {
+          "type": "boolean"
+        }
+      }
+    },
+    "row": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "fileId",
+        "entry",
+        "part",
+        "name",
+        "group",
+        "status",
+        "reason",
+        "frameType",
+        "typeMethod",
+        "sha256",
+        "image",
+        "science",
+        "bias",
+        "dark",
+        "flat",
+        "headerHints",
+        "flags"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": 1
+        },
+        "fileId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "entry": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "part": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name": {
+          "type": "string"
+        },
+        "group": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "status": {
+          "enum": [
+            "analyzed",
+            "failed",
+            "skipped"
+          ]
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/rowReason"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "frameType": {
+          "enum": [
+            "science",
+            "bias",
+            "dark",
+            "flat",
+            "dark-flat",
+            "other",
+            null
+          ]
+        },
+        "typeMethod": {
+          "enum": [
+            "category",
+            "name",
+            "statistics",
+            "header-hint",
+            "undetermined",
+            null
+          ]
+        },
+        "sha256": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "image": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/image"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "science": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/science"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "bias": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/bias"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "dark": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/dark"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "flat": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/flat"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "headerHints": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/headerHints"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "flags": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "image-type-mismatch",
+              "header-wcs-mismatch"
+            ]
+          }
+        }
+      }
+    },
+    "group": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "target",
+        "filter",
+        "frames",
+        "integrationSecondsFromHeader",
+        "medianFwhmPx",
+        "medianFwhmArcsec",
+        "medianHfrPx",
+        "medianSnr",
+        "solvedFraction"
+      ],
+      "properties": {
+        "target": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "filter": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "frames": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "integrationSecondsFromHeader": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "medianFwhmPx": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "medianFwhmArcsec": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "medianHfrPx": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "medianSnr": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "solvedFraction": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        }
+      }
+    },
+    "darkSignal": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "slopeAduPerSecond",
+        "interceptAdu",
+        "frames"
+      ],
+      "properties": {
+        "slopeAduPerSecond": {
+          "type": "number"
+        },
+        "interceptAdu": {
+          "type": "number"
+        },
+        "frames": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "summary": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "rows",
+        "analyzed",
+        "failed",
+        "skipped",
+        "byType",
+        "groups",
+        "calibration"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": 1
+        },
+        "rows": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "analyzed": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "failed": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "skipped": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "byType": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "science",
+            "bias",
+            "dark",
+            "flat",
+            "dark-flat",
+            "other",
+            "unknown"
+          ],
+          "properties": {
+            "science": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "bias": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "dark": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "flat": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "dark-flat": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "other": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "unknown": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        },
+        "groups": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/group"
+          }
+        },
+        "calibration": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "darkExposuresSecondsFromHeader",
+            "flatFilters",
+            "medianReadNoiseAdu",
+            "darkSignal"
+          ],
+          "properties": {
+            "darkExposuresSecondsFromHeader": {
+              "type": "array",
+              "items": {
+                "type": "number"
+              }
+            },
+            "flatFilters": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "medianReadNoiseAdu": {
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "darkSignal": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/darkSignal"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    "document": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "summary",
+        "rows"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": 1
+        },
+        "summary": {
+          "$ref": "#/$defs/summary"
+        },
+        "rows": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/row"
+          }
+        }
+      }
+    }
+  }
+}

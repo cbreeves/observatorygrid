@@ -1,17 +1,36 @@
 # analysis/ — frame-analysis container image
 
 Design: `docs/design/frame-analysis.md`. Third-party programs, data, versions, checksums, licenses and
-credits: [`THIRD-PARTY.md`](THIRD-PARTY.md). The analysis package itself comes in T-080; this
-directory so far holds the image definition (T-079) and its tests.
+credits: [`THIRD-PARTY.md`](THIRD-PARTY.md). This directory holds the image definition (T-079), the
+analysis package `frame_analysis/` (T-080) and their tests.
 
 ```
 Dockerfile          the image: ASTAP CLI + D50 star database (WITH_D50=0 omits it), siril-cli, ffmpeg
 THIRD-PARTY.md      versions, sources, checksums, licenses as found, credits
 bootstrap.sh        analysis/.venv with requirements.txt (pinned; license-checked by tools/ci.sh)
+frame_analysis/     the analysis package (below)
 test/test_*.py      unit tests (tools/ci.sh "analysis tests", tools/check.sh --area analysis)
-test/synth/         synthetic test files: XISF, DNG and AVI writers, star-field renderer
+test/synth/         synthetic test files: XISF, DNG and AVI writers, star-field renderer, frames of every type
+test/astap_stub.py  a stand-in for astap_cli in the unit tests
 test/smoke.sh       container smoke test (tools/check.sh --area analysis; not in tools/ci.sh)
 ```
+
+## The `frame_analysis` package
+
+| Module | Does |
+| --- | --- |
+| `readers` | file → frames. FITS and `.fz` with astropy, memory-mapped, HDUs parsed lazily (at most 16). Bounded: 40 GB per file, 150 MP per frame; one image per file and no cubes yet (T-098 adds them, multi-extension FITS, XISF, raw, SER, ADV and AVI through the same `Reader` protocol). Every failure is a `ReadFailure` with a schema reason code |
+| `stats` | per-type statistics (design §3) with numpy; the shared star measurement (background mesh, detection, adaptive moments → FWHM, eccentricity; HFR; SNR); every constant documented in the module |
+| `detect` | frame type: the observer's category; in zip mode folder/file names, then statistics, IMAGETYP only as a hint; the method is recorded |
+| `hints` | header values (`DATE-OBS`, `EXPTIME`, `FILTER`, `IMAGETYP`, a WCS), cleaned and bounded, **hints only** (design decision 1) |
+| `astap` | the `astap_cli` wrapper: hints from the request target (or a header WCS), scale from the train; a bare FITS in a scratch directory; timeout; `.ini` parsing; exit codes → reasons |
+| `zipstream` | `S3RangeReader` (ranged GETs through an injected client) so `zipfile` reads one entry at a time; the T-070 limits (constants checked against `shared/responses/zip.ts`) |
+| `analyze` | file or zip → rows of the results table; a bad file becomes a `failed`/`skipped` row, never a crash |
+| `summary`, `writers` | the response summary; `analysis.json` and `analysis.csv` |
+| `schema` | `analysis.schema.json`, the copy of `shared/responses/analysis.ts`'s JSON Schema (regenerate with `UPDATE_ANALYSIS_SCHEMA=1 npm --prefix api test`), and a small validator every row and summary passes |
+
+photutils is not used: it requires scipy, whose wheels bundle libquadmath (LGPL-2.1-or-later), outside the
+allow-list (CLAUDE.md rule 1). The star measurement is written with numpy instead; see the T-080 log.
 
 **Never pushed from a session, never distributed** (CLAUDE.md rules 1 and 2). The human builds and
 pushes the image to the account's private ECR repository with `deploy.py analysis-image` (T-081).
