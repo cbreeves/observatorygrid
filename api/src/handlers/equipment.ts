@@ -48,12 +48,12 @@ type Raw = Record<string, unknown>;
 /** A site as stored: everything but the location, which is only ever held encrypted. */
 export type StoredSite = Omit<Site, 'location'>;
 
-interface StoredTrain {
+export interface StoredTrain {
   data: Train;
   summary: CapabilitySummary;
 }
 
-interface Partition {
+export interface Partition {
   items: Map<string, Item>;
   trains: Map<string, StoredTrain>;
   sites: Map<string, { data: StoredSite; locationCiphertext: string }>;
@@ -88,18 +88,21 @@ const trainList = (trains: Iterable<StoredTrain>) => [...trains].map((t) => ({ i
 
 // ------------------------------------------------------------ reads
 
-async function load(deps: EquipmentDeps, sub: string): Promise<Partition> {
+const load = (deps: EquipmentDeps, sub: string): Promise<Partition> => readPartition(deps.db, deps.table, sub);
+
+/** One observer's whole partition, strongly consistent. Also used by the requests function (read-only). */
+export async function readPartition(db: DocClient, table: string, sub: string): Promise<Partition> {
   const part: Partition = { items: new Map(), trains: new Map(), sites: new Map(), profile: {}, rev: undefined };
   let start: Raw | undefined;
   do {
     const input: QueryCommandInput = {
-      TableName: deps.table,
+      TableName: table,
       KeyConditionExpression: 'pk = :pk',
       ExpressionAttributeValues: { ':pk': pkOf(sub) },
       ConsistentRead: true,
       ExclusiveStartKey: start,
     };
-    const page = (await deps.db.send(new QueryCommand(input))) as { Items?: Raw[]; LastEvaluatedKey?: Raw };
+    const page = (await db.send(new QueryCommand(input))) as { Items?: Raw[]; LastEvaluatedKey?: Raw };
     for (const row of page.Items ?? []) {
       const sk = String(row.sk);
       if (sk === PROFILE_SK) {

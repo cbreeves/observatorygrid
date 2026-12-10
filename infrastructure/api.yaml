@@ -1295,6 +1295,22 @@ Resources:
                 Condition:
                   ForAllValues:StringLike:
                     dynamodb:LeadingKeys: ['USER#*']
+              # Display names (T-064): the observer's on their commitment, and a matched
+              # request's researcher. One GetItem by sub; no writes.
+              - Sid: ProfileRead
+                Effect: Allow
+                Action: dynamodb:GetItem
+                Resource: !GetAtt ProfileTable.Arn
+              # Researcher details (T-064, science-requests.md §7): the request owner's
+              # applications, to return the observer-visible fields of the approved one to a matching
+              # observer. Read-only, one USER#<sub> partition (the owner, from the request).
+              - Sid: ApplicationsRead
+                Effect: Allow
+                Action: dynamodb:Query
+                Resource: !GetAtt ApplicationsTable.Arn
+                Condition:
+                  ForAllValues:StringLike:
+                    dynamodb:LeadingKeys: ['USER#*']
               # Unpublishing is audited (authorization.md §5): writeWithAudit puts the
               # entry and bumps CONFIG/VERSION. Only these items and attributes, so
               # this function can never write a grant.
@@ -1680,7 +1696,7 @@ Resources:
   RequestsFunction:
     Type: AWS::Lambda::Function
     Properties:
-      Description: Science requests (researcher lifecycle, moderation) and their daily expiry sweep
+      Description: Science requests (researcher lifecycle, moderation, observer search and commitments) and their daily expiry sweep
       Runtime: nodejs24.x
       Architectures: [arm64]
       Handler: index.handler
@@ -1701,6 +1717,9 @@ Resources:
           # Search and commitments (T-064): the caller's trains and sites, and their locations.
           EQUIPMENT_TABLE: !Ref EquipmentTable
           DATA_KEY_ID: !GetAtt DataKey.Arn
+          # Display names (commitments, matched researchers) and researcher details (§7), read-only.
+          PROFILE_TABLE: !Ref ProfileTable
+          APPLICATIONS_TABLE: !Ref ApplicationsTable
 
   # Expiry (docs/design/science-requests.md §9): once a day the function marks published
   # requests whose time has passed as expired (reads do it too, so this only tidies up).
@@ -2573,6 +2592,65 @@ Resources:
     Properties:
       ApiId: !Ref HttpApi
       RouteKey: POST /api/requests/{id}/cancel
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${RequestsIntegration}
+  RequestsCommitmentsListRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: GET /api/requests/{id}/commitments
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${RequestsIntegration}
+  # Observers (docs/design/science-requests.md §6, §7; T-064): observer in the route map and
+  # in code. GET /api/requests/{id} above serves observers too (authenticated in the route map;
+  # the owner or observer is decided in code). Researcher details only to a matching observer.
+  RequestsSearchRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: GET /api/requests/search
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${RequestsIntegration}
+  RequestsCommittedRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: GET /api/requests/committed
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${RequestsIntegration}
+  RequestsCommitRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: POST /api/requests/{id}/commitments
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${RequestsIntegration}
+  RequestsCommitChangeRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: PUT /api/requests/{id}/commitments
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${RequestsIntegration}
+  RequestsCommitWithdrawRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: POST /api/requests/{id}/commitments/withdraw
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${RequestsIntegration}
+  RequestsResearcherRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: GET /api/requests/{id}/researcher
       AuthorizationType: CUSTOM
       AuthorizerId: !Ref JweAuthorizer
       Target: !Sub integrations/${RequestsIntegration}
