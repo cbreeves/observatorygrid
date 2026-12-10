@@ -5,6 +5,7 @@ import type { Routes } from '../src/lib/middleware.ts';
 import { FLAG_NAMES, isDeclaredFlag } from '../src/lib/flags.ts';
 import { routes as adminRoutes } from '../src/handlers/admin.ts';
 import { routes as authRoutes } from '../src/handlers/auth.ts';
+import { routes as costsRoutes } from '../src/handlers/costs.ts';
 import { routes as equipmentRoutes } from '../src/handlers/equipment.ts';
 import { routes as inboxRoutes } from '../src/handlers/inbox.ts';
 import { routes as profileRoutes } from '../src/handlers/profile.ts';
@@ -28,7 +29,7 @@ export function templateRoutes(text: string): { key: string; jwe: boolean }[] {
 }
 
 const handlerTables: Record<string, Routes> = {
-  admin: adminRoutes, auth: authRoutes, equipment: equipmentRoutes, inbox: inboxRoutes, profile: profileRoutes, requests: requestsRoutes, researcher: researcherRoutes, responses: responsesRoutes, 'usage-collect': usageCollectRoutes, 'usage-read': usageReadRoutes,
+  admin: adminRoutes, auth: authRoutes, costs: costsRoutes, equipment: equipmentRoutes, inbox: inboxRoutes, profile: profileRoutes, requests: requestsRoutes, researcher: researcherRoutes, responses: responsesRoutes, 'usage-collect': usageCollectRoutes, 'usage-read': usageReadRoutes,
 };
 
 /** Returns problems found; empty when the template and the handler tables agree. */
