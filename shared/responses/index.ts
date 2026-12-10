@@ -10,3 +10,4 @@ export * from './magic.ts';
 export * from './zip.ts';
 export * from './inspect.ts';
 export * from './checks.ts';
+export * from './analysis.ts';

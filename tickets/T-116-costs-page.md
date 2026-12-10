@@ -2,7 +2,7 @@
 id: T-116
 title: Platform costs page: tables, daily chart, 12-month history, per-user figures
 milestone: M15 Platform costs
-status: todo
+status: done
 depends: [T-115, T-087]
 size: M
 model: sonnet
@@ -27,9 +27,9 @@ Design: `docs/design/platform-costs.md` §5. UI: `docs/design/ui.md`, uPlot (alr
 - Help (T-117).
 
 ## Acceptance criteria
-- [ ] Scope 1–5.
-- [ ] `npm --prefix site run lint:css` passes.
-- [ ] `tools/ci.sh` passes.
+- [x] Scope 1–5.
+- [x] `npm --prefix site run lint:css` passes.
+- [x] `tools/ci.sh` passes.
 
 ## Verify
 ```bash
@@ -38,6 +38,8 @@ tools/ci.sh
 ```
 
 ## Follow-ups
--
+- The daily chart's hover readout shows running totals (bars are stacked by cumulative values); the table alternative has the exact per-service amounts.
 
 ## Progress log
+
+- 2026-12-10: Added `/costs` (lazy chunk) and left-nav **Platform costs** (`platform-costs`, flag `costs`, signed-in), `site/src/costs/` (page, static service descriptions with a generic fallback, types), `styles/costs.css`. Last-month and this-month tables with share, credits/tax/other and net billed; data-as-of and estimate note; stacked daily chart (top 5 + Other as supplied by the API) and 12-month net chart, each with a table alternative; per-user and per-1,000-visits table with how they are computed; empty state for 503. Added `/costs` to the beacon route list (`site/src/usage/beacon.ts`, `api/src/lib/usage-pages.ts`), which a test requires for every route. Tests in `site/src/costs/costs.test.tsx` (fixture rendering, Other, generic description, empty state, tab order, axe, nav access). Verify: `npm --prefix site test`, `lint:css`, `tools/ci.sh`: all pass. No deviations.

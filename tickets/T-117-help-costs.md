@@ -2,7 +2,7 @@
 id: T-117
 title: Help: platform costs
 milestone: M15 Platform costs
-status: todo
+status: done
 depends: [T-116, T-087]
 size: S
 model: sonnet
@@ -25,8 +25,8 @@ Help design: `docs/design/help.md`. Feature design: `docs/design/platform-costs.
 - Changing the feature.
 
 ## Acceptance criteria
-- [ ] Scope 1–3.
-- [ ] `tools/ci.sh` passes.
+- [x] Scope 1–3.
+- [x] `tools/ci.sh` passes.
 
 ## Verify
 ```bash
@@ -38,3 +38,5 @@ tools/ci.sh
 -
 
 ## Progress log
+- 2026-12-10: Added article `site/src/help/articles/platform-costs.html` (area Getting started; access `costs` flag + `authenticated`, matching the nav item; routes `/costs`), registered in `help/index.ts`. Added glossary tips `cost-net-billed`, `cost-credits`, `cost-estimated`, `cost-per-thousand-visits` and placed them on `CostsPage`. New `help/costs-help.test.tsx` (access, tip keys/anchors, tab order, axe); updated the existing tab-order expectation in `costs/costs.test.tsx` for the new tip buttons. `npm --prefix site test`: 394 passed. `tools/ci.sh`: CI OK.
+- Note: the article is reviewed by the human with the other help content before the `help` flag goes on (T-092). No new area was added to help.md's list; the article sits under Getting started.
