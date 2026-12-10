@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
-// /requests/committed: the observer's commitments and their status (no "mark delivered": responding is T-075).
+// /requests/committed: the observer's commitments and their status (responding: T-075).
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router';
 import { useAuth } from '../auth/AuthContext';
+import { Gate } from '../features/access';
+import NewResponseDialog from '../responses/NewResponseDialog';
 import { ApiError } from '../auth/api';
 import { usePageTitle } from '../usePageTitle';
 import { ErrorNote, PageHeader } from '../ui';
@@ -18,6 +20,7 @@ export default function CommitmentsPage() {
   const { call } = useAuth();
   const [rows, setRows] = useState<CommittedRow[] | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [responding, setResponding] = useState<CommittedRow | null>(null);
 
   useEffect(() => {
     call<{ commitments: CommittedRow[] }>('/requests/committed')
@@ -40,6 +43,11 @@ export default function CommitmentsPage() {
                 {caseLabel(c.request.scienceCase)} · <strong>{STATUS[c.status]}</strong>{c.status === 'needs-recheck' && <> <Tip term="needs-recheck" /></>} · request {c.request.status}
               </p>
               <p className="muted">Committed {both(c.committedAt)}{c.responses > 0 ? ` · ${c.responses} response${c.responses === 1 ? '' : 's'} submitted` : ''}</p>
+              {c.status !== 'withdrawn' && ['published', 'closed', 'expired'].includes(c.request.status) && (
+                <Gate item="my-responses">
+                  <p><button type="button" className="button button-secondary" onClick={() => setResponding(c)}>New response</button></p>
+                </Gate>
+              )}
               {c.status === 'needs-recheck' && (
                 <p>
                   The researcher changed this request{c.request.changedAt ? ` on ${both(c.request.changedAt)}` : c.recheckSince ? ` on ${both(c.recheckSince)}` : ''}.{' '}
@@ -50,6 +58,7 @@ export default function CommitmentsPage() {
           ))}
         </ul>
       )}
+      {responding && <NewResponseDialog requestId={responding.requestId} title={responding.request.title} onClose={() => setResponding(null)} />}
     </>
   );
 }

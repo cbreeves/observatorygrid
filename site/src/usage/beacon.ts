@@ -16,6 +16,8 @@ export const BEACON_ROUTES = [
   '/equipment',
   '/requests',
   '/requests/committed',
+  '/responses',
+  '/responses/:id',
   '/costs',
   '/requests/:id',
   '/terms',

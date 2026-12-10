@@ -1,0 +1,58 @@
+// SPDX-License-Identifier: Apache-2.0
+// Shapes of the responses API as the observer sees them (api/src/handlers/responses.ts), docs/design/request-responses.md §10.
+import type { FileWarning, ResponseRecord } from '../../../shared/responses';
+import type { FileCategory, Inspection } from '../../../shared/responses';
+
+/** `GET /api/responses/{id}`'s `response`: the record without the observer's sub (the API never sends it). */
+export type ResponseView = Omit<ResponseRecord, 'observerSub' | 'commitmentId'> & {
+  uploadsInProgress?: number;
+  reservedBytes?: number;
+  removal?: { reason?: string };
+};
+
+export interface FileView {
+  id: string;
+  category: FileCategory;
+  group: string;
+  master?: boolean;
+  name: string;
+  bytes: number;
+  uploadedAt: string;
+  inspection?: Inspection;
+  warnings: FileWarning[];
+}
+
+/** An upload the API has reserved but not yet settled (resumable after a reload). */
+export interface UploadView {
+  id: string;
+  fileId: string;
+  category: FileCategory;
+  group: string;
+  name: string;
+  bytes: number;
+  kind: 'put' | 'multipart';
+  partBytes?: number;
+  parts?: number;
+  createdAt: string;
+}
+
+export interface ResponseDetail {
+  response: ResponseView;
+  files: FileView[];
+  uploads: UploadView[];
+  /** Null once submitted. */
+  submit: { ok: boolean; reasons: string[] } | null;
+  request: { id: string; title: string; status: string } | null;
+}
+
+export interface ResponseRow extends ResponseView {
+  request: { id: string; title: string | null };
+}
+
+export interface CommentView {
+  id: string;
+  role: 'observer' | 'researcher';
+  mine: boolean;
+  text: string;
+  createdAt: string;
+}
