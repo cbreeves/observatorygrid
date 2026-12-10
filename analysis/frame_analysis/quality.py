@@ -278,7 +278,10 @@ def _fits_frame(cal: dict[str, Any], size: tuple[int, int], binning: str | None,
             and (_layout(cal) == "rgb") == (layout == "rgb"))
 
 
-def completeness(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def science_groups(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The completeness groups (module docstring), in report order: each a dict with `target`, `filter`,
+    `binning`, `size`, `layout`, `lights` (rows) and `byType` (the analyzed calibration rows by type). Shared with
+    calibration.py, which applies what completeness reports."""
     analyzed = [r for r in rows if r["status"] == "analyzed"]
     by_type = {t: [r for r in analyzed if r["frameType"] == t] for t in ("bias", "dark", "flat", "dark-flat")}
     base: dict[tuple, list[dict[str, Any]]] = {}
@@ -291,17 +294,23 @@ def completeness(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
             base.items(), key=lambda kv: (kv[0][0] or "", kv[0][1] or "", kv[0][2] or "", kv[0][3], kv[0][4])):
         for by_exposure in _cluster(members, lambda r: _hint(r, "exposureSeconds"), _exposure_close):
             for by_temp in _cluster(by_exposure, lambda r: _hint(r, "sensorTemperatureC"), _temperature_close):
-                groups.append(_group(by_temp, target, filt, binning, size, layout, by_type))
+                groups.append({"target": target, "filter": filt, "binning": binning, "size": size, "layout": layout,
+                               "lights": by_temp, "byType": by_type})
     return groups
+
+
+def completeness(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return [_group(g["lights"], g["target"], g["filter"], g["binning"], g["size"], g["layout"], g["byType"])
+            for g in science_groups(rows)]
 
 
 def _group(lights: list[dict[str, Any]], target: str | None, filt: str | None, binning: str | None,
            size: tuple[int, int], layout: str, by_type: dict[str, list[dict[str, Any]]]) -> dict[str, Any]:
     exposure = _median(_hint(r, "exposureSeconds") for r in lights)
     temperature = _median(_hint(r, "sensorTemperatureC") for r in lights)
-    darks = _darks(exposure, temperature, binning, size, layout, by_type)
-    flats, matched_flats = _flats(filt, binning, size, layout, by_type)
-    flat_cal = _flat_calibration(matched_flats, binning, size, layout, by_type)
+    darks, _ = match_darks(exposure, temperature, binning, size, layout, by_type)
+    flats, matched_flats = match_flats(filt, binning, size, layout, by_type)
+    flat_cal, _ = match_flat_calibration(matched_flats, binning, size, layout, by_type)
     fixes = _fixes(darks, flats, flat_cal, exposure, temperature, filt, binning, size)
     states = (darks["status"], flats["status"], flat_cal["status"])
     if all(s in ("matched", "scalable", "not-needed") for s in states):
@@ -318,14 +327,16 @@ def _group(lights: list[dict[str, Any]], target: str | None, filt: str | None, b
     }
 
 
-def _darks(exposure: float | None, temperature: float | None, binning: str | None, size: tuple[int, int],
-           layout: str, by_type: dict[str, list[dict[str, Any]]]) -> dict[str, Any]:
+def match_darks(exposure: float | None, temperature: float | None, binning: str | None, size: tuple[int, int],
+                layout: str, by_type: dict[str, list[dict[str, Any]]]) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """(the darks check, the darks that fit: those of the lights' exposure when `matched`, every dark at the
+    temperature with an exposure when `scalable`, else none)."""
     all_darks = by_type["dark"]
     if not all_darks:
-        return _check("missing", message="No darks.")
+        return _check("missing", message="No darks."), []
     fitting = [d for d in all_darks if _fits_frame(d, size, binning, layout)]
     if not fitting:
-        return _check("mismatched", message="No dark has the lights' size, binning and colour layout.")
+        return _check("mismatched", message="No dark has the lights' size, binning and colour layout."), []
     notes = []
     if temperature is None:
         notes.append("The lights' headers give no sensor temperature: not compared.")
@@ -337,34 +348,35 @@ def _darks(exposure: float | None, temperature: float | None, binning: str | Non
         return temperature is None or t is None or _temperature_close(t, temperature)
 
     if exposure is None:
-        return _check("unknown", message="The lights' headers give no exposure, so darks can't be matched.")
+        return _check("unknown", message="The lights' headers give no exposure, so darks can't be matched."), []
     at_temp = [d for d in fitting if temp_ok(d)]
     exact = [d for d in at_temp if _hint(d, "exposureSeconds") is not None
              and _exposure_close(_hint(d, "exposureSeconds"), exposure)]
     if exact:
-        return _check("matched", exact, " ".join(notes) or None)
+        return _check("matched", exact, " ".join(notes) or None), exact
     bias = [b for b in by_type["bias"] if _fits_frame(b, size, binning, layout)]
     scalable = [d for d in at_temp if _hint(d, "exposureSeconds") is not None]
     if scalable and bias:
-        return _check("scalable", scalable + bias, " ".join(
-            [f"No darks of {_fmt(exposure)} s; darks of other exposures can be scaled with the bias.", *notes]))
+        message = " ".join(
+            [f"No darks of {_fmt(exposure)} s; darks of other exposures can be scaled with the bias.", *notes])
+        return _check("scalable", scalable + bias, message), scalable
     same_exposure = [d for d in fitting if _hint(d, "exposureSeconds") is not None
                      and _exposure_close(_hint(d, "exposureSeconds"), exposure)]
     if same_exposure and temperature is not None:
         temps = sorted({_hint(d, "sensorTemperatureC") for d in same_exposure} - {None})
         return _check("mismatched", message=(
             f"The darks of {_fmt(exposure)} s were taken at {', '.join(_fmt(t) for t in temps)} °C; the lights at "
-            f"{_fmt(temperature)} °C (from headers; ±{_fmt(TEMPERATURE_TOLERANCE_C)} °C allowed)."))
+            f"{_fmt(temperature)} °C (from headers; ±{_fmt(TEMPERATURE_TOLERANCE_C)} °C allowed).")), []
     exposures = sorted({_hint(d, "exposureSeconds") for d in fitting} - {None})
     if not exposures:
-        return _check("unknown", message="The darks' headers give no exposure.")
+        return _check("unknown", message="The darks' headers give no exposure."), []
     return _check("mismatched", message=(
         f"The darks are {', '.join(_fmt(e) for e in exposures)} s and the lights {_fmt(exposure)} s (from headers)"
-        + (", and no bias to scale them." if not bias else ", at another sensor temperature.")))
+        + (", and no bias to scale them." if not bias else ", at another sensor temperature."))), []
 
 
-def _flats(filt: str | None, binning: str | None, size: tuple[int, int], layout: str,
-           by_type: dict[str, list[dict[str, Any]]]) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+def match_flats(filt: str | None, binning: str | None, size: tuple[int, int], layout: str,
+                by_type: dict[str, list[dict[str, Any]]]) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     flats = by_type["flat"]
     if not flats:
         return _check("missing", message="No flats."), []
@@ -381,20 +393,23 @@ def _flats(filt: str | None, binning: str | None, size: tuple[int, int], layout:
     return _check("missing", message=f"No flats for {what} (flats found for: {', '.join(others)})."), []
 
 
-def _flat_calibration(flats: list[dict[str, Any]], binning: str | None, size: tuple[int, int], layout: str,
-                      by_type: dict[str, list[dict[str, Any]]]) -> dict[str, Any]:
+def match_flat_calibration(flats: list[dict[str, Any]], binning: str | None, size: tuple[int, int], layout: str,
+                           by_type: dict[str, list[dict[str, Any]]]) -> tuple[dict[str, Any], dict[str, list]]:
+    """(the flat-calibration check, {"dark-flat": [...], "bias": [...]}: the frames that fit the flats)."""
+    none: dict[str, list] = {"dark-flat": [], "bias": []}
     if not flats:
-        return _check("unknown", message="Checked once there are flats that fit.")
-    if all((f.get("stack") or {}).get("kind") == "master" for f in flats):
-        return _check("not-needed", message="Master flats: calibrated when they were made.")
+        return _check("unknown", message="Checked once there are flats that fit."), none
     exposure = _median(_hint(f, "exposureSeconds") for f in flats)
     dark_flats = [d for d in by_type["dark-flat"] if _fits_frame(d, size, binning, layout)
                   and (exposure is None or _hint(d, "exposureSeconds") is None
                        or _exposure_close(_hint(d, "exposureSeconds"), exposure))]
     bias = [b for b in by_type["bias"] if _fits_frame(b, size, binning, layout)]
+    found = {"dark-flat": dark_flats, "bias": bias}
+    if all((f.get("stack") or {}).get("kind") == "master" for f in flats):
+        return _check("not-needed", message="Master flats: calibrated when they were made."), found
     if dark_flats or bias:
-        return _check("matched", dark_flats + bias)
-    return _check("missing", message="No dark-flats or bias for the flats.")
+        return _check("matched", dark_flats + bias), found
+    return _check("missing", message="No dark-flats or bias for the flats."), found
 
 
 def _fixes(darks: dict, flats: dict, flat_cal: dict, exposure: float | None, temperature: float | None,
