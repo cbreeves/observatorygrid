@@ -243,3 +243,16 @@ describe('keyboard order', () => {
     await expectTabOrder(document.body, order);
   });
 });
+
+describe('fix links from a request (T-066)', () => {
+  test('?edit=site opens that site and offers the way back', async () => {
+    render(<MemoryRouter initialEntries={['/equipment?edit=site&id=s1&field=bortle&return=%2Frequests%2Fr1']}><EquipmentPage /></MemoryRouter>);
+    await waitFor(() => expect(screen.queryByLabelText('Time zone')).not.toBeNull());
+    expect(screen.getByRole('link', { name: /Back to the request/ }).getAttribute('href')).toBe('/requests/r1');
+  });
+  test('a return path outside /requests is ignored', async () => {
+    render(<MemoryRouter initialEntries={['/equipment?return=https%3A%2F%2Fevil.example']}><EquipmentPage /></MemoryRouter>);
+    await waitFor(() => expect(screen.queryByText('Loading…')).toBeNull());
+    expect(screen.queryByRole('link', { name: /Back to the request/ })).toBeNull();
+  });
+});

@@ -19,6 +19,10 @@ import yourEquipment from './articles/your-equipment.html?raw';
 import imagingTrains from './articles/imaging-trains.html?raw';
 import observingSites from './articles/observing-sites.html?raw';
 import observerProfile from './articles/observer-profile.html?raw';
+import findingRequests from './articles/finding-requests.html?raw';
+import committingToRequests from './articles/committing-to-requests.html?raw';
+import scienceCases from './articles/science-cases.html?raw';
+import requestRequirements from './articles/request-requirements.html?raw';
 import contactingUs from './articles/contacting-us.html?raw';
 import adminInbox from './articles/admin-inbox.html?raw';
 
@@ -52,6 +56,9 @@ export interface HelpArticle {
 
 /** The equipment pages: the same rule as their navigation item (observers flag, observer permission). */
 const EQUIPMENT_ACCESS: Access = { feature: 'observers', permission: 'observer' };
+
+/** The Find requests pages: the same rule as their navigation items (requests flag, observer permission). */
+const REQUESTS_ACCESS: Access = { feature: 'requests', permission: 'observer' };
 
 export const ARTICLES: HelpArticle[] = [
   {
@@ -211,6 +218,46 @@ export const ARTICLES: HelpArticle[] = [
     html: observerProfile,
   },
   {
+    id: 'finding-requests',
+    title: 'Finding requests',
+    area: 'Finding and committing to requests',
+    summary: 'Matches, matches-if and not possible; reading the checklist and fixing unknowns.',
+    keywords: ['find requests', 'match', 'matches if', 'not possible', 'checklist', 'unknown', 'fix', 'pair', 'hard', 'preferred', 'filter', 'researcher'],
+    routes: ['/requests', '/requests/:id'],
+    access: REQUESTS_ACCESS,
+    html: findingRequests,
+  },
+  {
+    id: 'committing-to-requests',
+    title: 'Committing to a request',
+    area: 'Finding and committing to requests',
+    summary: 'What the researcher sees when you commit, changing or withdrawing, and My commitments.',
+    keywords: ['commit', 'commitment', 'withdraw', 'location', 'rounded', 'credit', 'observation license', 're-check', 'my commitments'],
+    routes: ['/requests/:id', '/requests/committed'],
+    access: REQUESTS_ACCESS,
+    html: committingToRequests,
+  },
+  {
+    id: 'science-cases',
+    title: 'Science cases',
+    area: 'Finding and committing to requests',
+    summary: 'What each kind of request asks of you, in a paragraph each.',
+    keywords: ['exoplanet', 'transit', 'variable star', 'occultation', 'astrometry', 'transient', 'spectroscopy', 'lucky imaging', 'deep imaging', 'custom'],
+    routes: ['/requests'],
+    access: REQUESTS_ACCESS,
+    html: scienceCases,
+  },
+  {
+    id: 'request-requirements',
+    title: 'Requirements and times, explained',
+    area: 'Finding and committing to requests',
+    summary: 'Every checklist line, hard versus preferred, visibility, windows, campaigns, as soon as possible and occultation paths.',
+    keywords: ['requirement', 'hard', 'preferred', 'visibility', 'window', 'campaign', 'asap', 'occultation path', 'timing', 'limiting magnitude', 'sky quality', 'unknown'],
+    routes: ['/requests/:id'],
+    access: REQUESTS_ACCESS,
+    html: requestRequirements,
+  },
+  {
     id: 'contacting-us',
     title: 'Contacting us',
     area: 'Getting started',
@@ -240,9 +287,21 @@ export function accessibleArticles(state: State, articles: HelpArticle[] = ARTIC
   return articles.filter((a) => canSee(a.access, state));
 }
 
+/**
+ * The articles that help with a page. A route may contain `:param` segments (`/requests/:id`); a pattern never
+ * claims a path that some article lists literally (`/requests/committed`).
+ */
 export function articlesForRoute(path: string, list: HelpArticle[]): HelpArticle[] {
   const p = path.length > 1 ? path.replace(/\/+$/, '') : path;
-  return list.filter((a) => a.routes.includes(p));
+  const literal = list.some((a) => a.routes.includes(p));
+  const matches = (route: string) => {
+    if (route === p) return true;
+    if (literal || !route.includes(':')) return false;
+    const r = route.split('/');
+    const q = p.split('/');
+    return r.length === q.length && r.every((seg, i) => seg.startsWith(':') ? q[i] !== '' : seg === q[i]);
+  };
+  return list.filter((a) => a.routes.some(matches));
 }
 
 const plain = (html: string) => html.replace(/<[^>]*>/g, ' ');

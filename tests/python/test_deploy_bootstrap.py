@@ -53,6 +53,10 @@ elif (svc, op) == ("dynamodb", "update-item") and "PERM#" in args[args.index("--
     if name in cfg.get("conflict_once", []) and tries == 1:
         fail("An error occurred (ConditionalCheckFailedException) when calling UpdateItem")
     print("{}")
+elif (svc, op) == ("lambda", "invoke"):
+    with open(args[-1], "w") as f:
+        f.write(cfg.get("invoke_result", "{}"))
+    print(json.dumps({"StatusCode": 200}))
 elif (svc, op) == ("dynamodb", "put-item"):
     item = json.loads(args[args.index("--item") + 1])
     if cfg["existing"] == "all" or item["pk"]["S"] in cfg["existing"]:
@@ -78,9 +82,13 @@ EQUIPMENT_ROUTES = ["GET /api/equipment",
                     "PUT /api/equipment/profile"]
 
 REQUESTS_ROUTES = ["GET /api/requests/mine", "POST /api/requests",
-                   "GET /api/requests/{id}", "PUT /api/requests/{id}", "DELETE /api/requests/{id}",
+                   "PUT /api/requests/{id}", "DELETE /api/requests/{id}",
                    "POST /api/requests/{id}/publish", "POST /api/requests/{id}/close",
-                   "POST /api/requests/{id}/cancel"]
+                   "POST /api/requests/{id}/cancel", "GET /api/requests/{id}/commitments"]
+REQUESTS_OBSERVER_ROUTES = ["GET /api/requests/search", "GET /api/requests/committed",
+                            "POST /api/requests/{id}/commitments", "PUT /api/requests/{id}/commitments",
+                            "POST /api/requests/{id}/commitments/withdraw", "GET /api/requests/{id}/researcher"]
+REQUESTS_SHARED_ROUTES = ["GET /api/requests/{id}"]
 MODERATION_ROUTES = ["GET /api/admin/requests", "POST /api/admin/requests/{id}/unpublish"]
 
 USER = {"Username": "user-1", "Attributes": [{"Name": "sub", "Value": "sub-123"},
@@ -92,7 +100,8 @@ MUTATING = {("cognito-idp", "create-group"), ("cognito-idp", "admin-add-user-to-
 
 class BootstrapTest(unittest.TestCase):
     def run_step(self, *extra, users=(USER,), mfa=("SOFTWARE_TOKEN_MFA",), group_exists=False,
-                 existing=(), outputs=None, step="authz-bootstrap", table=(), conflict_once=()):
+                 existing=(), outputs=None, step="authz-bootstrap", table=(), conflict_once=(),
+                 invoke_result="{}"):
         with tempfile.TemporaryDirectory() as tmp:
             tmp = Path(tmp)
             aws = tmp / "aws"
@@ -103,7 +112,8 @@ class BootstrapTest(unittest.TestCase):
                 {"api": {"AuthzTableName": "authz-table"}, "identity": {"UserPoolId": "pool-1"}},
                 "users": list(users), "mfa": list(mfa), "group_exists": group_exists,
                 "existing": existing if existing == "all" else list(existing),
-                "table": list(table), "conflict_once": list(conflict_once)}))
+                "table": list(table), "conflict_once": list(conflict_once),
+                "invoke_result": invoke_result}))
             env = dict(os.environ, PATH=f"{tmp}{os.pathsep}{os.environ['PATH']}",
                        FAKE_AWS_LOG=str(tmp / "log"), FAKE_AWS_CONFIG=str(tmp / "config.json"))
             result = subprocess.run(
@@ -145,8 +155,11 @@ class BootstrapTest(unittest.TestCase):
             ("PERM#requests:create", "META"), ("ROLE#researcher", "PERM#requests:create"),
             ("PERM#requests:moderate", "META"), ("ROLE#admin", "PERM#requests:moderate"),
             *((f"ROUTE#{k}", "META") for k in REQUESTS_ROUTES),
+            *((f"ROUTE#{k}", "META") for k in REQUESTS_OBSERVER_ROUTES),
+            *((f"ROUTE#{k}", "META") for k in REQUESTS_SHARED_ROUTES),
             ("PERM#inbox:manage", "META"), ("ROLE#admin", "PERM#inbox:manage"),
             ("ROUTE#POST /api/contact/me", "META"),
+            ("ROUTE#GET /api/costs", "META"),
             *((f"ROUTE#{k}", "META") for k in RESEARCHER_ROUTES),
             *((f"ROUTE#{k}", "META") for k in REVIEW_ROUTES),
             *((f"ROUTE#{k}", "META") for k in EQUIPMENT_ROUTES),
@@ -158,6 +171,8 @@ class BootstrapTest(unittest.TestCase):
         # Contact: the signed-in submit needs a sign-in; the public one is not behind the authorizer.
         self.assertEqual(puts[("ROUTE#POST /api/contact/me", "META")]["permissions"], {"SS": ["authenticated"]})
         self.assertNotIn(("ROUTE#POST /api/contact", "META"), puts)
+        # Platform costs: any signed-in user (the costs flag gates it in the API).
+        self.assertEqual(puts[("ROUTE#GET /api/costs", "META")]["permissions"], {"SS": ["authenticated"]})
         self.assertEqual(puts[("ROLE#admin", "PERM#inbox:manage")]["grantedBy"], {"S": "bootstrap"})
         self.assertIn("description", puts[("PERM#inbox:manage", "META")])
         self.assertEqual(puts[("ROUTE#GET /api/me", "META")]["permissions"], {"SS": ["authenticated"]})
@@ -174,6 +189,12 @@ class BootstrapTest(unittest.TestCase):
         # Science requests: researchers create them; the moderation routes are admin routes (above).
         for route in REQUESTS_ROUTES:
             self.assertEqual(puts[(f"ROUTE#{route}", "META")]["permissions"], {"SS": ["requests:create"]}, route)
+        # Observers search, commit and see researcher details (observer, so admins are refused); the request
+        # detail serves owners and observers, and the function decides.
+        for route in REQUESTS_OBSERVER_ROUTES:
+            self.assertEqual(puts[(f"ROUTE#{route}", "META")]["permissions"], {"SS": ["observer"]}, route)
+        for route in REQUESTS_SHARED_ROUTES:
+            self.assertEqual(puts[(f"ROUTE#{route}", "META")]["permissions"], {"SS": ["authenticated"]}, route)
         for route in MODERATION_ROUTES:
             self.assertIn(route, admin_routes)
         for key in [("ROLE#researcher", "PERM#researcher"), ("ROLE#admin", "PERM#researchers:review"),
@@ -301,11 +322,48 @@ class BootstrapTest(unittest.TestCase):
         sys.path.insert(0, str(DEPLOY.parent))
         import deploy  # noqa: E402
         self.assertEqual(sorted(deploy.BOOTSTRAP_REQUESTS_ROUTES), sorted(REQUESTS_ROUTES))
-        self.assertEqual(deploy.Deployer.api_routes(None, "/api/requests"), sorted(REQUESTS_ROUTES))
+        self.assertEqual(sorted(deploy.BOOTSTRAP_REQUESTS_OBSERVER_ROUTES), sorted(REQUESTS_OBSERVER_ROUTES))
+        self.assertEqual(deploy.BOOTSTRAP_REQUESTS_SHARED_ROUTES, REQUESTS_SHARED_ROUTES)
+        self.assertEqual(deploy.Deployer.api_routes(None, "/api/requests"),
+                         sorted(REQUESTS_ROUTES + REQUESTS_OBSERVER_ROUTES + REQUESTS_SHARED_ROUTES))
         self.assertEqual(deploy.Deployer.api_routes(None, "/api/admin/requests"), sorted(MODERATION_ROUTES))
         requirements = deploy.bootstrap_route_requirements(deploy.api_route_keys("/api/admin/"))
         for route in MODERATION_ROUTES:
             self.assertEqual(requirements[route], "admin", route)
+
+    def test_costs_routes_are_the_costs_routes_of_api_yaml(self):
+        sys.path.insert(0, str(DEPLOY.parent))
+        import deploy  # noqa: E402
+        self.assertEqual(deploy.BOOTSTRAP_COSTS_ROUTES, ["GET /api/costs"])
+        self.assertEqual(deploy.Deployer.api_routes(None, "/api/costs"), ["GET /api/costs"])
+
+    def test_costs_fetch_invokes_the_fetch_function_once(self):
+        outputs = {"api": {"CostsFetchFunctionName": "og-api-CostsFetchFunction-abc"}}
+        result, calls = self.run_step(step="costs-fetch", outputs=outputs,
+                                      invoke_result='{"ok":true,"months":13,"services":9,"days":8}')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        invokes = [c for c in calls if (c[0], c[1]) == ("lambda", "invoke")]
+        self.assertEqual(len(invokes), 1)
+        self.assertEqual(invokes[0][invokes[0].index("--function-name") + 1], "og-api-CostsFetchFunction-abc")
+        self.assertEqual(invokes[0][invokes[0].index("--region") + 1], "us-east-2")
+        self.assertIn('"months":13', result.stdout)
+
+    def test_costs_fetch_reports_a_failed_fetch(self):
+        outputs = {"api": {"CostsFetchFunctionName": "fn"}}
+        result, _ = self.run_step(step="costs-fetch", outputs=outputs,
+                                  invoke_result='{"errorType":"CostsFetchFailed","errorMessage":"costs fetch failed: AccessDeniedException"}')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("the fetch failed", result.stderr)
+
+    def test_costs_fetch_dry_run_invokes_nothing_and_review_is_refused(self):
+        outputs = {"api": {"CostsFetchFunctionName": "fn"}}
+        result, calls = self.run_step("--dry-run", step="costs-fetch", outputs=outputs)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual([c for c in calls if c[0] == "lambda"], [])
+        self.assertIn("lambda invoke", result.stdout)
+        result, calls = self.run_step("--review", step="costs-fetch", outputs=outputs)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual([c for c in calls if c[0] == "lambda"], [])
 
     def test_existing_group_is_not_recreated(self):
         _, calls = self.run_step(group_exists=True)
@@ -429,9 +487,9 @@ class UseCountsTest(unittest.TestCase):
             # The researcher role's grant and the admin role's exclusion.
             "PERM#researcher": 2,
             "PERM#researchers:review": 1 + len(self.deploy.BOOTSTRAP_REVIEW_ROUTES),
-            # The default grant, the admin role's exclusion and the equipment routes.
-            "PERM#observer": 2 + len(self.deploy.BOOTSTRAP_EQUIPMENT_ROUTES),
-            # The researcher role's grant and the eight researcher request routes.
+            # The default grant, the admin role's exclusion, the equipment routes and the observer request routes.
+            "PERM#observer": 2 + len(self.deploy.BOOTSTRAP_EQUIPMENT_ROUTES) + len(self.deploy.BOOTSTRAP_REQUESTS_OBSERVER_ROUTES),
+            # The researcher role's grant and the researcher request routes.
             "PERM#requests:create": 1 + len(self.deploy.BOOTSTRAP_REQUESTS_ROUTES),
             # The admin role's grant (the moderation routes require admin in the route map).
             "PERM#requests:moderate": 1,

@@ -19,6 +19,7 @@ Steps (run in the order given):
     api           test, build, package, and deploy the API
     authz-bootstrap  make --admin-email the first admin (idempotent; lockout recovery)
     authz-uses    recount each permission's uses (idempotent back-fill; authz-bootstrap runs it too)
+    costs-fetch   invoke the platform costs fetch now (normally daily at 07:00 UTC)
     foundation    certificate hosting site
     app           email identity artifacts api hosting site
 
@@ -69,6 +70,26 @@ GROUPS = {
 }
 
 
+# What the human checks in the api step's change set before executing it (README "5. API").
+# Printed by `api --review` and `api --dry-run`.
+API_REVIEW_CHECKS = [
+    # Observations storage (T-071, docs/design/request-responses.md §8).
+    "ObservationsBucket (observatorygrid-observations-<account>-<region>) is new: Add, never Modify/Replace; "
+    "public access block all on, BucketOwnerEnforced, SSE-KMS with ObservationsKey and bucket key on, "
+    "CORS PUT only from https://<DomainName>, lifecycle aborts incomplete multipart uploads after 7 days, "
+    "event notification to ObservationInspectFunction for responses/",
+    "ObservationsBucketPolicy holds only the RequireTLS deny",
+    "ObservationsKey and alias/observatorygrid-observations are new; the key policy grants only the account "
+    "root, ResponsesRole (GenerateDataKey, Decrypt) and ObservationInspectRole (Decrypt), both via S3 "
+    "and this bucket only",
+    "ResponsesTable is new (pk/sk, GSIs by-observer and by-retention, data key, PITR); no existing table "
+    "shows Replacement",
+    "ResponsesRole, ObservationInspectRole, ResponsesSweepRole and the two observations-key policies: "
+    "no '*' action or resource; S3 only on <bucket>/responses/* (ListBucket by prefix responses/)",
+    "ResponsesFunction, ObservationInspectFunction, ResponsesSweepFunction are placeholders; no new API "
+    "route; ResponsesSweepSchedule runs daily at 00:45 UTC",
+]
+
 BOOTSTRAP_ACTOR = "bootstrap"
 # Route requirements the bootstrap writes (docs/design/authorization.md §6).
 BOOTSTRAP_AUTHENTICATED_ROUTES = ["GET /api/profile", "PATCH /api/profile", "GET /api/me"]
@@ -103,9 +124,21 @@ BOOTSTRAP_EQUIPMENT_ROUTES = ["GET /api/equipment",
 # to the researcher role. The moderation routes are under /api/admin, so they require `admin` like
 # every admin route (found in api.yaml); the requests function also requires requests:moderate.
 BOOTSTRAP_REQUESTS_ROUTES = ["GET /api/requests/mine", "POST /api/requests",
-                             "GET /api/requests/{id}", "PUT /api/requests/{id}", "DELETE /api/requests/{id}",
+                             "PUT /api/requests/{id}", "DELETE /api/requests/{id}",
                              "POST /api/requests/{id}/publish", "POST /api/requests/{id}/close",
-                             "POST /api/requests/{id}/cancel"]
+                             "POST /api/requests/{id}/cancel", "GET /api/requests/{id}/commitments"]
+# Science requests, observer routes (same design, §6, §7): search, commitments and researcher
+# details need the observer permission (a default grant; admins are excluded from it).
+BOOTSTRAP_REQUESTS_OBSERVER_ROUTES = ["GET /api/requests/search", "GET /api/requests/committed",
+                                      "POST /api/requests/{id}/commitments",
+                                      "PUT /api/requests/{id}/commitments",
+                                      "POST /api/requests/{id}/commitments/withdraw",
+                                      "GET /api/requests/{id}/researcher"]
+# GET /api/requests/{id} serves the owner (requests:create) and observers alike, so the route map
+# requires only `authenticated`; the requests function decides (and answers 403 to anyone else).
+BOOTSTRAP_REQUESTS_SHARED_ROUTES = ["GET /api/requests/{id}"]
+# Platform costs (docs/design/platform-costs.md §5): any signed-in user (behind the `costs` flag).
+BOOTSTRAP_COSTS_ROUTES = ["GET /api/costs"]
 # Cognito groups (roles) the bootstrap creates, with their descriptions.
 BOOTSTRAP_GROUPS = {
     "admin": "Administrators (full access to the admin API)",
@@ -159,7 +192,10 @@ def bootstrap_route_requirements(admin_routes: list[str]) -> dict[str, str]:
     requirements.update({r: "researchers:review" for r in BOOTSTRAP_REVIEW_ROUTES})
     requirements.update({r: "observer" for r in BOOTSTRAP_EQUIPMENT_ROUTES})
     requirements.update({r: "requests:create" for r in BOOTSTRAP_REQUESTS_ROUTES})
+    requirements.update({r: "observer" for r in BOOTSTRAP_REQUESTS_OBSERVER_ROUTES})
+    requirements.update({r: "authenticated" for r in BOOTSTRAP_REQUESTS_SHARED_ROUTES})
     requirements.update({r: "authenticated" for r in BOOTSTRAP_CONTACT_ROUTES})
+    requirements.update({r: "authenticated" for r in BOOTSTRAP_COSTS_ROUTES})
     # After the admin routes: the Inbox routes require inbox:manage instead of admin (the floor adds admin).
     requirements.update({r: "inbox:manage" for r in BOOTSTRAP_INBOX_ROUTES})
     return requirements
@@ -496,6 +532,15 @@ class Deployer:
             params.append(f"InboxReplyTo={self.args.inbox_reply_to}")
         self.deploy("api", ROOT / "api" / "dist" / "api.packaged.yaml", params or None,
                     capabilities=["CAPABILITY_IAM"], s3_bucket=bucket)
+        if self.preview:
+            self.print_checks("api", API_REVIEW_CHECKS)
+
+    def print_checks(self, step: str, checks: list[str]) -> None:
+        """What to look for in the change set before executing it (README lists the same)."""
+        where = "the change set in the CloudFormation console" if self.args.review else "the change set"
+        print(f"\nBefore executing {STACKS[step]}, check in {where}:")
+        for check in checks:
+            print(f"  - {check}")
 
 
     # -- authz-bootstrap -------------------------------------------------
@@ -680,6 +725,28 @@ class Deployer:
             raise DeployError("authz-uses has no change sets; use --dry-run to preview it")
         self.backfill_uses(self.output("api", "AuthzTableName"))
 
+    # -- costs-fetch -----------------------------------------------------
+
+    def step_costs_fetch(self) -> None:
+        """Invoke the costs fetch once (docs/design/platform-costs.md §3), e.g. right after the
+        api deploy instead of waiting for 07:00 UTC. It prints only counts; the snapshot is in
+        CostsTable."""
+        self.heading("Platform costs fetch")
+        if self.args.review:
+            raise DeployError("costs-fetch has no change sets; use --dry-run to preview it")
+        function = self.output("api", "CostsFetchFunctionName")
+        out = ROOT / "build" / "costs-fetch.json"
+        if not self.args.dry_run:
+            out.parent.mkdir(parents=True, exist_ok=True)
+        self.run(["aws", "lambda", "invoke", "--region", REGION, "--function-name", function,
+                  "--cli-binary-format", "raw-in-base64-out", "--payload", "{}", str(out.relative_to(ROOT))])
+        if not self.args.dry_run:
+            result = out.read_text()
+            print(f"  result: {result}")
+            if '"ok":true' not in result.replace(" ", ""):
+                raise DeployError("the fetch failed; see /observatorygrid/api/costs-fetch in CloudWatch Logs "
+                                  "(Cost Explorer must be enabled on the account first)")
+
 
 def researcher_notice_version() -> str:
     """The Researcher Privacy Notice version the site ships (site/src/legal/researcherNotice.ts)."""
@@ -698,7 +765,7 @@ def email_or_empty(value: str) -> str:
 
 
 STEP_NAMES = ["lint", "certificate", "hosting", "site", "email", "email-status",
-              "identity", "artifacts", "api", "authz-bootstrap", "authz-uses"]
+              "identity", "artifacts", "api", "authz-bootstrap", "authz-uses", "costs-fetch"]
 
 
 def parse_args(argv: list[str]) -> argparse.Namespace:
