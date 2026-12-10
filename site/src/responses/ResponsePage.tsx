@@ -10,6 +10,7 @@ import { usePageTitle } from '../usePageTitle';
 import { Dialog, ErrorNote, Group, PageHeader, Stack } from '../ui';
 import { both } from '../requests/format';
 import AnalysisResults, { ANALYSIS_STATUSES } from './AnalysisResults';
+import PhotometryResults from './PhotometryResults';
 import Comments from './Comments';
 import { formatBytes, nightText, STATUS_LABEL } from './format';
 import LicenseStep from './LicenseStep';
@@ -174,6 +175,7 @@ export default function ResponsePage() {
             </Stack>
           </Group>
           {ANALYSIS_STATUSES.includes(response.status) && <AnalysisResults responseId={response.id} status={response.status} summary={response.analysis?.summary} report={response.analysis?.report} />}
+          {ANALYSIS_STATUSES.includes(response.status) && response.photometry && <PhotometryResults responseId={response.id} photometry={response.photometry} />}
           {response.status !== 'removed' && <Comments responseId={response.id} canPost />}
         </>
       )}
