@@ -45,6 +45,18 @@ Third-party software, fonts, themes, images, and other materials retain their or
 
 These files are not covered by this repository's Apache-2.0 or CC BY 4.0 licenses. They are admitted for non-commercial use by the human's decision of 2026-12-09 (CLAUDE.md rule 1, `docs/design/frame-analysis.md` §5). ESA's written authorisation was requested on 2026-12-09 and must be recorded in `analysis/THIRD-PARTY.md` before ObservatoryGrid charges for anything.
 
+### Comparison-star sources (photometry)
+
+Comparison-star magnitudes for photometry (`docs/design/photometry.md` §2 decision 3) are third-party
+data and are not committed. As of 2026-12-10 **no source is in use**:
+
+- The **AAVSO Variable Star Plotter** and its comparison sequences are not used yet. Their terms (API
+  use, storage, redistribution, credit, commercial use) could not be confirmed.
+- **Gaia DR3** photometry is not used as a comparison source because of its non-commercial licence (above).
+
+The findings, and what a source needs before it can be used, are in `analysis/THIRD-PARTY.md`
+("Comparison-star sources").
+
 ## Exceptions
 
 A license notice attached to an individual file or directory takes precedence over the defaults described here.

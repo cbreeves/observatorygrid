@@ -116,3 +116,54 @@ WHERE 1 = CONTAINS(POINT('ICRS', ra, dec), CIRCLE('ICRS', 132.846, 11.814, 0.37)
 
 `analysis/requirements.txt` (numpy, astropy, pyerfa, astropy-iers-data, packaging, PyYAML, lz4,
 zstandard), pinned and checked against `tools/allowed-licenses.json` by the `licenses` CI step.
+
+## Comparison-star sources (photometry; T-102, 2026-12-10)
+
+Catalog magnitudes for comparison stars (`docs/design/photometry.md` §2 decision 3). They are fetched
+outside the analysis network and stored with the request, never installed in the image. **No source is
+usable today.** `shared/photometry/comparison-sources.ts` records each candidate with `usable: false`,
+and nothing calls the fetch module (`api/src/lib/comparison-stars.ts`) until the human records a usable
+source here.
+
+### AAVSO Variable Star Plotter (VSP) and its comparison sequences: **not usable (terms unclear)**
+
+As found on 2026-12-10:
+
+- The API answers at `https://apps.aavso.org/vsp/api/chart/?format=json&ra=…&dec=…&fov=…&maglimit=…`
+  (`app.aavso.org` answers 301 to it). The JSON (`chartid`, `photometry: [{auid, ra, dec, label,
+  bands: [{band, mag, error}], comments}]`, …) carries **no licence or terms field**. The VSP page
+  (`https://app.aavso.org/vsp/`) shows no terms. It says VSP "retrieves comparison and field stars from
+  the VizieR catalog service", so some magnitudes may come from other catalogues with their own terms.
+- No terms page could be read. AAVSO's website (www, archive and mintaka hosts) answers automated
+  clients with HTTP 403 and a bot check. The pages that could not be read were the API documentation
+  (`https://aavso.org/apps/api/docs`), the terms of use (`https://www.aavso.org/terms-use`), the "To
+  Colleagues Using AAVSO Data" letter, and the Data Usage Guidelines of October 2025
+  (`https://mintaka.aavso.org/sites/default/files/2025-10/Data_Usage_25-10-01.pdf`).
+- Search-result excerpts only (not read, so not quoted as terms): the 2025 guidelines cover the AAVSO
+  International Database, VSX, AVSpec, APASS and SID and ask users to acknowledge AAVSO. The older letter
+  says AAVSO data "are and always will be provided free of charge upon request, as a service to the
+  scientific community". AAVSO software is "copyrighted by the AAVSO. All rights reserved." None of them
+  mentions VSP output, the comparison sequences, automated API use, redistribution or commercial use.
+  No Creative Commons licence was found for any of it.
+
+Under CLAUDE.md rule 1 (anything unclear → blocked), VSP is not usable until a person records its terms
+here. The terms must cover automated API calls from our servers, storing the sequences with a request,
+showing and exporting them (CSV, AAVSO extended format), the credit line, and use in a service that may
+charge fees. They can come from the pages above, read in a browser, or from AAVSO in writing
+(aavso@aavso.org). The proposed credit is in `shared/photometry/comparison-sources.ts`.
+
+### Gaia DR3 photometry: **not usable as a comparison source (non-commercial)**
+
+The licence is the one recorded above under "Gaia DR3" (CC BY-NC 3.0 IGO; ESA's authorisation needed
+before any use that "directly or indirectly generates a financial gain"). It was confirmed again on
+2026-12-10 on `https://www.cosmos.esa.int/web/gaia-users/license` and
+`https://www.cosmos.esa.int/web/esdc/terms-and-conditions`. The decision of 2026-12-09 admits Gaia DR3
+only as ASTAP's star database and the test extract (CLAUDE.md rule 1 names those two). Fetching Gaia
+magnitudes from the archive and storing them with requests would be a new use, so it stays excluded
+unless the human extends the decision. Fetching from the archive would also be a new outbound host
+(`gea.esac.esa.int`). If the human does extend it, the credit is "ESA/Gaia/DPAC", with the
+acknowledgement from the Gaia DR3 documentation (`sec_credit_and_citation_instructions`): "This work has
+made use of data from the European Space Agency (ESA) mission Gaia (https://www.cosmos.esa.int/gaia),
+processed by the Gaia Data Processing and Analysis Consortium (DPAC,
+https://www.cosmos.esa.int/web/gaia/dpac/consortium). Funding for the DPAC has been provided by national
+institutions, in particular the institutions participating in the Gaia Multilateral Agreement."
