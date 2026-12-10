@@ -120,14 +120,52 @@ zstandard), pinned and checked against `tools/allowed-licenses.json` by the `lic
 ## Comparison-star sources (photometry; T-102, 2026-12-10)
 
 Catalog magnitudes for comparison stars (`docs/design/photometry.md` §2 decision 3). They are fetched
-outside the analysis network and stored with the request, never installed in the image. **No source is
-usable today.** `shared/photometry/comparison-sources.ts` records each candidate with `usable: false`,
-and nothing calls the fetch module (`api/src/lib/comparison-stars.ts`) until the human records a usable
-source here.
+outside the analysis network and stored with the request, never installed in the image. **AAVSO VSP
+is accepted provisionally (2026-12-10); Gaia DR3 magnitudes are not usable.**
+`shared/photometry/comparison-sources.ts` records each candidate, its `usable` flag and its credit
+lines. The fetch module (`api/src/lib/comparison-stars.ts`) is not called yet; wiring it in is a
+follow-up of T-102.
 
-### AAVSO Variable Star Plotter (VSP) and its comparison sequences: **not usable (terms unclear)**
+### AAVSO Variable Star Plotter (VSP) and its comparison sequences: **accepted provisionally (human decision, 2026-12-10)**
 
-As found on 2026-12-10:
+**Decision.** AAVSO publishes no terms of use for VSP that we can find, and its Data Usage Guidelines
+ask only for acknowledgement. The human decided on 2026-12-10 (T-102) to accept VSP **for now** as a
+comparison-star source, for the uses in `docs/design/photometry.md` §2 decision 3: server-side queries
+from the requests API (outside the VPC), storage of the sequences with the request, display, and export
+by the observer (CSV and AAVSO Extended File Format).
+
+- **Provisional.** The human asked aavso@aavso.org in writing on 2026-12-10 about automated access,
+  storage, export, fee-charging use and the credit wording. **T-119** (human) records AAVSO's answer here
+  and revisits the decision. If AAVSO objects or sets conditions, VSP goes back to `usable: false` (or
+  its use is adapted) before anything depends on it.
+- **Before ObservatoryGrid charges for anything**, AAVSO's written answer must be recorded here (the
+  same condition as for Gaia DR3; CLAUDE.md rule 1).
+- **Credit** (beneath any light curve whose magnitudes use VSP; `comparisonCredits()`):
+  1. "Comparison-star sequences from the AAVSO Variable Star Plotter (VSP), American Association of
+     Variable Star Observers, aavso.org" (our wording; AAVSO's guidelines have no VSP line).
+  2. "This research was made possible through the use of the AAVSO Photometric All-Sky Survey (APASS),
+     funded by the Robert Martin Ayers Sciences Fund and NSF AST-1412587" (the APASS acknowledgement,
+     word for word from the guidelines; citation: Henden et al., "APASS Data Release 10", AAS 232,
+     223.06, 2018).
+
+**The terms page.** `https://www.aavso.org/terms-use` answers 404, in a browser as well (checked by the
+human, 2026-12-10).
+
+**AAVSO Data Usage Guidelines** (dated 2025-10-01, three pages;
+`https://cdn.aavso.org/archive/sites/default/files/2025-10/Data_Usage_25-10-01.pdf`, supplied by the
+human and read in full on 2026-12-10):
+
+- "The AAVSO provides free access to a growing collection of data …" and "We request that all users of
+  AAVSO data abide by the guidelines specified below."
+- The guidelines concern publications: acknowledge the observers (co-authorship when the data are
+  critical), use the recommended acknowledgement text and AAS facility keywords, cite formally, and
+  notify aavso@aavso.org of publications. The acknowledgement table covers the AID, sunspot, SID, VSX,
+  AVSpec and ExoDB databases, observing campaigns and alerts, and APASS (quoted above).
+- They say nothing about VSP, comparison sequences or charts; carry no licence or rights statement; and
+  say nothing about automated or API access, storing, redisplaying or exporting data, or commercial use.
+  That gap is what the written request to AAVSO asks about.
+
+Earlier findings (automated session, 2026-12-10):
 
 - The API answers at `https://apps.aavso.org/vsp/api/chart/?format=json&ra=…&dec=…&fov=…&maglimit=…`
   (`app.aavso.org` answers 301 to it). The JSON (`chartid`, `photometry: [{auid, ra, dec, label,
@@ -146,13 +184,14 @@ As found on 2026-12-10:
   mentions VSP output, the comparison sequences, automated API use, redistribution or commercial use.
   No Creative Commons licence was found for any of it.
 
-Under CLAUDE.md rule 1 (anything unclear → blocked), VSP is not usable until a person records its terms
-here. The terms must cover automated API calls from our servers, storing the sequences with a request,
-showing and exporting them (CSV, AAVSO extended format), the credit line, and use in a service that may
-charge fees. They can come from the pages above, read in a browser, or from AAVSO in writing
-(aavso@aavso.org). The proposed credit is in `shared/photometry/comparison-sources.ts`.
+Because the terms were unclear (CLAUDE.md rule 1), VSP was first marked not usable; the human's
+provisional decision above replaces that. Stars VSP takes from VizieR are covered by the same decision
+and are part of the question put to AAVSO.
 
 ### Gaia DR3 photometry: **not usable as a comparison source (non-commercial)**
+
+The human's decision of 2026-12-10 (T-102) leaves Gaia DR3 magnitudes rejected as a comparison source:
+the exception of 2026-12-09 is not extended to them.
 
 The licence is the one recorded above under "Gaia DR3" (CC BY-NC 3.0 IGO; ESA's authorisation needed
 before any use that "directly or indirectly generates a financial gain"). It was confirmed again on

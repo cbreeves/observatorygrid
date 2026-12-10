@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Comparison stars stored with a published request (docs/design/photometry.md §2 decision 3, §3; spike T-102).
-// NOT WIRED IN: nothing calls this module yet. AAVSO's terms for VSP and its sequences could not be confirmed
-// (analysis/THIRD-PARTY.md "Comparison-star sources"), so no source is usable until the human records them; then
-// the requests handler calls refreshComparisons on publish and edit, and the daily sweep with `sweep`.
+// NOT WIRED IN: nothing calls this module yet. AAVSO VSP is accepted provisionally (human decision 2026-12-10,
+// T-102, T-119; analysis/THIRD-PARTY.md "Comparison-star sources"); a follow-up ticket makes the requests handler
+// call refreshComparisons on publish and edit, and the daily sweep with `sweep`.
 // The analysis network has no internet, so the requests API fetches each target's comparison sequence from the
 // AAVSO Variable Star Plotter (VSP) when a photometry request is published or edited, and the daily sweep fills
 // in what is missing or stale. The analysis task reads the items from RequestsTable.

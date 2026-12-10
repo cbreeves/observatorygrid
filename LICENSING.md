@@ -48,14 +48,20 @@ These files are not covered by this repository's Apache-2.0 or CC BY 4.0 license
 ### Comparison-star sources (photometry)
 
 Comparison-star magnitudes for photometry (`docs/design/photometry.md` §2 decision 3) are third-party
-data and are not committed. As of 2026-12-10 **no source is in use**:
+data and are not committed. As of 2026-12-10:
 
-- The **AAVSO Variable Star Plotter** and its comparison sequences are not used yet. Their terms (API
-  use, storage, redistribution, credit, commercial use) could not be confirmed.
+- The **AAVSO Variable Star Plotter** (VSP) and its comparison sequences are **accepted provisionally** by
+  the human's decision of 2026-12-10 (T-102). AAVSO publishes no terms of use for VSP
+  (`https://www.aavso.org/terms-use` answers 404); its Data Usage Guidelines (2025-10-01) offer "free
+  access" and ask only for acknowledgement. Uses: server-side queries, storage with the request, display,
+  and export by the observer. Credit: a VSP line and the APASS acknowledgement from the guidelines
+  ("This research was made possible through the use of the AAVSO Photometric All-Sky Survey (APASS),
+  funded by the Robert Martin Ayers Sciences Fund and NSF AST-1412587"). AAVSO has been asked in writing;
+  T-119 records the answer, and the acceptance is withdrawn or adapted if AAVSO objects. **Before
+  ObservatoryGrid charges for anything**, AAVSO's written answer must be recorded in `analysis/THIRD-PARTY.md`.
 - **Gaia DR3** photometry is not used as a comparison source because of its non-commercial licence (above).
 
-The findings, and what a source needs before it can be used, are in `analysis/THIRD-PARTY.md`
-("Comparison-star sources").
+The findings, quotations and conditions are in `analysis/THIRD-PARTY.md` ("Comparison-star sources").
 
 ## Exceptions
 

@@ -2,7 +2,7 @@
 id: T-102
 title: Comparison-star sources spike: AAVSO VSP and Gaia DR3 terms, access outside the VPC, storage with the request
 milestone: M13 Photometry
-status: todo
+status: done
 depends: [T-079, T-063]
 size: M
 model: opus
@@ -27,7 +27,7 @@ Design: `docs/design/photometry.md` decision 3. The analysis network has no inte
 
 ## Acceptance criteria
 - [x] Terms recorded or sources rejected with reasons.
-- [x] Access path implemented and tested, or the ticket blocked with the question for the human. (Both: built and tested, not wired in; blocked on the questions below.)
+- [x] Access path implemented and tested, or the ticket blocked with the question for the human. (Built and tested, not wired in; AAVSO VSP accepted provisionally by the human on 2026-12-10, wiring is a follow-up.)
 - [x] `tools/ci.sh` passes.
 
 ## Verify
@@ -37,7 +37,8 @@ tools/ci.sh
 ```
 
 ## Follow-ups
-- Once a source is usable, wire `refreshComparisons` into `api/src/handlers/requests.ts`: on publish and on edit of a published request (budget `requestBudgetMs`), and in `sweepExpired` (`sweep = true`, budget `sweepBudgetMs`). Add handler tests, and set `usable: true` in `shared/photometry/comparison-sources.ts`. Small: no IAM or template change, since the requests role already covers `REQ#*` items.
+- Wire `refreshComparisons` into `api/src/handlers/requests.ts` (AAVSO VSP is now `usable: true`): on publish and on edit of a published request (budget `requestBudgetMs`), and in `sweepExpired` (`sweep = true`, budget `sweepBudgetMs`). Add handler tests. Small: no IAM or template change, since the requests role already covers `REQ#*` items. Consider gating the fetch on `usableComparisonSources()` so that setting `usable: false` (T-119) stops it without a code change elsewhere.
+- The site does not show `comparisonCredits()` yet; the light-curve view (T-104) does.
 - Custom requests have no `photometry` flag yet (design decision 1), so only `exoplanet-transit` and `variable-stars` get comparison stars. The flag belongs with T-104.
 - The analysis task's role (T-104) needs `dynamodb:Query` on `RequestsTable` with `LeadingKeys` `REQ#*` to read `COMP#` items.
 
@@ -73,3 +74,12 @@ The next run:
 2. Records the provisional acceptance, the 404, the guidelines' wording (quoted and dated), the pending request, T-119 and the before-charging condition in `analysis/THIRD-PARTY.md` ("Comparison-star sources"), `LICENSING.md`'s third-party section and `docs/design/photometry.md` §2 decision 3 (replacing "no source is usable yet").
 3. Adds one sentence to CLAUDE.md rule 1 after the Gaia exception: AAVSO VSP comparison sequences are accepted provisionally by the human's decision of 2026-12-10 (T-102, T-119; `analysis/THIRD-PARTY.md`), pending AAVSO's written answer, which must be recorded before ObservatoryGrid charges for anything.
 4. Leaves the module unwired (wiring stays the Follow-up), runs the Verify commands and `tools/ci.sh`, and marks the ticket done.
+
+### 2026-12-10 — provisional acceptance applied (Claude, headless); done
+- Reviewed the branch: the earlier commits hold the access path, tests and the blocked-state documents; no uncommitted work.
+- `shared/photometry/comparison-sources.ts`: AAVSO VSP `usable: true`; `credit` became `credits` (two lines: a VSP line in our wording, and the APASS acknowledgement word for word from the Data Usage Guidelines). `comparisonCredits()` flattens them without repeats. Header comment of `api/src/lib/comparison-stars.ts` updated; the module stays unwired (Follow-ups).
+- Tests: `api/test/comparison-stars.test.ts` now asserts VSP is the only usable source, Gaia is not one, and the two credit lines (APASS text exact).
+- Recorded the provisional acceptance, the 404 on `aavso.org/terms-use`, the guidelines' wording (dated 2025-10-01, quoted), the pending written request to aavso@aavso.org, T-119 and the before-charging condition in `analysis/THIRD-PARTY.md` ("Comparison-star sources"), `LICENSING.md` (third-party section) and `docs/design/photometry.md` §2 decision 3, §3 and §4. Gaia DR3 magnitudes stay rejected (noted in all three).
+- CLAUDE.md rule 1: added the sentence on AAVSO VSP's provisional acceptance after the Gaia exception, as the human asked.
+- Verify: `npm --prefix api test` 774 tests, 0 failed (after `npm --prefix api ci`: the merged branch had added AWS SDK packages not yet installed in this worktree); `tools/ci.sh` CI OK.
+- No deviations from the human's instructions. No IAM or template change.

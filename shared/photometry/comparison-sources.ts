@@ -11,8 +11,8 @@ export interface ComparisonSource {
   id: ComparisonSourceId;
   /** The source's name as shown to users. */
   name: string;
-  /** The credit line shown beneath a light curve whose magnitudes use this source. */
-  credit: string;
+  /** The credit lines shown beneath a light curve whose magnitudes use this source, in order. */
+  credits: readonly string[];
   /** Where users can read about the source and its terms. */
   url: string;
   /** Whether its terms are recorded and allow our use (CLAUDE.md rule 1). Nothing fetches from a source that is not. */
@@ -20,7 +20,11 @@ export interface ComparisonSource {
 }
 
 /**
- * Candidate sources. AAVSO VSP is not usable yet: its terms could not be confirmed (T-102 is blocked on the human).
+ * Candidate sources. AAVSO VSP is accepted provisionally by the human's decision of 2026-12-10 (T-102): AAVSO
+ * publishes no terms of use for VSP, and its Data Usage Guidelines (2025-10-01) ask only for acknowledgement. The
+ * human has asked aavso@aavso.org in writing; T-119 records the answer, and if AAVSO objects or sets conditions this
+ * goes back to `usable: false` (or is adapted). AAVSO's answer must be recorded before ObservatoryGrid charges for
+ * anything. The credits are the APASS acknowledgement from those guidelines, plus a VSP line.
  * Gaia DR3 is not one of them: its CC BY-NC 3.0 IGO licence is admitted only for the ASTAP star
  * database and the test extract (CLAUDE.md rule 1); see analysis/THIRD-PARTY.md "Comparison-star sources".
  */
@@ -28,9 +32,12 @@ export const COMPARISON_SOURCES: Record<ComparisonSourceId, ComparisonSource> = 
   'aavso-vsp': {
     id: 'aavso-vsp',
     name: 'AAVSO Variable Star Plotter',
-    credit: 'Comparison-star photometry from the AAVSO Variable Star Plotter (VSP), AAVSO, aavso.org',
+    credits: [
+      'Comparison-star sequences from the AAVSO Variable Star Plotter (VSP), American Association of Variable Star Observers, aavso.org',
+      'This research was made possible through the use of the AAVSO Photometric All-Sky Survey (APASS), funded by the Robert Martin Ayers Sciences Fund and NSF AST-1412587',
+    ],
     url: 'https://www.aavso.org/apps/vsp/',
-    usable: false,
+    usable: true,
   },
 };
 
@@ -45,5 +52,6 @@ export const usableComparisonSources = (): ComparisonSourceId[] =>
 /** The credit lines for the sources a set of stored comparison items used, in a stable order, without repeats. */
 export function comparisonCredits(sources: Iterable<ComparisonSourceId>): string[] {
   const used = new Set(sources);
-  return (Object.keys(COMPARISON_SOURCES) as ComparisonSourceId[]).filter((id) => used.has(id)).map((id) => COMPARISON_SOURCES[id].credit);
+  const lines = (Object.keys(COMPARISON_SOURCES) as ComparisonSourceId[]).filter((id) => used.has(id)).flatMap((id) => COMPARISON_SOURCES[id].credits);
+  return [...new Set(lines)];
 }

@@ -111,16 +111,23 @@ function quiet<T>(fn: () => Promise<T>): Promise<T> {
 
 // ------------------------------------------------------------ sources and credits
 
-test('no comparison-star source is usable until its terms are recorded (T-102 blocked)', () => {
-  assert.deepEqual(usableComparisonSources(), []);
-  assert.equal(COMPARISON_SOURCES['aavso-vsp'].usable, false);
+test('AAVSO VSP is the only usable comparison-star source (provisional, T-102 / T-119)', () => {
+  assert.deepEqual(usableComparisonSources(), ['aavso-vsp']);
+  assert.equal(COMPARISON_SOURCES['aavso-vsp'].usable, true);
   assert.ok(!Object.keys(COMPARISON_SOURCES).some((id) => /gaia/i.test(id)), 'Gaia DR3 is not a comparison source (non-commercial licence)');
 });
 
 test('credit lines: one per source used, no repeats, none for nothing', () => {
-  assert.deepEqual(comparisonCredits(['aavso-vsp', 'aavso-vsp']), [COMPARISON_SOURCES['aavso-vsp'].credit]);
+  const credits = comparisonCredits(['aavso-vsp', 'aavso-vsp']);
+  assert.deepEqual(credits, [...COMPARISON_SOURCES['aavso-vsp'].credits]);
   assert.deepEqual(comparisonCredits([]), []);
-  assert.match(COMPARISON_SOURCES['aavso-vsp'].credit, /AAVSO/);
+  assert.equal(credits.length, 2);
+  assert.match(credits[0], /AAVSO Variable Star Plotter \(VSP\)/);
+  // The APASS acknowledgement, word for word from the AAVSO Data Usage Guidelines (2025-10-01).
+  assert.equal(
+    credits[1],
+    'This research was made possible through the use of the AAVSO Photometric All-Sky Survey (APASS), funded by the Robert Martin Ayers Sciences Fund and NSF AST-1412587',
+  );
 });
 
 test('only time-series science cases need comparison stars', () => {
