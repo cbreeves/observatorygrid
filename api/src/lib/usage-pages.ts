@@ -16,6 +16,8 @@ export const USAGE_PAGES: readonly UsagePage[] = [
   { pattern: '/equipment' },
   { pattern: '/requests' },
   { pattern: '/requests/committed' },
+  { pattern: '/responses' },
+  { pattern: '/responses/:id' },
   { pattern: '/costs' },
   { pattern: '/requests/:id' },
   { pattern: '/terms' },

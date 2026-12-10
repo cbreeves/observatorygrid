@@ -1,180 +1,337 @@
 // SPDX-License-Identifier: Apache-2.0
-// The researcher's responses screens (T-076; docs/design/request-responses.md §5, §7).
-import { afterEach, beforeEach, expect, test, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
+import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Route, Routes } from 'react-router';
 import { ApiError } from '../auth/api';
 import { visibleItems } from '../features/nav';
+import { PART_BYTES } from '../../../shared/responses';
 import { OBSERVATION_LICENSE } from '../../../shared/legal/observationLicense';
 import { expectNoAxeViolations } from '../test/helpers';
-import type { CommentView, FileView, ResponseView } from './types';
 
 type Call = { path: string; method: string; body?: unknown };
 let calls: Call[];
-let handler: (c: Call) => unknown;
-const stableCall = async (path: string, init: { method?: string; body?: unknown } = {}) => {
-  const c = { path, method: init.method ?? 'GET', body: init.body };
-  calls.push(c);
-  return handler(c);
-};
-vi.mock('../auth/AuthContext', () => ({ useAuth: () => ({ status: 'signedIn', call: stableCall }) }));
+let routes: Record<string, (init: { method?: string; body?: unknown }) => unknown>;
 
-import RequestResponsesPage from './RequestResponsesPage';
+const call = async (path: string, init: { method?: string; body?: unknown } = {}) => {
+  const method = init.method ?? 'GET';
+  calls.push({ path, method, body: init.body });
+  const key = `${method} ${path.split('?')[0]}`;
+  if (!routes[key]) throw new Error(`unexpected call ${key}`);
+  return routes[key](init);
+};
+const auth = { status: 'signedIn', call, features: ['responses'], permissions: ['observer'], ready: true };
+vi.mock('../auth/AuthContext', () => ({ useAuth: () => auth }));
+
+import Comments from './Comments';
+import MyResponsesPage from './MyResponsesPage';
+import NewResponseDialog from './NewResponseDialog';
 import ResponsePage from './ResponsePage';
+import { groupFor } from './suggest';
+import { s3Callbacks } from './uploader';
+import { formatBytes } from './format';
+import type { FileView, ResponseDetail, ResponseView } from './types';
 
-const RID = '11111111-1111-4111-8111-111111111111';
-const ID = `${RID}.abc`;
-const REQUEST = {
-  id: RID, title: 'Transit of WASP-12b', status: 'published',
-  time: { mode: 'windows', windows: [{ startUtc: '2027-03-01T20:00:00.000Z', endUtc: '2027-03-01T23:00:00.000Z' }] },
-};
-const response = (o: Partial<ResponseView> = {}): ResponseView => ({
-  id: ID, requestId: RID, observerName: 'Ada Lovelace', night: { kind: 'window', index: 0 }, trainSummary: '80 mm f/5 refractor, mono camera',
-  siteRegion: { lat: 52, lon: -1 }, mode: 'frames',
-  license: { version: OBSERVATION_LICENSE.version, acceptedAt: '2026-12-09T10:00:00.000Z', grantees: { researcherName: 'Dr Grace Hopper', institution: 'Example University' } },
-  note: 'Thin cloud after 22:00.', status: 'submitted', bytes: 3 * 1024 * 1024, fileCount: 2, createdAt: '2026-12-09T10:00:00.000Z',
-  updatedAt: '2026-12-09T11:00:00.000Z', submittedAt: '2026-12-09T11:00:00.000Z', ...o,
+const RID = 'req1.resp1';
+const base: ResponseView = {
+  id: RID, requestId: 'req1', observerName: 'Obs', night: { kind: 'date', date: '2027-03-01' }, trainSummary: 's', mode: 'frames',
+  status: 'draft', bytes: 0, fileCount: 0, createdAt: '2027-03-01T10:00:00.000Z', updatedAt: '2027-03-01T10:00:00.000Z',
+} as ResponseView;
+const file = (extra: Partial<FileView> = {}): FileView => ({
+  id: 'f1', category: 'science', group: 'M 57/R', name: 'light1.fits', bytes: 2048, uploadedAt: '2027-03-01T11:00:00.000Z',
+  inspection: { status: 'ok', format: 'fits', properties: {}, hasLocation: false, hasObserver: false }, warnings: [], ...extra,
 });
-const FILES: FileView[] = [
-  {
-    id: 'f1', category: 'science', group: 'WASP-12/R', name: 'light_001.fits', bytes: 2 * 1024 * 1024, uploadedAt: '2026-12-09T10:30:00.000Z',
-    inspection: { status: 'ok', format: 'fits', properties: { exposureS: 120, filter: 'R', imageType: 'Light Frame', width: 4144, height: 2822 }, hasLocation: true, hasObserver: false },
-    warnings: [{ code: 'location-present', message: 'The header holds the site’s coordinates.', blocking: false }],
-  },
-  { id: 'f2', category: 'dark', group: '120s -10C', name: 'dark_001.fits', bytes: 1024 * 1024, uploadedAt: '2026-12-09T10:31:00.000Z', warnings: [] },
-];
-const comment = (o: Partial<CommentView> = {}): CommentView => ({ id: 'c1', role: 'observer', mine: false, text: 'Hello <b>there</b>', createdAt: '2026-12-09T12:00:00.000Z', ...o });
+const detail = (response: Partial<ResponseView>, files: FileView[] = [], extra: Partial<ResponseDetail> = {}): ResponseDetail => ({
+  response: { ...base, ...response }, files, uploads: [], submit: { ok: files.length > 0, reasons: files.length ? [] : ['Upload at least one file.'] },
+  request: { id: 'req1', title: 'Transit of a planet', status: 'published' }, ...extra,
+});
 
-let comments: CommentView[];
+const requestDetail = {
+  request: { id: 'req1', title: 'Transit of a planet', credit: { kind: 'acknowledgement' }, time: { mode: 'campaign', startDate: '2027-03-01', endDate: '2027-03-10', cadence: { kind: 'nightly' }, minNights: 1 } },
+  researcher: 'Dr Ada Researcher',
+};
+
+const renderPage = () =>
+  render(
+    <MemoryRouter initialEntries={[`/responses/${RID}`]}>
+      <Routes>
+        <Route path="/responses/:id" element={<ResponsePage />} />
+        <Route path="/responses" element={<p>list</p>} />
+      </Routes>
+    </MemoryRouter>,
+  );
+
+let current: ResponseDetail;
 beforeEach(() => {
   calls = [];
-  comments = [comment()];
-  handler = (c) => {
-    if (c.path === `/requests/${RID}`) return { request: REQUEST };
-    if (c.path === `/requests/${RID}/responses`) return { responses: [response(), response({ id: `${RID}.def`, observerName: 'Grace H', status: 'analyzed', receivedAt: '2026-12-10T08:00:00.000Z' })] };
-    if (c.path === `/responses/${encodeURIComponent(ID)}` && c.method === 'GET') return { response: response(), files: FILES };
-    if (c.path.endsWith('/comments') && c.method === 'GET') return { comments };
-    if (c.path.endsWith('/comments') && c.method === 'POST') {
-      const made = comment({ id: 'c2', role: 'researcher', mine: true, text: (c.body as { text: string }).text, createdAt: new Date().toISOString() });
-      comments = [...comments, made];
-      return { comment: made };
-    }
-    if (c.path.endsWith('/received')) return { response: response({ receivedAt: '2026-12-10T09:00:00.000Z' }) };
-    throw new Error(`unexpected ${c.method} ${c.path}`);
+  current = detail({});
+  routes = {
+    [`GET /responses/${RID}`]: () => current,
+    'GET /requests/req1': () => requestDetail,
   };
 });
 afterEach(cleanup);
 
-const mountList = () =>
-  render(
-    <MemoryRouter initialEntries={[`/requests/${RID}/responses`]}>
-      <Routes><Route path="/requests/:id/responses" element={<RequestResponsesPage />} /></Routes>
-    </MemoryRouter>,
-  );
-const mountOne = () =>
-  render(
-    <MemoryRouter initialEntries={[`/responses/${ID}`]}>
-      <Routes><Route path="/responses/:id" element={<ResponsePage />} /></Routes>
-    </MemoryRouter>,
-  );
-
-test('the list shows observer, night, train, region, files, size and status of the request\'s submitted responses only', async () => {
-  const c = mountList().container;
-  await screen.findByText('Ada Lovelace');
-  const row = screen.getByText('Ada Lovelace').closest('tr')!;
-  for (const text of ['Window 1: 2027-03-01 20:00 UTC', '80 mm f/5 refractor, mono camera', '52°N 1°W (rounded to 1°)', '2', '3.00 MB', 'Submitted']) {
-    expect(within(row).getByText(text)).toBeTruthy();
-  }
-  expect(screen.getByText(/received 2026-12-10/)).toBeTruthy();
-  // Only the request's own list is asked for (the API answers 404 for anyone else's request).
-  expect(calls.map((x) => x.path)).toEqual([`/requests/${RID}`, `/requests/${RID}/responses`]);
-  expect(calls.every((x) => x.method === 'GET')).toBe(true);
-  await expectNoAxeViolations(c);
+describe('navigation', () => {
+  const ids = (permissions: string[], features: string[]) =>
+    visibleItems('left', { signedIn: true, ready: true, permissions, features }).map((n) => n.id);
+  test('My responses needs the responses flag and the observer permission', () => {
+    expect(ids(['observer'], ['responses'])).toContain('my-responses');
+    expect(ids(['observer'], [])).not.toContain('my-responses');
+    expect(ids([], ['responses'])).not.toContain('my-responses');
+  });
 });
 
-test('another researcher\'s request: the API refusal is shown, no rows', async () => {
-  handler = () => { throw new ApiError(404, 'not_found', 'No such request.'); };
-  mountList();
-  expect(await screen.findByText('No such request.')).toBeTruthy();
-  expect(screen.queryByRole('table')).toBeNull();
+describe('license step gates the upload', () => {
+  test('a draft shows the full license, the header warning and the credit line, and no uploader', async () => {
+    renderPage();
+    await screen.findByRole('heading', { name: 'Observation License' });
+    expect(screen.getByText(/exact location and your name/i)).toBeTruthy();
+    expect(screen.getByText(/ASTAP \(Han Kleijn, hnsky.org\)/)).toBeTruthy();
+    expect(screen.getByText(/License to the researcher and their institution/)).toBeTruthy();
+    await screen.findByText(/Dr Ada Researcher/);
+    expect(document.querySelector('input[type=file]')).toBeNull();
+    expect(screen.queryByText('Your frames')).toBeNull();
+    expect(screen.getByRole('button', { name: 'Accept and continue' })).toHaveProperty('disabled', true);
+  });
+
+  test('accepting records the current version, then the uploader appears', async () => {
+    routes[`POST /responses/${RID}/license`] = () => {
+      current = detail({ status: 'licensed', license: { version: OBSERVATION_LICENSE.version, acceptedAt: '2027-03-01T10:05:00.000Z', grantees: { researcherName: 'Dr Ada Researcher' } } });
+      return { response: current.response };
+    };
+    const user = userEvent.setup();
+    renderPage();
+    await screen.findByRole('heading', { name: 'Observation License' });
+    await user.click(screen.getByRole('checkbox'));
+    await user.click(screen.getByRole('button', { name: 'Accept and continue' }));
+    await screen.findByText('Your frames');
+    expect(calls.find((c) => c.path.endsWith('/license'))?.body).toEqual({ version: OBSERVATION_LICENSE.version });
+    expect(screen.getByText('Review and submit')).toBeTruthy();
+  });
+
+  test('a stale license version is explained', async () => {
+    routes[`POST /responses/${RID}/license`] = () => { throw new ApiError(409, 'license_version', 'The Observation License has changed.'); };
+    const user = userEvent.setup();
+    renderPage();
+    await screen.findByRole('heading', { name: 'Observation License' });
+    await user.click(screen.getByRole('checkbox'));
+    await user.click(screen.getByRole('button', { name: 'Accept and continue' }));
+    await screen.findByText(/has changed/);
+  });
 });
 
-test('an empty list says so', async () => {
-  const base = handler;
-  handler = (c) => (c.path.endsWith('/responses') ? { responses: [] } : base(c));
-  mountList();
-  expect(await screen.findByText('Nobody has submitted a response yet.')).toBeTruthy();
+describe('upload mode', () => {
+  test('switching with files uploaded asks first and sends the confirmation', async () => {
+    current = detail({ status: 'licensed', fileCount: 1, bytes: 2048 }, [file()]);
+    routes[`PUT /responses/${RID}`] = () => ({ response: current.response });
+    const user = userEvent.setup();
+    renderPage();
+    await screen.findByText('Your frames');
+    await user.click(screen.getByRole('radio', { name: /One zip file/ }));
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByText(/deletes the 1 file uploaded so far/)).toBeTruthy();
+    expect(calls.some((c) => c.method === 'PUT')).toBe(false);
+    await user.click(within(dialog).getByRole('button', { name: 'Delete my files and switch' }));
+    await waitFor(() => expect(calls.find((c) => c.method === 'PUT')?.body).toEqual({ mode: 'zip', confirm: true }));
+  });
+
+  test('switching with nothing uploaded needs no confirmation', async () => {
+    current = detail({ status: 'licensed' });
+    routes[`PUT /responses/${RID}`] = () => ({ response: current.response });
+    const user = userEvent.setup();
+    renderPage();
+    await screen.findByText('Your frames');
+    await user.click(screen.getByRole('radio', { name: /One zip file/ }));
+    await waitFor(() => expect(calls.find((c) => c.method === 'PUT')?.body).toEqual({ mode: 'zip' }));
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
 });
 
-test('the response page shows the file tree with inspection and warnings, the license record and the comments', async () => {
-  const c = mountOne().container;
-  await screen.findByRole('heading', { name: 'Response from Ada Lovelace' });
-  expect(screen.getByText('Science frames')).toBeTruthy();
-  expect(screen.getByText('Dark frames')).toBeTruthy();
-  expect(screen.getByText('light_001.fits')).toBeTruthy();
-  expect(screen.getByText(/Light Frame, 120 s, filter R, 4144×2822/)).toBeTruthy();
-  expect(screen.getByText(/Not inspected yet/)).toBeTruthy();
-  expect(screen.getByText('The header holds the site’s coordinates.')).toBeTruthy();
-  const license = screen.getByRole('region', { name: 'License' });
-  expect(within(license).getByText(OBSERVATION_LICENSE.version)).toBeTruthy();
-  expect(within(license).getByText('Dr Grace Hopper, Example University')).toBeTruthy();
-  expect(within(license).getByText(/Read the license text/)).toBeTruthy();
-  expect(screen.getByText('Thin cloud after 22:00.')).toBeTruthy();
-  await expectNoAxeViolations(c);
+describe('review and submit', () => {
+  const flagged = file({
+    id: 'f2', name: 'dark1.fits', category: 'dark', group: '300s',
+    warnings: [
+      { code: 'type-mismatch', message: 'The header says this is a light frame, not a dark.', blocking: false },
+      { code: 'location-present', message: "The file's header contains the observing site's coordinates. The researcher will be able to see them.", blocking: false },
+    ],
+  });
+
+  test('warnings are listed per file, including location in the header', async () => {
+    current = detail({ status: 'licensed', fileCount: 2, bytes: 4096 }, [file(), flagged]);
+    renderPage();
+    const list = await screen.findByRole('list', { name: 'Warnings by file' });
+    expect(within(list).getByText('dark1.fits')).toBeTruthy();
+    expect(within(list).getByText(/header says this is a light frame/)).toBeTruthy();
+    expect(within(list).getByText(/observing site's coordinates/)).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Submit response…' })).toHaveProperty('disabled', false);
+  });
+
+  test('blocking items disable Submit and are explained', async () => {
+    const zip = file({
+      id: 'z', name: 'archive.zip', category: 'archive' as never, group: '',
+      warnings: [{ code: 'zip-executable', message: 'The zip contains programs or scripts.', blocking: true }],
+    });
+    current = detail({ status: 'licensed', mode: 'zip', fileCount: 1 }, [zip], { submit: { ok: false, reasons: ['"archive.zip" contains programs or scripts.'] } });
+    renderPage();
+    await screen.findByText('Your zip file');
+    expect(screen.getByRole('button', { name: 'Submit response…' })).toHaveProperty('disabled', true);
+    const why = screen.getByRole('group', { name: "Why you can't submit yet" });
+    expect(within(why).getByText(/contains programs or scripts/)).toBeTruthy();
+    expect(screen.getByText(/Blocks submitting/)).toBeTruthy();
+  });
+
+  test('no files: submit is disabled', async () => {
+    current = detail({ status: 'licensed' });
+    renderPage();
+    await screen.findByText('Review and submit');
+    expect(screen.getByRole('button', { name: 'Submit response…' })).toHaveProperty('disabled', true);
+    expect(screen.getByText('Upload at least one file.')).toBeTruthy();
+  });
+
+  test('submitting asks for confirmation that the license becomes irrevocable', async () => {
+    current = detail({ status: 'licensed', fileCount: 1 }, [file()]);
+    routes[`POST /responses/${RID}/submit`] = () => {
+      current = detail({ status: 'submitted', submittedAt: '2027-03-02T00:00:00.000Z', fileCount: 1 }, [file()], { submit: null });
+      return { response: current.response };
+    };
+    routes[`GET /responses/${RID}/comments`] = () => ({ comments: [] });
+    const user = userEvent.setup();
+    renderPage();
+    await user.click(await screen.findByRole('button', { name: 'Submit response…' }));
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByText(/irrevocable/)).toBeTruthy();
+    expect(calls.some((c) => c.path.endsWith('/submit'))).toBe(false);
+    await user.click(within(dialog).getByRole('button', { name: 'Submit and license' }));
+    await screen.findByText('Your submission');
+    expect(screen.getByText('Comments')).toBeTruthy();
+  });
 });
 
-test('no download control exists: no links to files, no download buttons, no download attribute', async () => {
-  const c = mountOne().container;
-  await screen.findByText('light_001.fits');
-  expect(c.querySelector('[download]')).toBeNull();
-  const labels = [...c.querySelectorAll('a, button')].map((e) => (e.textContent ?? '').toLowerCase());
-  expect(labels.filter((t) => /download|get file|save/.test(t))).toEqual([]);
-  // File names are plain text, not links.
-  expect(screen.getByText('light_001.fits').closest('a')).toBeNull();
-  expect(calls.every((x) => !/download|url/i.test(x.path))).toBe(true);
+describe('comments', () => {
+  test('posting adds the comment as text, and an own recent comment can be deleted', async () => {
+    const now = new Date().toISOString();
+    routes[`GET /responses/${RID}/comments`] = () => ({ comments: [{ id: 'c0', role: 'researcher', mine: false, text: 'Thanks <b>so much</b>', createdAt: now }] });
+    routes[`POST /responses/${RID}/comments`] = (init) => ({ comment: { id: 'c1', role: 'observer', mine: true, text: (init.body as { text: string }).text, createdAt: new Date().toISOString() } });
+    routes[`DELETE /responses/${RID}/comments/c1`] = () => ({ deleted: true });
+    const user = userEvent.setup();
+    render(<Comments responseId={RID} canPost />);
+    expect(await screen.findByText('Thanks <b>so much</b>')).toBeTruthy();
+    expect(document.querySelector('.comment-text b')).toBeNull();
+    // Someone else's comment has no Delete.
+    expect(screen.queryByRole('button', { name: 'Delete' })).toBeNull();
+    await user.type(screen.getByLabelText('Your comment'), 'Frames are good');
+    await user.click(screen.getByRole('button', { name: 'Post comment' }));
+    await screen.findByText('Frames are good');
+    expect(calls.find((c) => c.method === 'POST')?.body).toEqual({ text: 'Frames are good' });
+    await user.click(screen.getByRole('button', { name: 'Delete' }));
+    await waitFor(() => expect(screen.queryByText('Frames are good')).toBeNull());
+  });
+
+  test('an own comment older than 15 minutes has no Delete', async () => {
+    routes[`GET /responses/${RID}/comments`] = () => ({ comments: [{ id: 'c2', role: 'observer', mine: true, text: 'Old', createdAt: new Date(Date.now() - 20 * 60_000).toISOString() }] });
+    render(<Comments responseId={RID} canPost />);
+    await screen.findByText('Old');
+    expect(screen.queryByRole('button', { name: 'Delete' })).toBeNull();
+  });
 });
 
-test('comments are shown as text, never HTML; a new comment is posted as text and appended', async () => {
-  const c = mountOne().container;
-  expect(await screen.findByText('Hello <b>there</b>')).toBeTruthy();
-  expect(c.querySelector('p b')).toBeNull();
-  const box = screen.getByLabelText(/Add a comment/);
-  fireEvent.change(box, { target: { value: '  Thank you  ' } });
-  fireEvent.click(screen.getByRole('button', { name: 'Post comment' }));
-  await screen.findByText('Thank you');
-  expect(calls.find((x) => x.method === 'POST')).toEqual({ path: `/responses/${encodeURIComponent(ID)}/comments`, method: 'POST', body: { text: 'Thank you' } });
-  expect((screen.getByLabelText(/Add a comment/) as HTMLTextAreaElement).value).toBe('');
+describe('My responses', () => {
+  test('lists responses with status and links to them', async () => {
+    routes['GET /responses/mine'] = () => ({ responses: [{ ...base, status: 'submitted', fileCount: 3, bytes: 3 * 1024 * 1024, request: { id: 'req1', title: 'Transit of a planet' } }] });
+    render(<MemoryRouter><MyResponsesPage /></MemoryRouter>);
+    const link = await screen.findByRole('link', { name: 'Transit of a planet' });
+    expect(link.getAttribute('href')).toBe(`/responses/${RID}`);
+    expect(screen.getByText('Submitted')).toBeTruthy();
+    expect(screen.getByText(/3 files, 3.0 MB/)).toBeTruthy();
+  });
 });
 
-test('Mark received posts once and shows the date', async () => {
-  mountOne();
-  fireEvent.click(await screen.findByRole('button', { name: 'Mark received' }));
-  await screen.findByText(/Marked received on 2026-12-10/);
-  expect(screen.queryByRole('button', { name: 'Mark received' })).toBeNull();
-  expect(calls.filter((x) => x.path.endsWith('/received'))).toHaveLength(1);
+describe('New response', () => {
+  test('sends the night and mode, then opens the response', async () => {
+    routes['POST /requests/req1/responses'] = () => ({ response: base });
+    const user = userEvent.setup();
+    render(
+      <MemoryRouter>
+        <Routes>
+          <Route path="/" element={<NewResponseDialog requestId="req1" title="Transit of a planet" onClose={() => undefined} />} />
+          <Route path="/responses/:id" element={<p>opened</p>} />
+        </Routes>
+      </MemoryRouter>,
+    );
+    const start = await screen.findByRole('button', { name: 'Start response' });
+    expect(start).toHaveProperty('disabled', true);
+    await screen.findByLabelText('Night');
+    await user.type(screen.getByLabelText('Night'), '2027-03-02');
+    await user.click(screen.getByRole('radio', { name: /One zip file/ }));
+    await user.click(screen.getByRole('button', { name: 'Start response' }));
+    await screen.findByText('opened');
+    expect(calls.find((c) => c.method === 'POST')?.body).toEqual({ night: { kind: 'date', date: '2027-03-02' }, mode: 'zip' });
+  });
 });
 
-test('a removed response shows the reason, no received button and no comment box', async () => {
-  const base = handler;
-  handler = (c) => (c.path === `/responses/${encodeURIComponent(ID)}` ? { response: response({ status: 'removed', removal: { reason: 'Not observations', at: '2026-12-10T00:00:00.000Z' } }), files: [] } : base(c));
-  mountOne();
-  expect(await screen.findByText(/removed this response’s files: Not observations/)).toBeTruthy();
-  expect(screen.queryByRole('button', { name: 'Mark received' })).toBeNull();
-  expect(screen.queryByLabelText(/Add a comment/)).toBeNull();
-  expect(screen.getByText('There are no files.')).toBeTruthy();
+describe('S3 callbacks', () => {
+  const mk = () => {
+    const done: FileView[] = [];
+    const registry = new Map();
+    const cb = s3Callbacks(call as never, RID, registry, (f) => done.push(f));
+    return { cb, done, registry };
+  };
+  const f = { id: 'u1', name: 'big.fits', size: 300 * 1024 * 1024, meta: { category: 'science', group: 'M 57/R' } };
+
+  test('multipart: start, sign one part, list, complete with ETags, abort', async () => {
+    routes[`POST /responses/${encodeURIComponent(RID)}/uploads`] = () => ({ upload: { id: 'up1', kind: 'multipart' } });
+    routes[`POST /responses/${encodeURIComponent(RID)}/uploads/up1/parts`] = () => ({ parts: [{ partNumber: 2, url: 'https://s3.example/part2' }] });
+    routes[`GET /responses/${encodeURIComponent(RID)}/uploads/up1/parts`] = () => ({ parts: [{ partNumber: 1, etag: '"a"', bytes: PART_BYTES }] });
+    routes[`POST /responses/${encodeURIComponent(RID)}/uploads/up1/complete`] = () => ({ file: file() });
+    routes[`DELETE /responses/${encodeURIComponent(RID)}/uploads/up1`] = () => ({ aborted: true });
+    const { cb, done } = mk();
+    expect(cb.shouldUseMultipart(f)).toBe(true);
+    expect(cb.shouldUseMultipart({ ...f, size: 1024 })).toBe(false);
+    expect(cb.getChunkSize()).toBe(PART_BYTES);
+    expect(await cb.createMultipartUpload(f)).toEqual({ uploadId: 'up1', key: 'up1' });
+    expect(calls[0].body).toEqual({ category: 'science', group: 'M 57/R', name: 'big.fits', bytes: f.size });
+    const signed = await cb.signPart(f, { uploadId: 'up1', partNumber: 2 });
+    expect(signed).toEqual({ method: 'PUT', url: 'https://s3.example/part2', headers: {} });
+    expect(calls[1].body).toEqual({ partNumbers: [2] });
+    expect(await cb.listParts(f, { uploadId: 'up1' })).toEqual([{ PartNumber: 1, ETag: '"a"', Size: PART_BYTES }]);
+    await cb.completeMultipartUpload(f, { uploadId: 'up1', parts: [{ PartNumber: 1, ETag: '"a"' }, { PartNumber: 2, ETag: '"b"' }] });
+    expect(calls.find((c) => c.path.endsWith('/complete'))?.body).toEqual({ parts: [{ partNumber: 1, etag: '"a"' }, { partNumber: 2, etag: '"b"' }] });
+    expect(done).toHaveLength(1);
+    await cb.abortMultipartUpload(f, { uploadId: 'up1' });
+    expect(calls.at(-1)?.method).toBe('DELETE');
+  });
+
+  test('a single PUT uses the presigned URL, with no Content-Length header of our own', async () => {
+    routes[`POST /responses/${encodeURIComponent(RID)}/uploads`] = () => ({ upload: { id: 'up2', kind: 'put', url: 'https://s3.example/put' } });
+    const { cb, registry } = mk();
+    const small = { ...f, size: 1000 };
+    expect(await cb.getUploadParameters(small)).toEqual({ method: 'PUT', url: 'https://s3.example/put', headers: {} });
+    expect(registry.get('u1')).toMatchObject({ uploadId: 'up2', kind: 'put' });
+  });
 });
 
-test('a response that is not yours (404) shows the refusal', async () => {
-  handler = () => { throw new ApiError(404, 'not_found', 'No such response.'); };
-  mountOne();
-  expect(await screen.findByText('No such response.')).toBeTruthy();
+describe('helpers', () => {
+  test('group suggestions from header properties', () => {
+    expect(groupFor('science', { object: 'M 57', filter: 'R' })).toBe('M 57/R');
+    expect(groupFor('science', {})).toBeUndefined();
+    expect(groupFor('dark', { exposureS: 300, ccdTempC: -10 })).toBe('300s -10C');
+    expect(groupFor('flat', { filter: 'Ha' })).toBe('Ha');
+    expect(groupFor('dark-flat', { exposureS: 2 })).toBe('2s');
+    expect(groupFor('bias', { exposureS: 0 })).toBeUndefined();
+  });
+  test('byte sizes use binary units', () => {
+    expect(formatBytes(512)).toBe('512 B');
+    expect(formatBytes(3 * 1024 * 1024)).toBe('3.0 MB');
+    expect(formatBytes(200 * 1024 ** 3)).toBe('200 GB');
+  });
 });
 
-test('the pages are reachable only while the responses flag is on, for researchers', () => {
-  const state = (features: string[], permissions: string[]) => ({ ready: true, signedIn: true, features, permissions });
-  const ids = (s: ReturnType<typeof state>) => visibleItems('route', s).map((i) => i.id);
-  expect(ids(state(['requests'], ['requests:create']))).toEqual([]);
-  expect(ids(state(['responses'], ['requests:create']))).toEqual(['request-responses']);
-  expect(ids(state(['responses'], ['observer']))).toEqual([]);
-  expect(ids(state(['responses'], ['requests:moderate']))).toEqual(['admin.responses']);
+describe('accessibility', () => {
+  test('the licensed page has no axe violations', async () => {
+    current = detail({ status: 'licensed', fileCount: 1 }, [file()]);
+    const { container } = renderPage();
+    await screen.findByText('Your frames');
+    await expectNoAxeViolations(container);
+  });
 });

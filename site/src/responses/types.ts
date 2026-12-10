@@ -1,29 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
-// What the responses API sends the request's owner and moderators (api/src/handlers/responses.ts sharedView,
-// fileView, commentView; docs/design/request-responses.md §3, §5, §10). Never a file URL, S3 key or observer sub.
-import type { FileCategory, FileWarning, Inspection, LicenseRecord, ResponseLink, ResponseMode, ResponseNight, ResponseStatus } from '../../../shared/responses';
+// Shapes of the responses API as the observer sees them (api/src/handlers/responses.ts), docs/design/request-responses.md §10.
+import type { FileWarning, ResponseRecord } from '../../../shared/responses';
+import type { FileCategory, Inspection } from '../../../shared/responses';
 
-export interface ResponseView {
-  id: string;
-  requestId: string;
-  observerName: string;
-  night: ResponseNight;
-  trainSummary: string;
-  siteRegion?: { lat: number; lon: number };
-  mode: ResponseMode;
-  license?: LicenseRecord;
-  note?: string;
-  externalLinks?: ResponseLink[];
-  status: ResponseStatus;
-  receivedAt?: string;
-  removal?: { reason: string; at: string };
-  bytes: number;
-  fileCount: number;
-  retainUntil?: string;
-  createdAt: string;
-  updatedAt: string;
-  submittedAt?: string;
-}
+/** `GET /api/responses/{id}`'s `response`: the record without the observer's sub (the API never sends it). */
+export type ResponseView = Omit<ResponseRecord, 'observerSub' | 'commitmentId'> & {
+  uploadsInProgress?: number;
+  reservedBytes?: number;
+  removal?: { reason?: string; at?: string };
+};
 
 export interface FileView {
   id: string;
@@ -35,6 +20,33 @@ export interface FileView {
   uploadedAt: string;
   inspection?: Inspection;
   warnings: FileWarning[];
+}
+
+/** An upload the API has reserved but not yet settled (resumable after a reload). */
+export interface UploadView {
+  id: string;
+  fileId: string;
+  category: FileCategory;
+  group: string;
+  name: string;
+  bytes: number;
+  kind: 'put' | 'multipart';
+  partBytes?: number;
+  parts?: number;
+  createdAt: string;
+}
+
+export interface ResponseDetail {
+  response: ResponseView;
+  files: FileView[];
+  uploads: UploadView[];
+  /** Null once submitted. */
+  submit: { ok: boolean; reasons: string[] } | null;
+  request: { id: string; title: string; status: string } | null;
+}
+
+export interface ResponseRow extends ResponseView {
+  request: { id: string; title: string | null };
 }
 
 export interface CommentView {

@@ -7,7 +7,7 @@ import { ApiError } from '../auth/api';
 import { usePageTitle } from '../usePageTitle';
 import { ErrorNote, PageHeader, Stack } from '../ui';
 import type { OwnerRequest } from '../requests/view';
-import { STATUS_TEXT, bytesText, dayText, nightText, regionText } from './format';
+import { STATUS_TEXT, bytesText, dayText, nightLabel, regionText } from './format';
 import type { ResponseView } from './types';
 
 export default function RequestResponsesPage() {
@@ -65,7 +65,7 @@ export default function RequestResponsesPage() {
             {rows.map((r) => (
               <tr key={r.id} data-status={r.status}>
                 <th scope="row">{r.observerName}</th>
-                <td>{nightText(r.night, request?.time)}</td>
+                <td>{nightLabel(r.night, request?.time)}</td>
                 <td>{r.trainSummary}</td>
                 <td>{regionText(r.siteRegion)}</td>
                 <td className="num">{r.fileCount}</td>
@@ -74,7 +74,7 @@ export default function RequestResponsesPage() {
                   {STATUS_TEXT[r.status]}
                   {r.receivedAt && <span className="hint"> received {dayText(r.receivedAt)}</span>}
                 </td>
-                <td><Link className="button button-quiet button-sm" to={`/responses/${encodeURIComponent(r.id)}`} aria-label={`Open the response of ${r.observerName}, ${nightText(r.night, request?.time)}`}>Open</Link></td>
+                <td><Link className="button button-quiet button-sm" to={`/responses/${encodeURIComponent(r.id)}`} aria-label={`Open the response of ${r.observerName}, ${nightLabel(r.night, request?.time)}`}>Open</Link></td>
               </tr>
             ))}
           </tbody>

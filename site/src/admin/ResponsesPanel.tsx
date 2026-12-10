@@ -4,7 +4,7 @@
 import { useState } from 'react';
 import { useAuth } from '../auth/AuthContext';
 import { Dialog, Field, Stack } from '../ui';
-import { STATUS_TEXT, bytesText, instantText, nightText } from '../responses/format';
+import { STATUS_TEXT, bytesText, instantText, nightLabel } from '../responses/format';
 import type { ResponseView } from '../responses/types';
 import { ErrorNote, errorText, useAdmin, useLoad } from './shared';
 
@@ -42,7 +42,7 @@ export default function ResponsesPanel({ requestId, title }: { requestId: string
             {rows.map((r) => (
               <tr key={r.id} data-status={r.status}>
                 <th scope="row">{r.observerName}</th>
-                <td>{nightText(r.night)}</td>
+                <td>{nightLabel(r.night)}</td>
                 <td>
                   {STATUS_TEXT[r.status]}
                   {r.removal && <span className="hint"> removed: {r.removal.reason}</span>}
@@ -52,7 +52,7 @@ export default function ResponsesPanel({ requestId, title }: { requestId: string
                 <td>{r.submittedAt ? instantText(r.submittedAt) : '—'}</td>
                 <td>
                   {r.status !== 'removed' && r.status !== 'files-expired' && (
-                    <button type="button" className="button button-quiet button-sm" aria-label={`Remove files of ${r.observerName}, ${nightText(r.night)}`} onClick={() => setTarget(r)}>
+                    <button type="button" className="button button-quiet button-sm" aria-label={`Remove files of ${r.observerName}, ${nightLabel(r.night)}`} onClick={() => setTarget(r)}>
                       Remove files
                     </button>
                   )}

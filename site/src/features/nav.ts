@@ -29,6 +29,8 @@ export const NAV: NavItem[] = [
   { id: 'equipment', place: 'left', to: '/equipment', label: 'Equipment', access: { feature: 'observers', permission: 'observer' } },
   { id: 'find-requests', place: 'left', to: '/requests', label: 'Find requests', access: { feature: 'requests', permission: 'observer' } },
   { id: 'my-commitments', place: 'left', to: '/requests/committed', label: 'My commitments', access: { feature: 'requests', permission: 'observer' } },
+  // The observer's responses (T-075); the `responses` flag is off until T-078.
+  { id: 'my-responses', place: 'left', to: '/responses', label: 'My responses', access: { feature: 'responses', permission: 'observer' } },
   // Platform costs (T-116): any signed-in user, while the `costs` flag is on.
   { id: 'platform-costs', place: 'left', to: '/costs', label: 'Platform costs', access: { feature: 'costs', permission: 'authenticated' } },
   // Researchers' science requests (T-065); the `requests` flag is off until T-068.
