@@ -9,7 +9,7 @@ CloudFormation templates for ObservatoryGrid:
 | `email.yaml` | `us-east-2` | SES domain identity (Easy DKIM, `mail.` MAIL FROM), TLS-only configuration set with bounce/complaint suppression, and an opt-in-only contact list for updates. |
 | `identity.yaml` | `us-east-2` | Cognito user pool (email sign-in, mail through SES), optional Google/Facebook/Apple federation, and a confidential app client whose secret is kept in Secrets Manager. |
 | `artifacts.yaml` | `us-east-2` | Private bucket for packaged Lambda code. |
-| `api.yaml` | `us-east-2` | HTTP API, auth/profile/authorizer/usage-collect/admin/researcher/equipment/inbox/requests Lambdas, KMS keys (RSA for JWE, symmetric for data), and DynamoDB tables for profiles, sessions, authorization data, usage counts, researcher applications, observers' equipment, contact messages and science requests. The admin Lambda serves `/api/admin/*` (permissions, roles, users, route requirements, audit; `docs/design/authorization.md` §9; feature flag states, `docs/design/feature-flags.md` §6, using `ResearcherNoticeVersion` for the `researchers` flag's `everyone` precondition). The researcher Lambda serves `/api/researcher/*` (applications; `docs/design/researcher-applications.md` §5); the parameter `ResearcherNoticeVersion` (default `2026-12-09`, the approved notice) is the Researcher Privacy Notice version applications must have accepted (and, while it ends in `-draft`, the admin API refuses to turn `researchers` on for everyone). The equipment Lambda serves `/api/equipment` (observers' inventory, imaging trains, sites and observer profile in `EquipmentTable`, behind the `observers` flag and the `observer` permission; site locations are encrypted with the data key under the context `purpose: site-location`; `docs/design/equipment.md` §6, §7). The inbox Lambda serves the contact form (`POST /api/contact`, public, and `POST /api/contact/me`) and the admin Inbox (`/api/admin/inbox*`, permission `inbox:manage`), storing messages in `InboxTable` (`docs/design/contact-inbox.md` §4, §5); parameters `InboxNotifyAddress` (operations address told about new messages; empty: none), `InboxReplyTo` (Reply-To of acknowledgements and replies; empty: replies are refused) and `InboxIssueRepository` (default `cbreeves/observatorygrid`, the repository issue links must point to). The requests Lambda serves `/api/requests` (researchers create, edit, publish, close and cancel science requests in `RequestsTable`, behind the `requests` flag and the `requests:create` permission) and `GET /api/admin/requests` and `POST /api/admin/requests/{id}/unpublish` (`admin` and `requests:moderate`; unpublishing is audited); an EventBridge rule (`RequestsExpirySchedule`, daily at 00:15 UTC) invokes it to mark published requests whose time has passed as expired (`docs/design/science-requests.md` §3.6, §9). Observers search published requests (`GET /api/requests/search`), see one with a checklist per train–site pair (`GET /api/requests/{id}`), commit, change and withdraw (`/api/requests/{id}/commitments`), list their commitments (`GET /api/requests/committed`) and, only when they match, see the researcher's details (`GET /api/requests/{id}/researcher`); owners see their requests' commitments (`GET /api/requests/{id}/commitments`) (`docs/design/science-requests.md` §6, §7). For that its role may also read observers' equipment partitions and decrypt site locations (`purpose: site-location` only), read display names from `ProfileTable` (GetItem) and read request owners' partitions of `ApplicationsTable` (Query), all read-only. |
+| `api.yaml` | `us-east-2` | HTTP API, auth/profile/authorizer/usage-collect/admin/researcher/equipment/inbox/requests Lambdas, KMS keys (RSA for JWE, symmetric for data), and DynamoDB tables for profiles, sessions, authorization data, usage counts, researcher applications, observers' equipment, contact messages and science requests. The admin Lambda serves `/api/admin/*` (permissions, roles, users, route requirements, audit; `docs/design/authorization.md` §9; feature flag states, `docs/design/feature-flags.md` §6, using `ResearcherNoticeVersion` for the `researchers` flag's `everyone` precondition). The researcher Lambda serves `/api/researcher/*` (applications; `docs/design/researcher-applications.md` §5); the parameter `ResearcherNoticeVersion` (default `2026-12-09`, the approved notice) is the Researcher Privacy Notice version applications must have accepted (and, while it ends in `-draft`, the admin API refuses to turn `researchers` on for everyone). The equipment Lambda serves `/api/equipment` (observers' inventory, imaging trains, sites and observer profile in `EquipmentTable`, behind the `observers` flag and the `observer` permission; site locations are encrypted with the data key under the context `purpose: site-location`; `docs/design/equipment.md` §6, §7). The inbox Lambda serves the contact form (`POST /api/contact`, public, and `POST /api/contact/me`) and the admin Inbox (`/api/admin/inbox*`, permission `inbox:manage`), storing messages in `InboxTable` (`docs/design/contact-inbox.md` §4, §5); parameters `InboxNotifyAddress` (operations address told about new messages; empty: none), `InboxReplyTo` (Reply-To of acknowledgements and replies; empty: replies are refused) and `InboxIssueRepository` (default `cbreeves/observatorygrid`, the repository issue links must point to). The requests Lambda serves `/api/requests` (researchers create, edit, publish, close and cancel science requests in `RequestsTable`, behind the `requests` flag and the `requests:create` permission) and `GET /api/admin/requests` and `POST /api/admin/requests/{id}/unpublish` (`admin` and `requests:moderate`; unpublishing is audited); an EventBridge rule (`RequestsExpirySchedule`, daily at 00:15 UTC) invokes it to mark published requests whose time has passed as expired (`docs/design/science-requests.md` §3.6, §9). Observers search published requests (`GET /api/requests/search`), see one with a checklist per train–site pair (`GET /api/requests/{id}`), commit, change and withdraw (`/api/requests/{id}/commitments`), list their commitments (`GET /api/requests/committed`) and, only when they match, see the researcher's details (`GET /api/requests/{id}/researcher`); owners see their requests' commitments (`GET /api/requests/{id}/commitments`) (`docs/design/science-requests.md` §6, §7). For that its role may also read observers' equipment partitions and decrypt site locations (`purpose: site-location` only), read display names from `ProfileTable` (GetItem) and read request owners' partitions of `ApplicationsTable` (Query), all read-only. Responses to requests (`docs/design/request-responses.md` §8): the private `ObservationsBucket` (`observatorygrid-observations-<account>-<region>`), encrypted with its own key `ObservationsKey` (`alias/observatorygrid-observations`), `ResponsesTable`, and three functions with their own roles: `ResponsesFunction` (the responses API; no routes until T-072), `ObservationInspectFunction` (started by the bucket's event for each object under `responses/`; T-074) and `ResponsesSweepFunction` (daily retention sweep, `ResponsesSweepSchedule` at 00:45 UTC; T-074); see "Observations storage" under step 5. |
 | `deploy.py` | | Runs the deployment steps below. |
 
 `deploy.py` runs every deployment step below. It uses only the Python standard
@@ -188,6 +188,54 @@ one. On the first deploy both default to empty: no notifications, and admin
 replies are refused until `InboxReplyTo` is set. Both must be addresses SES
 may send to (in the SES sandbox, verified ones). Everything the contact
 routes do is behind the `contact` flag.
+
+#### Observations storage (responses to science requests)
+
+The API stack also holds the storage for responses (`docs/design/request-responses.md`
+§4, §8), with nothing reachable from the site yet:
+
+- `ObservationsBucket`, named `observatorygrid-observations-<account>-<region>`:
+  all public access blocked, `BucketOwnerEnforced`, versioning off, default
+  SSE-KMS with `ObservationsKey` and an S3 Bucket Key, a bucket policy that only
+  denies non-TLS requests (no deny-unencrypted statement: the default encryption
+  covers presigned `PUT`s), objects in S3 Standard (no Intelligent-Tiering; the
+  archive task, T-083, moves each response to one Glacier Instant Retrieval
+  object), a lifecycle rule aborting incomplete multipart uploads after 7 days,
+  CORS for `PUT` only from `https://<DomainName>` (headers `Content-Type`,
+  `Content-Length`; exposes `ETag`; max age 3600), and an event notification to
+  `ObservationInspectFunction` for objects created under `responses/`. The bucket
+  and key are retained when the stack is deleted.
+- `ObservationsKey` (`alias/observatorygrid-observations`, rotation on): the key
+  policy grants the account root (IAM administration), `ResponsesRole`
+  (`kms:GenerateDataKey`, `kms:Decrypt`) and `ObservationInspectRole`
+  (`kms:Decrypt`), each only via S3 and only for this bucket's encryption
+  context. The sweep deletes objects and needs no key.
+- `ResponsesTable` (`pk`/`sk`; GSIs `by-observer` and `by-retention`; data key,
+  point-in-time recovery for 30 days, deletion protection, retained).
+- `ResponsesRole`, `ObservationInspectRole`, `ResponsesSweepRole`: S3 only on
+  `<bucket>/responses/*` (the sweep's `s3:ListBucket` only for the prefix
+  `responses/`), `ResponsesTable` in `REQ#`/`OBS#` partitions, `RequestsTable`
+  read-only, SES only through the domain identity and configuration set. Their
+  key access is in two separate `AWS::IAM::Policy` resources
+  (`ResponsesKeyAccess`, `ObservationInspectKeyAccess`), because the key policy
+  names the roles. Presigned upload URLs are signed with `ResponsesRole`, so its
+  policy is exactly what the URLs can do.
+- `ResponsesFunction`, `ObservationInspectFunction` and `ResponsesSweepFunction`
+  are placeholders until T-072 and T-074 (no route, a record count, a no-op);
+  `ResponsesSweepSchedule` invokes the sweep daily at 00:45 UTC.
+
+The first deploy that adds these needs nothing new from the human beyond the
+usual review. With `api --review` (or `--dry-run`) the step prints what to check
+in the change set:
+
+- `ObservationsBucket` is an **Add** (never Modify or Replace), with the settings
+  above; a name collision fails the deploy, since bucket names are global.
+- `ObservationsBucketPolicy` holds only the `RequireTLS` deny.
+- `ObservationsKey`'s policy names only the account root, `ResponsesRole` and
+  `ObservationInspectRole`, via S3 and this bucket.
+- `ResponsesTable` is new and no existing table shows **Replacement**.
+- The three roles and the two key policies have no `*` action or resource.
+- No new API route; the three functions are placeholders.
 
 ### 6. Route `/api/*` through CloudFront
 
@@ -370,6 +418,11 @@ not count down).
   extension (outside `/api/`), replacing distribution-wide custom error
   responses that would also have rewritten API errors into 200s. It also
   redirects `www` to the apex so the host-only session cookie has one home.
+- The observations bucket's name is built from the account and region rather
+  than referenced: the bucket depends on the inspect function (its event
+  notification), so the roles, the key policy and the function's invoke
+  permission (`SourceArn`) name it instead. The bucket waits for that
+  permission (`DependsOn`), which S3 checks when it saves the notification.
 - Access logging, WAF, and paid Shield Advanced are not configured. The API's
   sign-up, sign-in, and email-sending routes have tighter stage throttling.
 

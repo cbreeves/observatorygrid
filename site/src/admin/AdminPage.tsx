@@ -9,6 +9,7 @@ import FeaturesTab from './FeaturesTab';
 import { INBOX_CHANGED } from './inbox';
 import InboxTab from './InboxTab';
 import PermissionsTab from './PermissionsTab';
+import RequestsTab from './RequestsTab';
 import ResearchersTab from './ResearchersTab';
 import RolesTab from './RolesTab';
 import RoutesTab from './RoutesTab';
@@ -26,6 +27,7 @@ const COMPONENTS: Record<string, ComponentType> = {
   usage: UsageTab,
   researchers: ResearchersTab,
   inbox: InboxTab,
+  requests: RequestsTab,
 };
 
 /** The number of `new` messages, for the Inbox tab's badge; null when the tab isn't shown. Read again when the inbox changes. */

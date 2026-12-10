@@ -398,10 +398,16 @@ class RequestsRoleRights(unittest.TestCase):
         self.assertEqual([t["Arn"] for t in rule["Properties"]["Targets"]], [{"Fn::GetAtt": ["RequestsFunction", "Arn"]}])
         from_events = {k: v for k, v in resources.items()
                        if v["Type"] == "AWS::Lambda::Permission" and v["Properties"]["Principal"] == "events.amazonaws.com"}
-        self.assertEqual(list(from_events), ["RequestsScheduleInvokePermission"])
+        # One permission per schedule: the requests expiry and the responses retention sweep (T-071).
+        self.assertEqual(list(from_events), ["RequestsScheduleInvokePermission", "ResponsesSweepInvokePermission"])
         props = from_events["RequestsScheduleInvokePermission"]["Properties"]
         self.assertEqual(props["FunctionName"], {"Ref": "RequestsFunction"})
         self.assertEqual(props["SourceArn"], {"Fn::GetAtt": ["RequestsExpirySchedule", "Arn"]})
+        sweep = from_events["ResponsesSweepInvokePermission"]["Properties"]
+        self.assertEqual(sweep["FunctionName"], {"Ref": "ResponsesSweepFunction"})
+        self.assertEqual(sweep["SourceArn"], {"Fn::GetAtt": ["ResponsesSweepSchedule", "Arn"]})
+        self.assertEqual([t["Arn"] for t in resources["ResponsesSweepSchedule"]["Properties"]["Targets"]],
+                         [{"Fn::GetAtt": ["ResponsesSweepFunction", "Arn"]}])
 
     def test_usage_read_may_read_its_metrics(self):
         names = self.template["Resources"]["UsageReadFunction"]["Properties"]["Environment"]["Variables"]["FUNCTION_NAMES"]

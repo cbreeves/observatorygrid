@@ -65,6 +65,11 @@ LOCAL_API_ID = "local-api"
 # Resource types that exist only in AWS (permissions, logging): nothing to run locally.
 IGNORED_TYPES = {
     "AWS::IAM::Role": "IAM is not evaluated by the emulators (design §2)",
+    "AWS::IAM::Policy": "IAM is not evaluated by the emulators (design §2)",
+    # The observations bucket (T-071). No S3 emulator runs yet: the placeholder response functions never
+    # reach it; the responses API (T-072) adds one when uploads need it. Its environment still names it.
+    "AWS::S3::Bucket": "no S3 emulator yet (the observations bucket is unused until T-072)",
+    "AWS::S3::BucketPolicy": "bucket policies are not evaluated locally",
     "AWS::Logs::LogGroup": "logs go to the console",
     "AWS::Lambda::Permission": "SAM wires the invocation itself",
     "AWS::ApiGatewayV2::Stage": "throttling, access logs and caching are not simulated (design §2)",

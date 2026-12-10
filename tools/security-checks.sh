@@ -3,11 +3,11 @@
 # The blocking security and license checks, shared by tools/ci.sh and tools/check.sh (T-053).
 #   tools/security-checks.sh iac        Checkov on the CloudFormation templates (.checkov.yaml)
 #   tools/security-checks.sh python     Bandit, medium severity and confidence or higher, on the Python
-#                                       tooling: tools/, local-infra/, infrastructure/deploy.py
+#                                       tooling: tools/, local-infra/, infrastructure/deploy.py, analysis/
 #   tools/security-checks.sh licenses   tools/check_licenses.py: every npm and Python dependency
 #                                       against tools/allowed-licenses.json
 # The secrets scan is tools/scan-secrets.sh. Needs tools/.venv (tools/bootstrap-venv.sh); `licenses`
-# also needs node_modules, local-infra/.venv and npx (it fetches the pinned npm checker once).
+# also needs node_modules, local-infra/.venv, analysis/.venv and npx (it fetches the pinned npm checker once).
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 VENV=tools/.venv/bin
@@ -25,7 +25,7 @@ case "${1:-}" in
     ;;
   python)
     mapfile -t files < <(git ls-files --cached --others --exclude-standard -- \
-      'tools/*.py' 'local-infra/*.py' infrastructure/deploy.py | while IFS= read -r f; do [ -f "$f" ] && echo "$f"; done)
+      'tools/*.py' 'local-infra/*.py' infrastructure/deploy.py 'analysis/*.py' | while IFS= read -r f; do [ -f "$f" ] && echo "$f"; done)
     rc=0
     out=$("$VENV/bandit" --quiet --severity-level medium --confidence-level medium -- "${files[@]}" 2>&1) || rc=$?
     # The reasons after `# nosec <ID>:` make Bandit warn that they are not test ids; drop those lines.
