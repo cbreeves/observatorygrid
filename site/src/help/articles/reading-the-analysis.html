@@ -1,0 +1,57 @@
+<p>When a response is submitted we measure every file ourselves and fill in the <strong>Analysis</strong> section of the response page, row by row, while it runs. The numbers come from the pixels. Values in the file headers (exposure, filter, time, image type) are shown only as <em>hints</em> beside our measurements, and where a fact exists only in a header, such as the capture time, it is reported as coming from the header and checked for consistency.</p>
+
+<h2 id="tabs">Tabs and the summary</h2>
+<p>There is one tab per frame type: <strong>Science</strong> (light frames), <strong>Bias</strong>, <strong>Dark</strong>, <strong>Flat</strong>, <strong>Dark-flat</strong>, <strong>Other</strong> (for example video) and <strong>Not typed</strong>. Click a column heading to sort; click again to reverse, and a third time to restore file order. The last row of each tab is the <strong>median</strong> of every numeric column. The line above the tabs counts rows, how many were analyzed, and how many carry a quality flag. <strong>Hide flagged frames</strong> removes flagged rows from the table and its medians. <strong>Export CSV</strong> downloads the table: our measurements only, never imagery.</p>
+<p>How the type was decided is shown in the <em>Not typed</em> tab: the category you chose when uploading, the folder or file name in a zip, the measured statistics, or a header hint. Files marked <strong>Master</strong> or <strong>Stacked</strong> are combined frames; they are measured but left out of the frame-to-frame checks.</p>
+
+<h2 id="science">Science frames</h2>
+<ul>
+  <li><strong>Plate solution</strong>: whether we matched the stars to a catalogue, and if not, why (see <a href="#not-solved">Not solved</a>). See <a data-help="plate-solving">Plate solving</a>.</li>
+  <li><strong>RA and Dec</strong>: the field center, in degrees. <strong>Scale</strong>: arcseconds per pixel as solved. Rotation is recorded in the analysis file.</li>
+  <li><strong>Stars</strong>: how many stars were measured.</li>
+  <li><strong>FWHM</strong> (arcseconds and pixels) and <strong>HFR</strong> (pixels): the typical star size. Smaller is sharper. They rise with poor focus, seeing or tracking errors.</li>
+  <li><strong>Ecc.</strong> (eccentricity): 0 is round, towards 1 is stretched. Values above about 0.5 usually mean tracking or guiding trouble.</li>
+  <li><strong>SNR</strong>: the median signal-to-noise ratio of the stars. Higher is better.</li>
+  <li><strong>Saturated</strong>: the share of pixels at the sensor's limit, which have lost detail.</li>
+  <li><strong>Target in field</strong>: whether the request's target lies inside the solved field.</li>
+  <li><strong>Video frames</strong>: for SER and ADV video, the number of frames; statistics come from a sample of them.</li>
+</ul>
+
+<h2 id="calibration">Bias, dark, flat and dark-flat</h2>
+<ul>
+  <li><strong>Bias</strong>: median, mean, standard deviation, minimum and maximum in ADU, and a <strong>read-noise</strong> estimate. A master bias gets no read-noise estimate.</li>
+  <li><strong>Dark</strong> and <strong>Dark-flat</strong>: median, standard deviation and the number of <strong>hot pixels</strong> (more than five standard deviations above the median).</li>
+  <li><strong>Flat</strong>: the median in ADU and as a percentage of the saturation level (aim for roughly a third to two thirds), the <strong>corner ÷ center</strong> ratio (lower than 1 means <strong>vignetting</strong>), and the <strong>clipped</strong> share of pixels at the limit.</li>
+</ul>
+
+<h2 id="status">Status and "not analyzed"</h2>
+<p>The <strong>Status</strong> column reads <em>Analyzed</em>, or <em>Not analyzed</em> / <em>Skipped</em> with a reason in plain words: not an image format we read, a damaged or truncated file, too large, a zip entry we refuse, or a converter that failed. A file that is not analyzed is still stored and archived. An administrator can run a failed analysis again.</p>
+
+<h2 id="not-solved">Not solved</h2>
+<p>A frame can be fully measured and still show <strong>Not solved</strong>, followed by the reason:</p>
+<ul>
+  <li><em>No hints</em>: the request has no target position and the header has no coordinates, so there was nothing to start from. We never search the whole sky.</li>
+  <li><em>No pixel scale</em>: the equipment summary gave no scale to size the field.</li>
+  <li><em>Too few stars</em> or <em>no match</em>: clouds, trailing, heavy defocus, a very short exposure, or a field that doesn't contain the expected stars.</li>
+  <li><em>Timed out</em>: the solver gave up after 60 seconds on this frame.</li>
+  <li><em>Solver or database unavailable</em>: a problem on our side; tell us.</li>
+</ul>
+
+<h2 id="mismatches">Header mismatches and flags</h2>
+<p>The <strong>Flags</strong> column lists what we found wrong. Two compare headers with measurements: <em>Header image type disagrees with the measurements</em> (for example a frame labelled dark that looks like a light) and <em>Header WCS disagrees with our solution</em>. The rest are quality flags against the rest of the set:</p>
+<ul>
+  <li><strong>Clouds or poor transparency</strong>: fewer and fainter stars while the background rises.</li>
+  <li><strong>Satellite or aircraft trail</strong>.</li>
+  <li><strong>Elongated stars</strong>: tracking or guiding.</li>
+  <li><strong>Field drifted</strong> from the previous frame.</li>
+  <li><strong>Out of focus</strong> against the set's best.</li>
+  <li><strong>Duplicate</strong> of an earlier frame.</li>
+</ul>
+<p>Flagged frames are not deleted. They are left out of the integration totals in the request-fit report and counted there.</p>
+
+<h2 id="checks">Calibration completeness and request fit</h2>
+<p><strong>Calibration completeness</strong> goes through each group of science frames (target, filter, binning, exposure, temperature) and looks for darks of the same exposure (within 1%), temperature (within 2 °C) and binning, or a bias with darks to scale, and flats for the filter, with their own dark-flats or bias. Each line says matched, missing, does not fit or cannot be checked, with what would fix it.</p>
+<p><strong>Does this fit the request?</strong> is a short checklist against the request: total integration per target and filter, how much of each window or night is covered and where the gaps are, exposure against the maximum, and timing for video. Each line passes, fails or is <em>unknown</em> (we couldn't tell), with the reason. It is guidance for both of you, not a verdict on the data's worth.</p>
+
+<h2 id="credit">Credits</h2>
+<p>The credit lines under the table name the programs and data used. See <a data-help="plate-solving">Plate solving</a>.</p>

@@ -1,0 +1,17 @@
+<p>A <strong>plate solution</strong> matches the stars in a frame against a catalogue to find exactly where the camera was pointing, how big the field is, and how it was rotated. It lets us check that the target is in the frame and that the field drifted or didn't between frames.</p>
+
+<h2 id="hints">How hints are used</h2>
+<p>We never search the whole sky. For each science frame the solver is given:</p>
+<ul>
+  <li>a <strong>center</strong>: the request's target, or the coordinates already in the file's header if there are some;</li>
+  <li>a <strong>scale</strong> (arcseconds per pixel): from the summary of the imaging train you committed with;</li>
+  <li>a <strong>search radius</strong> of twice the field of view, and a limit of 60 seconds per frame.</li>
+</ul>
+<p>If there is no center or no scale, the frame is measured but <strong>Not solved</strong> with that reason. Our measurements never depend on header values being right: if a header's coordinates disagree with the solution, the frame is flagged. See <a data-help="reading-the-analysis">Reading the analysis</a>.</p>
+
+<h2 id="result">What you get</h2>
+<p>The <strong>field center</strong> (RA and Dec in degrees), the <strong>pixel scale</strong>, the <strong>rotation</strong> of the field relative to north, the field of view and whether the request's target is inside it. Only these derived values are recorded; the files' own location data is never put in the analysis.</p>
+
+<h2 id="credit">Credit</h2>
+<p>Plate solving is done by <strong>ASTAP</strong> by Han Kleijn (<a href="https://www.hnsky.org" rel="noopener noreferrer">hnsky.org</a>), a separate program we run on your files. It uses star data from <strong>ESA/Gaia/DPAC</strong> (Gaia DR3). Where a file has to be converted first, we use <strong>Siril</strong> (siril.org) or <strong>FFmpeg</strong> (ffmpeg.org). These credits appear under every results table.</p>
+<p>The Gaia data is used for non-commercial purposes only.</p>

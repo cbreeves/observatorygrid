@@ -99,6 +99,20 @@ export default function Privacy() {
                 our records of them; responses you hadn&rsquo;t submitted are deleted.
               </td>
             </tr>
+            <tr>
+              <td>
+                <strong>Messages you send us</strong>, through the contact form
+              </td>
+              <td>You</td>
+              <td>
+                Your message, topic, the email address you give (and your account, if you&rsquo;re signed in), and
+                technical details only if you choose to include them. Used to answer you and improve the service.
+                Admins read them; we may publish a description of a problem as a public GitHub issue, without your
+                name, email or account. Closed messages are deleted after one year; deleting your account deletes the
+                messages sent while signed in. To prevent abuse we briefly keep a one-way code derived from your IP
+                address (deleted within 48 hours), never the address itself.
+              </td>
+            </tr>
             {researcherNoticeInEffect && (
               <tr>
                 <td>Researcher application, if you apply to become a researcher</td>
