@@ -27,6 +27,8 @@ export const NAV: NavItem[] = [
   // Never satisfied until T-029 sets its access: the flag is off by default.
   { id: 'researcher', place: 'left', to: '/researcher', label: 'Research Application', access: { feature: 'researchers', permission: 'authenticated' } },
   { id: 'equipment', place: 'left', to: '/equipment', label: 'Equipment', access: { feature: 'observers', permission: 'observer' } },
+  // Researchers' science requests (T-065); the `requests` flag is off until T-068.
+  { id: 'requests.mine', place: 'left', to: '/requests/mine', label: 'My requests', access: { feature: 'requests', permission: 'requests:create' } },
   { id: 'admin.permissions', place: 'admin', to: 'permissions', label: 'Permissions', access: { permission: 'admin' } },
   { id: 'admin.roles', place: 'admin', to: 'roles', label: 'Roles', access: { permission: 'admin' } },
   { id: 'admin.users', place: 'admin', to: 'users', label: 'Users', access: { permission: 'admin' } },
