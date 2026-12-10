@@ -2,6 +2,8 @@
 // The checklist of one train–site pair: every requirement with a pass, fail or unknown icon and its reason; each
 // unknown with a fix link into /equipment (docs/design/science-requests.md §5).
 import { Link } from 'react-router';
+import type { GlossaryKey } from '../help/glossary';
+import { Tip } from '../ui/Tip';
 import { ICON, ICON_WORD, fixLink, fixText } from './format';
 import type { PairView } from './types';
 
@@ -22,8 +24,8 @@ export default function Checklist({ pair, returnTo, label }: { pair: PairView; r
         {pair.results.map((r) => (
           <li key={r.key} data-outcome={r.outcome}>
             <span role="img" aria-label={ICON_WORD[r.outcome]}>{ICON[r.outcome]}</span>{' '}
-            <strong>{LABELS[r.key] ?? r.key}</strong>
-            {r.strength === 'preferred' && <span className="hint"> (preferred)</span>}: {r.reason}
+            <strong>{LABELS[r.key] ?? r.key}</strong>{' '}<Tip term={`req-${r.key}` as GlossaryKey} />
+            {r.strength === 'preferred' && <span className="hint"> (preferred) <Tip term="hard-preferred" /></span>}: {r.reason}
             {r.fix && r.outcome !== 'pass' && (
               <> <Link to={fixLink(r.fix, returnTo)}>{fixText(r.fix)}</Link></>
             )}

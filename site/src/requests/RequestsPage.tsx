@@ -6,11 +6,15 @@ import { useAuth } from '../auth/AuthContext';
 import { ApiError } from '../auth/api';
 import { usePageTitle } from '../usePageTitle';
 import { ErrorNote, PageHeader, Stack, Toolbar } from '../ui';
+import { Tip } from '../ui/Tip';
+import type { GlossaryKey } from '../help/glossary';
 import { SCIENCE_CASES } from '../../../shared/requests';
 import { TEMPLATES } from '../../../shared/requests/templates';
 import type { EquipmentData } from '../equipment/types';
 import { OUTCOME_LABEL, OUTCOME_ORDER, timeLines } from './format';
 import type { MatchOutcome, SearchResult, SearchRow } from './types';
+
+const OUTCOME_TIP: Record<MatchOutcome, GlossaryKey> = { match: 'outcome-match', 'match-if': 'outcome-match-if', no: 'outcome-no' };
 
 export const caseLabel = (c: string) => TEMPLATES[c as keyof typeof TEMPLATES]?.label ?? c;
 
@@ -104,7 +108,7 @@ export default function RequestsPage() {
         {result && result.requests.length === 0 && <p className="muted">No requests found.</p>}
         {groups.map(({ o, rows }) => rows.length > 0 && (
           <section key={o} aria-labelledby={`group-${o}`} data-outcome={o}>
-            <h2 id={`group-${o}`}>{OUTCOME_LABEL[o]}</h2>
+            <h2><span id={`group-${o}`}>{OUTCOME_LABEL[o]}</span> <Tip term={OUTCOME_TIP[o]} /></h2>
             <ul className="plain-list">
               {rows.map((r) => <RequestRow key={r.id} row={r} trainName={trainName} />)}
             </ul>
