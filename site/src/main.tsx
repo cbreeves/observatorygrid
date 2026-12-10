@@ -13,6 +13,7 @@ import './styles/usage.css';
 import './styles/costs.css';
 import './styles/researcher.css';
 import './styles/equipment.css';
+import './styles/requests.css';
 import './styles/content.css';
 
 createRoot(document.getElementById('root')!).render(

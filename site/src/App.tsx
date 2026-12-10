@@ -24,7 +24,10 @@ import Register from './pages/Register';
 import SignIn from './pages/SignIn';
 import EquipmentPage from './equipment/EquipmentPage';
 import CommitmentsPage from './requests/CommitmentsPage';
+import MyRequestsPage from './requests/MyRequestsPage';
+import RequestCommitmentsPage from './requests/RequestCommitmentsPage';
 import RequestDetailPage from './requests/RequestDetailPage';
+import RequestWizard from './requests/RequestWizard';
 import RequestsPage from './requests/RequestsPage';
 import ResearcherPage from './researcher/ResearcherPage';
 import { posts } from './posts';
@@ -75,12 +78,12 @@ function EquipmentRoute() {
   );
 }
 
-/** /requests, /requests/committed and /requests/:id: the same access as the left-nav entries; otherwise the not-found page. */
-function RequestsRoute({ children }: { children: ReactNode }) {
+/** /requests/*: the same access as the left-nav entries (`item` is the nav id: researchers' My requests, observers' Find requests / My commitments); otherwise the not-found page. */
+function RequestsRoute({ item, children }: { item: string; children: ReactNode }) {
   const { ready } = useAuth();
   if (!ready) return <AppPage><p className="muted">Loading…</p></AppPage>;
   return (
-    <Gate item="find-requests" fallback={<AppPage><NotFound /></AppPage>}>
+    <Gate item={item} fallback={<AppPage><NotFound /></AppPage>}>
       <AppPage>{children}</AppPage>
     </Gate>
   );
@@ -151,9 +154,13 @@ export default function App() {
         <Route path="/profile" element={<AppPage><Profile /></AppPage>} />
         <Route path="/researcher" element={<ResearcherRoute />} />
         <Route path="/equipment" element={<EquipmentRoute />} />
-        <Route path="/requests" element={<RequestsRoute><RequestsPage /></RequestsRoute>} />
-        <Route path="/requests/committed" element={<RequestsRoute><CommitmentsPage /></RequestsRoute>} />
-        <Route path="/requests/:id" element={<RequestsRoute><RequestDetailPage /></RequestsRoute>} />
+        <Route path="/requests" element={<RequestsRoute item="find-requests"><RequestsPage /></RequestsRoute>} />
+        <Route path="/requests/committed" element={<RequestsRoute item="my-commitments"><CommitmentsPage /></RequestsRoute>} />
+        <Route path="/requests/mine" element={<RequestsRoute item="requests.mine"><MyRequestsPage /></RequestsRoute>} />
+        <Route path="/requests/new" element={<RequestsRoute item="requests.mine"><RequestWizard /></RequestsRoute>} />
+        <Route path="/requests/:id/edit" element={<RequestsRoute item="requests.mine"><RequestWizard /></RequestsRoute>} />
+        <Route path="/requests/:id/commitments" element={<RequestsRoute item="requests.mine"><RequestCommitmentsPage /></RequestsRoute>} />
+        <Route path="/requests/:id" element={<RequestsRoute item="find-requests"><RequestDetailPage /></RequestsRoute>} />
         <Route path="/costs" element={<CostsRoute />} />
         <Route path="/admin" element={<AdminRoute />} />
         {import.meta.env.DEV && UiGallery && (
