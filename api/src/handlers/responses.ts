@@ -3,7 +3,8 @@
 // observers create a response to their own commitment, accept the Observation License, upload straight to S3 with
 // presigned URLs within their quotas, and submit; the request's owner lists submitted responses and marks them
 // received (no downloads: frame-analysis.md §2 decision 6); admins with requests:moderate remove a response's files
-// (audited). Every route is behind the `responses` flag. Comments and emails are T-073.
+// (audited). Every route is behind the `responses` flag. Comments (§7): both parties post and read a thread on a
+// submitted response; emails carry a link only (lib/response-email.ts).
 //
 // Item layout: lib/response-files.ts. A response's id in the API is `<requestId>.<key>`, so every route finds its
 // item (pk REQ#<requestId>) without an index; `key` is the response's own id in its sk and S3 prefix.
@@ -31,10 +32,13 @@ import {
   commentPrefix, filePrefix, fileSk, itemsWithPrefix, obsPk, purgeFiles, QUOTA_SK, queryAll, releaseUpload, reqPk, RESP_PREFIX,
   respSk, uploadPrefix, uploadSk, type PurgeDeps, type PurgeTarget, type Raw, type Sender,
 } from '../lib/response-files.ts';
+import { sendEmail, type Mailer } from '../lib/researcher-email.ts';
+import { commentEmail, submittedEmail } from '../lib/response-email.ts';
 import { DetailedError, detailed, ID as REQUEST_ID, invalid, type StoredRequest } from '../lib/requests-store.ts';
 import { endedAt, retentionOf, setRetention, uploadRetentionOf } from '../lib/response-retention.ts';
 import { ddb } from '../lib/sessions.ts';
 import { count } from '../lib/usage.ts';
+import { SESv2Client } from '@aws-sdk/client-sesv2';
 import {
   canSubmit, canTransition, checkFile, cleanText, isEditable, MAX_NOTE, MAX_PART_URLS_PER_CALL, OBSERVER_QUOTA_BYTES,
   PRESIGN_SECONDS, RESPONSE_MODES, RESPONSE_QUOTA_BYTES, responseKey, uploadPlan, validateLinks, validateUpload,
@@ -61,6 +65,8 @@ export interface ResponsesDeps {
   /** Presigns a PUT or UploadPart for `expiresIn` seconds, signing `signableHeaders` (content-length). */
   presign: (command: PutObjectCommand | UploadPartCommand, options: { expiresIn: number; signableHeaders: Set<string> }) => Promise<string>;
   bucket: string;
+  /** Notification emails (SES): link only, never comment text or file names. */
+  mailer: Mailer;
   /** Milliseconds; Date.now in production. */
   clock: () => number;
   newId: () => string;
@@ -951,6 +957,7 @@ async function submit(deps: ResponsesDeps, principal: Principal, id: string | un
     throw err;
   }
   count('event', 'responses.submitted');
+  await notify(deps, 'researcher', r, submittedEmail({ siteOrigin: deps.mailer.siteOrigin, responseId: responseIdOf(r) }), false);
   return json(200, { response: ownerView({ ...r, status: 'submitted', submittedAt: iso, updatedAt: iso }) });
 }
 
@@ -1044,6 +1051,174 @@ async function moderate(deps: ResponsesDeps, principal: Principal, id: string | 
   return json(200, { response: sharedView(fresh), deletedFiles: purged.files, releasedUploads: purged.uploads });
 }
 
+// ------------------------------------------------------------ comments and notifications (§7)
+
+/** The text's limit, as a response note. */
+export const MAX_COMMENT = 4000;
+/** An author may delete their own comment this long after posting. */
+export const COMMENT_DELETE_WINDOW_MS = 15 * 60 * 1000;
+/** At most one comment email per response per recipient in this time. */
+export const NOTIFY_INTERVAL_MS = 60 * 60 * 1000;
+/** A thread's size, so two parties cannot grow an item collection without bound. */
+const MAX_COMMENTS = 500;
+
+type Party = 'observer' | 'researcher';
+const NOTIFIED_FIELD: Record<Party, string> = { observer: 'notifiedObserverAt', researcher: 'notifiedResearcherAt' };
+
+interface StoredComment {
+  pk: string;
+  sk: string;
+  id: string;
+  responseId: string;
+  authorSub: string;
+  role: Party;
+  text: string;
+  createdAt: string;
+}
+
+const pad = (ms: number) => String(ms).padStart(13, '0');
+const commentId = (ms: number, uuid: string) => `${pad(ms)}-${uuid}`;
+const COMMENT_ID = /^(\d{13})-([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i;
+const commentKey = (key: string, cid: string) => {
+  const m = COMMENT_ID.exec(cid);
+  if (!m) throw new HttpError(404, 'not_found', 'No such comment.');
+  return `${commentPrefix(key)}${m[1]}#${m[2]}`;
+};
+
+const commentView = (c: StoredComment, sub: string): Raw => ({
+  id: commentId(Date.parse(c.createdAt), c.id),
+  role: c.role,
+  mine: c.authorSub === sub,
+  text: c.text,
+  createdAt: c.createdAt,
+});
+
+/**
+ * Who the caller is on this response: its observer (observer permission), the request's owner (requests:create),
+ * or nobody (404, exactly like a missing response). Comments exist only once the response is submitted.
+ */
+async function partyOf(deps: ResponsesDeps, principal: Principal, id: string | undefined): Promise<{ r: StoredResponse; role: Party; request: StoredRequest }> {
+  const { requestId, key } = parseResponseId(id);
+  const r = await getResponse(deps, requestId, key);
+  if (!r) throw notFound();
+  const request = await getRequest(deps, requestId);
+  if (!request) throw notFound();
+  if (principal.has(OBSERVER) && r.observerSub === principal.sub) return { r, role: 'observer', request };
+  if (principal.has(REQUESTS_CREATE) && request.ownerSub === principal.sub && visibleToResearcher(r)) return { r, role: 'researcher', request };
+  throw notFound();
+}
+
+async function loadComments(deps: ResponsesDeps, r: StoredResponse): Promise<StoredComment[]> {
+  return (await itemsWithPrefix(purgeDeps(deps), r.requestId, commentPrefix(r.id))) as unknown as StoredComment[];
+}
+
+async function listComments(deps: ResponsesDeps, principal: Principal, id: string | undefined): Promise<Result> {
+  if (!principal.has(OBSERVER) && !principal.has(REQUESTS_CREATE)) throw forbidden();
+  const { r } = await partyOf(deps, principal, id);
+  const comments = await loadComments(deps, r);
+  return json(200, { comments: comments.map((c) => commentView(c, principal.sub)) });
+}
+
+async function postComment(deps: ResponsesDeps, principal: Principal, id: string | undefined, body: Raw): Promise<Result> {
+  if (!principal.has(OBSERVER) && !principal.has(REQUESTS_CREATE)) throw forbidden();
+  const { r, role, request } = await partyOf(deps, principal, id);
+  for (const k of Object.keys(body)) if (k !== 'text') throw invalid({ [k]: 'unknown' });
+  const text = cleanText(body.text, MAX_COMMENT, true);
+  if (!text.ok) throw invalid({ text: text.errors.text ?? 'invalid' });
+  if (r.status === 'removed') throw new HttpError(409, 'removed', 'This response was removed; it takes no more comments.');
+  if (!r.submittedAt) throw new HttpError(409, 'not_submitted', 'Comments start once the response is submitted.');
+  if ((await loadComments(deps, r)).length >= MAX_COMMENTS) throw new HttpError(409, 'thread_full', 'This thread has reached its comment limit.');
+
+  const ms = deps.clock();
+  const uuid = deps.newId();
+  const item: StoredComment = {
+    pk: r.pk, sk: `${commentPrefix(r.id)}${pad(ms)}#${uuid}`, id: uuid, responseId: r.id, authorSub: principal.sub, role,
+    text: text.value, createdAt: new Date(ms).toISOString(),
+  };
+  await deps.db.send(new PutCommand({ TableName: deps.tables.responses, Item: plain(item) as unknown as Raw, ConditionExpression: 'attribute_not_exists(pk)' }));
+  count('event', 'responses.comment');
+  // The other party hears of it (a link only), at most once an hour; the comment is saved either way.
+  await notify(deps, role === 'observer' ? 'researcher' : 'observer', r, commentEmail({ siteOrigin: deps.mailer.siteOrigin, responseId: responseIdOf(r) }), true, request);
+  return json(201, { comment: commentView(item, principal.sub) });
+}
+
+async function deleteComment(deps: ResponsesDeps, principal: Principal, id: string | undefined, cid: string | undefined): Promise<Result> {
+  const moderator = principal.has(REQUESTS_MODERATE);
+  if (!principal.has(OBSERVER) && !principal.has(REQUESTS_CREATE) && !moderator) throw forbidden();
+  const { requestId, key } = parseResponseId(id);
+  const sk = commentKey(key, cid ?? '');
+  const r = await getResponse(deps, requestId, key);
+  const comment = r && ((await getItem(deps, deps.tables.responses, { pk: reqPk(requestId), sk })) as StoredComment | undefined);
+  if (!r || !comment) throw notFound();
+  const own = comment.authorSub === principal.sub;
+  const withinWindow = deps.clock() - Date.parse(comment.createdAt) <= COMMENT_DELETE_WINDOW_MS;
+  if (own && withinWindow) {
+    await deps.db.send(new DeleteCommand({ TableName: deps.tables.responses, Key: { pk: comment.pk, sk } }));
+    return json(200, { deleted: true });
+  }
+  if (moderator) {
+    // Any comment, any time, audited in the same transaction (the text itself is not copied into the audit entry).
+    await transact(deps, [
+      { Delete: { TableName: deps.tables.responses, Key: { pk: comment.pk, sk } } },
+      auditPut(
+        deps.tables.authz,
+        {
+          actorSub: principal.sub,
+          action: 'response.comment.delete',
+          target: `${reqPk(requestId)}#${sk}`,
+          targetSub: comment.authorSub,
+          before: { role: comment.role },
+          after: { deleted: true },
+        },
+        deps.clock(),
+      ),
+    ]);
+    count('event', 'responses.comment_removed');
+    return json(200, { deleted: true });
+  }
+  if (!own) {
+    // A party may only delete their own; anyone else is not a party at all.
+    await partyOf(deps, principal, id);
+    throw forbidden();
+  }
+  throw new HttpError(403, 'window_closed', 'A comment can only be deleted within 15 minutes of posting.');
+}
+
+/**
+ * Emails a party (their profile address), never failing the request: the submission or comment is already saved.
+ * `limited` claims the per-recipient hour first (a conditional update on the response item, so concurrent comments
+ * send one email). The email holds a link only; errors are logged by name alone.
+ */
+async function notify(deps: ResponsesDeps, to: Party, r: StoredResponse, email: { subject: string; text: string }, limited: boolean, known?: StoredRequest): Promise<void> {
+  try {
+    if (limited) {
+      const field = NOTIFIED_FIELD[to];
+      try {
+        await deps.db.send(
+          new UpdateCommand({
+            TableName: deps.tables.responses,
+            Key: { pk: r.pk, sk: r.sk },
+            UpdateExpression: 'SET #f = :now',
+            ConditionExpression: 'attribute_exists(sk) AND (attribute_not_exists(#f) OR #f <= :cutoff)',
+            ExpressionAttributeNames: { '#f': field },
+            ExpressionAttributeValues: { ':now': now(deps), ':cutoff': new Date(deps.clock() - NOTIFY_INTERVAL_MS).toISOString() },
+          }),
+        );
+      } catch (err) {
+        if (isCancelled(err)) return;
+        throw err;
+      }
+    }
+    const sub = to === 'observer' ? r.observerSub : (known ?? (await getRequest(deps, r.requestId)))?.ownerSub;
+    const out = sub ? ((await deps.db.send(new GetCommand({ TableName: deps.tables.profile, Key: { sub } }))) as { Item?: Raw }) : {};
+    const address = out.Item?.email;
+    if (typeof address !== 'string' || !address) throw new Error('NoEmailAddress');
+    await sendEmail(deps.mailer, address, email);
+  } catch (err) {
+    console.error('responses: saved; notification email not sent', { error: err instanceof Error ? err.name : 'Error' });
+  }
+}
+
 // ------------------------------------------------------------ routes
 
 type RouteBody = Omit<AuthedRoute, 'auth' | 'flag' | 'require'>;
@@ -1078,6 +1253,16 @@ export function responsesRoutes(deps: () => ResponsesDeps): Routes {
     'DELETE /api/responses/{id}/files/{fid}': observer({ body: false, handle: ({ principal, event }) => deleteOneFile(d(), principal, pathParam(event, 'id'), pathParam(event, 'fid')) }),
     'POST /api/responses/{id}/submit': observer({ body: false, handle: ({ principal, event }) => detailed(() => submit(d(), principal, pathParam(event, 'id'))) }),
     'POST /api/responses/{id}/received': researcher({ body: false, handle: ({ principal, event }) => markReceived(d(), principal, pathParam(event, 'id')) }),
+    // Both parties (and admins deleting): who may do what is decided in code.
+    'GET /api/responses/{id}/comments': { auth: 'authenticated', flag: 'responses', handle: ({ principal, event }) => listComments(d(), principal, pathParam(event, 'id')) },
+    'POST /api/responses/{id}/comments': {
+      auth: 'authenticated', flag: 'responses', maxBodyBytes: 32 * 1024,
+      handle: ({ principal, event, body }) => detailed(() => postComment(d(), principal, pathParam(event, 'id'), body)),
+    },
+    'DELETE /api/responses/{id}/comments/{cid}': {
+      auth: 'authenticated', flag: 'responses', body: false,
+      handle: ({ principal, event }) => deleteComment(d(), principal, pathParam(event, 'id'), pathParam(event, 'cid')),
+    },
     'POST /api/responses/{id}/remove': moderator({ handle: ({ principal, event, body }) => detailed(() => moderate(d(), principal, pathParam(event, 'id'), body)) }),
   };
 }
@@ -1108,6 +1293,7 @@ function productionDeps(): ResponsesDeps {
       presign: (command, options) =>
         command instanceof PutObjectCommand ? getSignedUrl(s3, command, options) : getSignedUrl(s3, command, options),
       bucket: config.observationsBucket,
+      mailer: { client: new SESv2Client({}), from: config.emailFrom, configurationSet: config.emailConfigurationSet, siteOrigin: config.siteOrigin },
       clock: Date.now,
       newId: randomUUID,
     };
