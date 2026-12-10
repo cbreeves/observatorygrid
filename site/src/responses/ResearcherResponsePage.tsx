@@ -7,7 +7,7 @@ import { Link, useParams } from 'react-router';
 import { useAuth } from '../auth/AuthContext';
 import { ApiError } from '../auth/api';
 import { usePageTitle } from '../usePageTitle';
-import { ErrorNote, PageHeader, Stack } from '../ui';
+import { ErrorNote, PageHeader, Stack, Tip } from '../ui';
 import type { OwnerRequest } from '../requests/view';
 import AnalysisResults, { ANALYSIS_STATUSES } from './AnalysisResults';
 import Comments from './ResearcherComments';
@@ -86,7 +86,7 @@ export default function ResearcherResponsePage() {
           {response.receivedAt ? (
             <p role="status">Marked received on {response.receivedAt.slice(0, 10)}.</p>
           ) : (
-            !removed && <button type="button" className="button" disabled={busy} onClick={() => void received()}>Mark received</button>
+            !removed && <><button type="button" className="button" disabled={busy} onClick={() => void received()}>Mark received</button><Tip term="mark-received" /></>
           )}
         </div>
       </section>

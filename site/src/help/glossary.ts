@@ -839,6 +839,108 @@ export const GLOSSARY = {
     article: 'platform-costs',
     anchor: 'per-user',
   },
+  'bias': {
+    term: 'Bias frame',
+    definition: 'A zero-length exposure that records the sensor’s own readout pattern. Used to calibrate your science frames.',
+    article: 'uploading-files',
+    anchor: 'categories',
+  },
+  'dark': {
+    term: 'Dark frame',
+    definition: 'An exposure with the shutter closed, at the same length and temperature as your science frames. Records heat noise.',
+    article: 'uploading-files',
+    anchor: 'categories',
+  },
+  'flat': {
+    term: 'Flat frame',
+    definition: 'An image of an evenly lit surface through the same filter. Records dust shadows and vignetting.',
+    article: 'uploading-files',
+    anchor: 'categories',
+  },
+  'dark-flat': {
+    term: 'Dark-flat frame',
+    definition: 'A dark frame taken at the exposure time of your flats, used to calibrate them.',
+    article: 'uploading-files',
+    anchor: 'categories',
+  },
+  'light-frame': {
+    term: 'Light (science) frame',
+    definition: 'An exposure of your target. Group these by target and filter, for example M 57/R.',
+    article: 'uploading-files',
+    anchor: 'categories',
+  },
+  'fits': {
+    term: 'FITS',
+    definition: 'The standard file format for astronomical images. Its text header records the exposure, filter, time and sometimes your location.',
+    article: 'file-headers-and-location',
+    anchor: 'what',
+  },
+  'xisf': {
+    term: 'XISF',
+    definition: 'PixInsight’s image format. Like FITS it carries a header of properties, and we read it the same way.',
+    article: 'uploading-files',
+    anchor: 'formats',
+  },
+  'ser': {
+    term: 'SER',
+    definition: 'A video format for planetary and lunar imaging: many short frames in one file, with a small header.',
+    article: 'uploading-files',
+    anchor: 'formats',
+  },
+  'multipart': {
+    term: 'Multipart upload',
+    definition: 'Large files are sent in 64 MB parts, a few at a time. You can pause, and continue after a dropped connection.',
+    article: 'uploading-files',
+    anchor: 'large',
+  },
+  'quota': {
+    term: 'Quota',
+    definition: 'A response can hold 200 GB and all your responses 1 TB. Starting an upload reserves its size; cancelling gives it back.',
+    article: 'uploading-files',
+    anchor: 'quotas',
+  },
+  'upload-group': {
+    term: 'Group',
+    definition: 'Names a set of files that belong together: target and filter for science frames, exposure and temperature for darks, filter for flats.',
+    article: 'uploading-files',
+    anchor: 'categories',
+  },
+  'master-frames': {
+    term: 'Master frames',
+    definition: 'Calibration frames you have already stacked into one. Tick this so the analysis doesn’t treat them as single exposures.',
+    article: 'uploading-files',
+    anchor: 'categories',
+  },
+  'upload-mode': {
+    term: 'How you upload',
+    definition: 'One zip is simplest; organized frames put each file in its section so the checks and the researcher can tell them apart.',
+    article: 'uploading-files',
+    anchor: 'modes',
+  },
+  'observation-license': {
+    term: 'Observation License',
+    definition: 'The one standard license every response is submitted under. You keep your copyright; the researcher may use the files non-commercially.',
+    article: 'observation-license',
+    anchor: 'grants',
+  },
+  'file-headers': {
+    term: 'File headers',
+    definition: 'Text inside your image files. It may hold your exact site coordinates and name; we warn you but never change files.',
+    article: 'file-headers-and-location',
+    anchor: 'what',
+  },
+  'response-night': {
+    term: 'Night',
+    definition: 'The UTC date of the evening the night started, so an observation at 02:00 on 2 March belongs to 1 March.',
+    article: 'responding-to-a-request',
+    anchor: 'night',
+  },
+  'mark-received': {
+    term: 'Mark received',
+    definition: 'Tells the observer you have what you need. It doesn’t commit you to using the data.',
+    article: 'reviewing-responses',
+    anchor: 'received',
+  },
 } as const satisfies Record<string, GlossaryEntry>;
 
 export type GlossaryKey = keyof typeof GLOSSARY;

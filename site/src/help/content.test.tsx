@@ -38,7 +38,7 @@ test('glossary entries are short, and their articles and anchors exist', () => {
 });
 
 test('every tip key used in the source exists in the glossary', () => {
-  const dirs = ['requests', 'pages', 'components', 'researcher', 'admin', 'ui', 'equipment'];
+  const dirs = ['responses', 'requests', 'pages', 'components', 'researcher', 'admin', 'ui', 'equipment'];
   const root = join(__dirname, '..');
   const used: string[] = [];
   const walk = (dir: string) => {

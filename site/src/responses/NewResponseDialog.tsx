@@ -59,18 +59,18 @@ export default function NewResponseDialog({ requestId, title, onClose }: { reque
         <p>A response to “{title}”. You will read and accept the Observation License before you upload anything.</p>
         {!detail && !error && <p className="muted">Loading…</p>}
         {time?.mode === 'windows' && (
-          <Field id="new-window" label="Window" hint="The window this response covers.">
+          <Field id="new-window" label="Window" tip="time-windows" hint="The window this response covers.">
             <select value={windowIx} onChange={(e) => setWindowIx(Number(e.target.value))}>
               {time.windows.map((w, i) => <option key={w.startUtc} value={i}>{windowText(w)}</option>)}
             </select>
           </Field>
         )}
         {time && time.mode !== 'windows' && (
-          <Field id="new-night" label="Night" hint="The UTC date of the evening the night started (YYYY-MM-DD).">
+          <Field id="new-night" label="Night" tip="response-night" hint="The UTC date of the evening the night started (YYYY-MM-DD).">
             <input type="date" value={date} onChange={(e) => setDate(e.target.value)} />
           </Field>
         )}
-        <FieldGroup legend="How you upload" id="new-mode">
+        <FieldGroup legend="How you upload" id="new-mode" tip="upload-mode">
           <label className="checkbox">
             <input type="radio" name="new-mode" checked={mode === 'zip'} onChange={() => setMode('zip')} />
             <span>One zip file: pack everything into one .zip.</span>
