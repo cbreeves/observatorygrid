@@ -26,6 +26,9 @@ export const config = {
   get applicationsTable() { return required('APPLICATIONS_TABLE'); },
   get equipmentTable() { return required('EQUIPMENT_TABLE'); },
   get requestsTable() { return required('REQUESTS_TABLE'); },
+  get responsesTable() { return required('RESPONSES_TABLE'); },
+  /** The private observations bucket (docs/design/request-responses.md §8). */
+  get observationsBucket() { return required('OBSERVATIONS_BUCKET'); },
   get researcherNoticeVersion() { return required('RESEARCHER_NOTICE_VERSION'); },
   get inboxTable() { return required('INBOX_TABLE'); },
   get costsTable() { return required('COSTS_TABLE'); },

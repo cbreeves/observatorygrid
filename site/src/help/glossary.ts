@@ -420,6 +420,42 @@ export const GLOSSARY = {
     article: 'observer-profile',
     anchor: 'travel',
   },
+  'contact-topic': {
+    term: 'Topic',
+    definition: 'Picks who reads it first and how: privacy and data requests are handled before everything else.',
+    article: 'contacting-us',
+    anchor: 'topics',
+  },
+  'contact-email': {
+    term: 'Email address',
+    definition: 'Where we send our reply, and a short acknowledgement. We use it for nothing else.',
+    article: 'contacting-us',
+    anchor: 'email',
+  },
+  'inbox-notes': {
+    term: 'Internal notes',
+    definition: 'Visible to administrators only. They are never sent to the sender or published.',
+    article: 'admin-inbox',
+    anchor: 'notes',
+  },
+  'inbox-reply': {
+    term: 'Reply by email',
+    definition: 'Sent to the sender from the site and kept on the message. Their answer goes to the operations mailbox, not here.',
+    article: 'admin-inbox',
+    anchor: 'replies',
+  },
+  'issue-public': {
+    term: 'Public issue',
+    definition: 'The repository is public: what you submit is published and may be copied. Leave out names, emails and anything private.',
+    article: 'admin-inbox',
+    anchor: 'issue',
+  },
+  'issue-url': {
+    term: 'Issue address',
+    definition: 'After you submit on GitHub, paste the new issue\'s address so it is recorded on the message.',
+    article: 'admin-inbox',
+    anchor: 'issue',
+  },
 } as const satisfies Record<string, GlossaryEntry>;
 
 export type GlossaryKey = keyof typeof GLOSSARY;

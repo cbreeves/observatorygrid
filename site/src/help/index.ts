@@ -19,6 +19,8 @@ import yourEquipment from './articles/your-equipment.html?raw';
 import imagingTrains from './articles/imaging-trains.html?raw';
 import observingSites from './articles/observing-sites.html?raw';
 import observerProfile from './articles/observer-profile.html?raw';
+import contactingUs from './articles/contacting-us.html?raw';
+import adminInbox from './articles/admin-inbox.html?raw';
 
 export const AREAS = [
   'Getting started',
@@ -207,6 +209,26 @@ export const ARTICLES: HelpArticle[] = [
     routes: ['/equipment'],
     access: EQUIPMENT_ACCESS,
     html: observerProfile,
+  },
+  {
+    id: 'contacting-us',
+    title: 'Contacting us',
+    area: 'Getting started',
+    summary: 'Topics, what to include, technical details, what happens next and privacy requests.',
+    keywords: ['contact', 'message', 'support', 'bug', 'feedback', 'reference', 'technical details', 'privacy request', 'email'],
+    routes: ['/contact'],
+    access: { feature: 'contact' },
+    html: contactingUs,
+  },
+  {
+    id: 'admin-inbox',
+    title: 'Working the Inbox',
+    area: 'Administration',
+    summary: 'Triage messages, reply by email and turn a message into a public GitHub issue safely.',
+    keywords: ['inbox', 'contact', 'messages', 'reply', 'triage', 'spam', 'github', 'issue', 'priority', 'notes'],
+    routes: ['/admin'],
+    access: { feature: 'contact', permission: 'inbox:manage' },
+    html: adminInbox,
   },
 ];
 

@@ -10,9 +10,11 @@
 #                   infrastructure/ cfn-lint on the changed templates; deploy.py byte-compiled;
 #                                   Checkov (iac-security)
 #                   tools/, tests/python/, local-infra/*.py  Python tests; Bandit (python-security)
+#                   analysis/       its unit tests (analysis/.venv), Bandit, and the container smoke test
+#                                   (analysis/test/smoke.sh: builds the image; skipped without Docker)
 #                 plus: the secrets scan, always; the license check when a package-lock.json, a
 #                 requirements file or the license lists changed (area `licenses`)
-#   --area AREA   check AREA (api, site, infrastructure, tools, licenses) whether or not it changed
+#   --area AREA   check AREA (api, site, infrastructure, tools, analysis, licenses) whether or not it changed
 #   --all         every area
 # Dependencies are installed (npm ci, tools/.venv) only when missing or out of date.
 # Output is short; the full output is in build/check.log.
@@ -26,7 +28,7 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --all) ALL=1; shift ;;
     --area) want[$2]=1; shift 2 ;;
-    -h | --help) sed -n '3,19p' "$0"; exit 0 ;;
+    -h | --help) sed -n '3,21p' "$0"; exit 0 ;;
     *) echo "unknown option: $1 (see --help)" >&2; exit 2 ;;
   esac
 done
@@ -53,7 +55,7 @@ run() {
     exit "$rc"
   fi
   printf 'ok      %-24s %4d s  %s\n' "$name" $((SECONDS - start)) \
-    "$(grep -E '^# (pass|fail) [0-9]+$|^Ran [0-9]+ tests|^(secrets|licenses|python-security): |^Passed checks' "$OUT" |
+    "$(grep -E '^# (pass|fail) [0-9]+$|^Ran [0-9]+ tests|^(secrets|licenses|python-security): |^Passed checks|^analysis smoke: skipped|^skipped solve' "$OUT" |
        sed 's/^# //' | paste -sd ' ')"
 }
 
@@ -70,7 +72,7 @@ deps() {
 
 changed=$( { git diff --name-only HEAD; git ls-files --others --exclude-standard; } | sort -u)
 if [ "$ALL" = 1 ]; then
-  want=([api]=1 [site]=1 [infrastructure]=1 [tools]=1 [licenses]=1)
+  want=([api]=1 [site]=1 [infrastructure]=1 [tools]=1 [analysis]=1 [licenses]=1)
 elif [ "${#want[@]}" = 0 ]; then
   while IFS= read -r f; do
     case "$f" in
@@ -79,6 +81,7 @@ elif [ "${#want[@]}" = 0 ]; then
       shared/*) want[api]=1; want[site]=1 ;;
       infrastructure/*) want[infrastructure]=1 ;;
       tools/* | tests/python/* | local-infra/*.py) want[tools]=1 ;;
+      analysis/*) want[analysis]=1 ;;
     esac
     case "$f" in
       *package-lock.json | *requirements.txt | tools/allowed-licenses.json | tools/license-exceptions.json \
@@ -122,9 +125,16 @@ if [ -n "${want[tools]:-}" ]; then
   run "python tests" tools/.venv/bin/python -I -B -m unittest discover --buffer -s tests/python -t tests/python
   run python-security tools/security-checks.sh python
 fi
+if [ -n "${want[analysis]:-}" ]; then
+  run "analysis venv" analysis/bootstrap.sh
+  run "analysis tests" analysis/.venv/bin/python -I -B -m unittest discover --buffer -s analysis/test -t analysis/test
+  [ -n "${want[tools]:-}" ] || run python-security tools/security-checks.sh python
+  run "analysis smoke" analysis/test/smoke.sh
+fi
 if [ -n "${want[licenses]:-}" ]; then
   for d in api site; do run "$d deps" deps "$d"; done
   run "local-infra venv" local-infra/bootstrap.sh
+  run "analysis venv" analysis/bootstrap.sh
   run licenses tools/security-checks.sh licenses
 fi
 echo "check OK (not the gate: run tools/ci.sh before marking the ticket done)"

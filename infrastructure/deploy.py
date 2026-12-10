@@ -70,6 +70,26 @@ GROUPS = {
 }
 
 
+# What the human checks in the api step's change set before executing it (README "5. API").
+# Printed by `api --review` and `api --dry-run`.
+API_REVIEW_CHECKS = [
+    # Observations storage (T-071, docs/design/request-responses.md §8).
+    "ObservationsBucket (observatorygrid-observations-<account>-<region>) is new: Add, never Modify/Replace; "
+    "public access block all on, BucketOwnerEnforced, SSE-KMS with ObservationsKey and bucket key on, "
+    "CORS PUT only from https://<DomainName>, lifecycle aborts incomplete multipart uploads after 7 days, "
+    "event notification to ObservationInspectFunction for responses/",
+    "ObservationsBucketPolicy holds only the RequireTLS deny",
+    "ObservationsKey and alias/observatorygrid-observations are new; the key policy grants only the account "
+    "root, ResponsesRole (GenerateDataKey, Decrypt) and ObservationInspectRole (Decrypt), both via S3 "
+    "and this bucket only",
+    "ResponsesTable is new (pk/sk, GSIs by-observer and by-retention, data key, PITR); no existing table "
+    "shows Replacement",
+    "ResponsesRole, ObservationInspectRole, ResponsesSweepRole and the two observations-key policies: "
+    "no '*' action or resource; S3 only on <bucket>/responses/* (ListBucket by prefix responses/)",
+    "ResponsesFunction, ObservationInspectFunction, ResponsesSweepFunction are placeholders; no new API "
+    "route; ResponsesSweepSchedule runs daily at 00:45 UTC",
+]
+
 BOOTSTRAP_ACTOR = "bootstrap"
 # Route requirements the bootstrap writes (docs/design/authorization.md §6).
 BOOTSTRAP_AUTHENTICATED_ROUTES = ["GET /api/profile", "PATCH /api/profile", "GET /api/me"]
@@ -500,6 +520,15 @@ class Deployer:
             params.append(f"InboxReplyTo={self.args.inbox_reply_to}")
         self.deploy("api", ROOT / "api" / "dist" / "api.packaged.yaml", params or None,
                     capabilities=["CAPABILITY_IAM"], s3_bucket=bucket)
+        if self.preview:
+            self.print_checks("api", API_REVIEW_CHECKS)
+
+    def print_checks(self, step: str, checks: list[str]) -> None:
+        """What to look for in the change set before executing it (README lists the same)."""
+        where = "the change set in the CloudFormation console" if self.args.review else "the change set"
+        print(f"\nBefore executing {STACKS[step]}, check in {where}:")
+        for check in checks:
+            print(f"  - {check}")
 
 
     # -- authz-bootstrap -------------------------------------------------
