@@ -2,7 +2,7 @@
 id: T-093
 title: Help: equipment, imaging trains, sites, profile
 milestone: M12 Help and keyboard
-status: todo
+status: done
 depends: [T-058, T-087]
 size: M
 model: sonnet
@@ -26,9 +26,9 @@ Help design: `docs/design/help.md` (§3 tips, §4 articles and access, §5 keybo
 - Changing the feature's behaviour (record as follow-ups).
 
 ## Acceptance criteria
-- [ ] Scope 1–4.
-- [ ] `npm --prefix site run lint:css` passes.
-- [ ] `tools/ci.sh` passes.
+- [x] Scope 1–4.
+- [x] `npm --prefix site run lint:css` passes.
+- [x] `tools/ci.sh` passes.
 
 ## Verify
 ```bash
@@ -38,6 +38,9 @@ tools/ci.sh
 ```
 
 ## Follow-ups
--
+- The train builder's slot selects and capability rows have no tips yet (only inventory, site and profile fields do); a later ticket could add them.
+- Help articles for equipment need the human's review before the `help` flag goes on (T-092 covers the flag).
 
 ## Progress log
+
+- 2026-12-09: Added four articles (`your-equipment`, `imaging-trains`, `observing-sites`, `observer-profile`; area Equipment, `routes: ['/equipment']`, access `observers` flag + `observer` permission, so also hidden while `help` is off). Added 23 glossary terms (focal length, aperture, f-ratio, image scale, FOV, sampling, QE, read noise, full well, shutter, timestamp class, limiting magnitude, payload, unattended, site location, Bortle, SQM, seeing, horizon, MPC code, AAVSO code, travel distance, brand/model/revision) and wired tips into inventory fields (`FieldDef.tip`), site fields and profile fields. Tests: `content.test.tsx` (equipment articles hidden without the observers flag, observer permission or help flag; route has four articles; tip keys scan now covers `equipment/` and `fields.ts`); `EquipmentPage.test.tsx` (`expectTabOrder` for all four tabs; axe tests already existed for all tabs and forms). Tab order was already correct, so no fixes were needed. Verify: `npm --prefix site test` (269 passed), `npm --prefix site run lint:css` (ok), `tools/ci.sh` (CI OK). No deviations. Ran `npm ci` in the new worktree first.

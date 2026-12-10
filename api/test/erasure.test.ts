@@ -16,7 +16,7 @@ const EMAIL = 'erased@example.test';
 const OTHER_EMAIL = 'kept@example.test';
 const USER: ErasureSubject = { sub: SUB, username: 'google_1234', email: EMAIL };
 
-const TABLES = { auth: 'auth', profile: 'profile', authz: 'authz', applications: 'applications', equipment: 'equipment', requests: 'requests' };
+const TABLES = { auth: 'auth', profile: 'profile', authz: 'authz', applications: 'applications', equipment: 'equipment', inbox: 'inbox', requests: 'requests' };
 
 function awsError(name: string): Error {
   const err = new Error(name);
@@ -38,7 +38,7 @@ interface Call {
  * matching call throw, after `failAfter` matching calls have succeeded.
  */
 class World {
-  tables: Record<string, Item[]> = { auth: [], profile: [], authz: [], applications: [], equipment: [], requests: [] };
+  tables: Record<string, Item[]> = { auth: [], profile: [], authz: [], applications: [], equipment: [], inbox: [], requests: [] };
   cognitoUsers = new Set<string>();
   signedOut: string[] = [];
   contacts = new Set<string>();
@@ -97,6 +97,10 @@ class World {
       audit('2026-12', '2026-12-05T10:00:00.000Z#13', { actorSub: SUB, action: 'researcher.reject', target: 'APPLICATION#app-3', targetSub: THIRD }),
       audit('2026-12', '2026-12-06T10:00:00.000Z#14', { actorSub: SUB, action: 'researcher.resubmission', target: 'APPLICATION#app-3', targetSub: THIRD }),
       audit('2026-12', '2026-12-06T11:00:00.000Z#15', { actorSub: SUB, action: 'researcher.approve', target: 'APPLICATION#app-gone' }),
+      // Inbox: a reply the erased user wrote as an admin, an admin opening their message, and a reply to a message since deleted.
+      audit('2026-12', '2026-12-07T10:00:00.000Z#16', { actorSub: SUB, action: 'inbox.reply', target: 'MSG#C-BBBBB1', targetSub: OTHER, after: { reply: 'REPLY#2026-12-07T10:00:00.000Z#r2' } }),
+      audit('2026-12', '2026-12-07T11:00:00.000Z#17', { actorSub: OTHER, action: 'inbox.open', target: 'MSG#C-AAAAA1', targetSub: SUB, before: { status: 'new' }, after: { status: 'open' } }),
+      audit('2026-12', '2026-12-07T12:00:00.000Z#18', { actorSub: SUB, action: 'inbox.reply', target: 'MSG#C-GGGGG1' }),
       // Someone else's entry, which erasure must leave exactly as it is.
       audit('2026-12', '2026-12-03T10:00:00.000Z#5', { actorSub: OTHER, action: 'route.permissions.set', target: 'ROUTE#GET /api/x', before: { permissions: [] } }),
     );
@@ -110,6 +114,7 @@ class World {
       { pk: `USER#${OTHER}`, sk: 'APP#2026-12-03T00:00:00.000Z#app-2', id: 'app-2', sub: OTHER, status: 'pending' },
       ...DECISIONS.map((i) => structuredClone(i)),
     );
+    t.inbox.push(...INBOX.map((i) => structuredClone(i)));
     // Equipment: items, a train, a site with its encrypted location, the observer profile.
     t.equipment.push(
       { pk: `USER#${SUB}`, sk: 'ITEM#scope', data: { id: 'scope', kind: 'optics', name: 'Erased scope' } },
@@ -222,6 +227,7 @@ class World {
         'authz/audit-by-actor': 'actorSub',
         'authz/audit-by-target': 'targetSub',
         'applications/by-id': 'id',
+        'inbox/by-sender': 'senderSub',
         'requests/by-owner': 'ownerSub',
         'requests/by-observer': 'observerSub',
       };
@@ -235,7 +241,7 @@ class World {
       const keep = [...this.keyOf(table), attr];
       matches = matches.map((i) => Object.fromEntries(keep.filter((k) => k in i).map((k) => [k, i[k]])));
     } else {
-      assert.ok(['authz', 'applications', 'equipment', 'requests'].includes(table), `unexpected query on ${table}`);
+      assert.ok(['authz', 'applications', 'equipment', 'inbox', 'requests'].includes(table), `unexpected query on ${table}`);
       const m = /^pk = (:\w+)(?: AND (?:sk = (:\w+)|begins_with\(sk, (:\w+)\)))?$/.exec(expr);
       assert.ok(m, `unexpected condition ${expr}`);
       matches = this.tables[table].filter(
@@ -314,6 +320,7 @@ class World {
     const allowed: Record<string, { prefixes: string[]; attributes: string[] }> = {
       authz: { prefixes: ['PERM#', 'ROLE#', 'USER#', 'ROUTE#', 'FLAG#'], attributes: ['createdBy', 'grantedBy', 'updatedBy'] },
       applications: { prefixes: ['USER#'], attributes: ['reviewerSub'] },
+      inbox: { prefixes: ['MSG#'], attributes: ['authorSub'] },
     };
     assert.ok(allowed[table], `no rewrite allowed on ${table}`);
     assert.ok(allowed[table].prefixes.some((p) => String(pk).startsWith(p)), `no rewrite allowed in ${String(pk)}`);
@@ -360,10 +367,24 @@ const DECISIONS: Item[] = [
   { pk: `USER#${THIRD}`, sk: `${APP3}#D#2026-12-07T10:00:00.000Z`, at: '2026-12-07T10:00:00.000Z', decision: 'resubmission', reviewerSub: OTHER, resubmission: 'banned' },
 ];
 
+/**
+ * InboxTable: two messages the erased user sent signed in (one with a reply), one OTHER sent with
+ * replies by the erased user (as an admin) and by OTHER, and one sent signed out (kept: not linkable).
+ */
+const INBOX: Item[] = [
+  { pk: 'MSG#C-AAAAA1', sk: 'META', id: 'C-AAAAA1', status: 'open', email: EMAIL, message: 'help me', senderSub: SUB, senderKind: 'account', createdAt: '2026-12-06T00:00:00.000Z' },
+  { pk: 'MSG#C-AAAAA1', sk: 'REPLY#2026-12-07T00:00:00.000Z#r1', body: 'answer', authorSub: OTHER },
+  { pk: 'MSG#C-AAAAA2', sk: 'META', id: 'C-AAAAA2', status: 'new', email: EMAIL, message: 'again', senderSub: SUB, senderKind: 'account', createdAt: '2026-12-06T01:00:00.000Z' },
+  { pk: 'MSG#C-BBBBB1', sk: 'META', id: 'C-BBBBB1', status: 'open', email: OTHER_EMAIL, message: 'hi', senderSub: OTHER, senderKind: 'account', createdAt: '2026-12-06T02:00:00.000Z' },
+  { pk: 'MSG#C-BBBBB1', sk: 'REPLY#2026-12-07T10:00:00.000Z#r2', body: 'from the erased admin', authorSub: SUB },
+  { pk: 'MSG#C-BBBBB1', sk: 'REPLY#2026-12-08T10:00:00.000Z#r3', body: 'from another admin', authorSub: OTHER },
+  { pk: 'MSG#C-CCCCC1', sk: 'META', id: 'C-CCCCC1', status: 'new', email: 'anon@example.test', message: 'anon', senderKind: 'anonymous', createdAt: '2026-12-06T03:00:00.000Z' },
+];
+
 /** `item` as erasure should leave it: the erased user's sub replaced by `pseudonym` in `attributes` only. */
 function expected(item: Item, pseudonym: string): Item {
   const out = structuredClone(item);
-  for (const attr of ['createdBy', 'grantedBy', 'updatedBy', 'reviewerSub']) if (out[attr] === SUB) out[attr] = pseudonym;
+  for (const attr of ['createdBy', 'grantedBy', 'updatedBy', 'reviewerSub', 'authorSub']) if (out[attr] === SUB) out[attr] = pseudonym;
   return out;
 }
 
@@ -385,6 +406,7 @@ async function lookups(w: World, sub: string, username: string, email: string) {
     sessions: await queryAll({ TableName: 'auth', IndexName: 'by-sub', KeyConditionExpression: 'sub = :s', ExpressionAttributeValues: { ':s': sub } }),
     authzUser: await queryAll({ TableName: 'authz', KeyConditionExpression: 'pk = :pk', ExpressionAttributeValues: { ':pk': `USER#${sub}` } }),
     applications: await queryAll({ TableName: 'applications', KeyConditionExpression: 'pk = :pk', ExpressionAttributeValues: { ':pk': `USER#${sub}` } }),
+    inboxSent: await queryAll({ TableName: 'inbox', IndexName: 'by-sender', KeyConditionExpression: 'senderSub = :s', ExpressionAttributeValues: { ':s': sub } }),
     equipment: await queryAll({ TableName: 'equipment', KeyConditionExpression: 'pk = :pk', ExpressionAttributeValues: { ':pk': `USER#${sub}` } }),
     requests: await queryAll({ TableName: 'requests', IndexName: 'by-owner', KeyConditionExpression: 'ownerSub = :s', ExpressionAttributeValues: { ':s': sub } }),
     commitments: await queryAll({ TableName: 'requests', IndexName: 'by-observer', KeyConditionExpression: 'observerSub = :s', ExpressionAttributeValues: { ':s': sub } }),
@@ -404,6 +426,7 @@ function assertErased(w: World, before: Item[]) {
       sessions: [],
       authzUser: [],
       applications: [],
+      inboxSent: [],
       equipment: [],
       requests: [],
       commitments: [],
@@ -435,6 +458,13 @@ async function assertOtherUserUntouched(w: World) {
   assert.deepEqual(other.sessions.map((s) => s.pk), ['SESSION#o']);
   assert.deepEqual(other.authzUser.map((i) => i.sk), ['PERM#admin', 'PERM#x']);
   assert.deepEqual(other.applications.map((i) => i.id), ['app-2']);
+  assert.deepEqual(other.inboxSent.map((i) => i.pk), ['MSG#C-BBBBB1']);
+  assert.deepEqual(
+    w.tables.inbox.filter((i) => i.pk === 'MSG#C-BBBBB1').map((i) => i.sk),
+    ['META', 'REPLY#2026-12-07T10:00:00.000Z#r2', 'REPLY#2026-12-08T10:00:00.000Z#r3'],
+    'replies to other people\'s messages stay',
+  );
+  assert.ok(w.find('inbox', { pk: 'MSG#C-CCCCC1', sk: 'META' }), 'messages sent signed out stay (retention)');
   assert.deepEqual(other.equipment.map((i) => i.sk), ['ITEM#scope', 'PROFILE']);
   assert.deepEqual(other.requests.map((i) => i.pk), ['REQ#r2']);
   // OTHER's only commitment was to the erased researcher's request, which went with it.
@@ -463,7 +493,7 @@ function pseudonymsIn(w: World): Set<string> {
 test('the erasers run in a fixed order', async () => {
   assert.deepEqual(
     ERASERS.map((e) => e.name),
-    ['authz-user', 'authz-metadata', 'reviewer-decisions', 'audit-pseudonymize', 'email-contact', 'profile', 'researcher-applications', 'equipment', 'requests', 'commitments', 'cognito-user', 'sessions'],
+    ['authz-user', 'authz-metadata', 'reviewer-decisions', 'inbox', 'audit-pseudonymize', 'email-contact', 'profile', 'researcher-applications', 'equipment', 'requests', 'commitments', 'cognito-user', 'sessions'],
   );
   assert.ok(Object.isFrozen(ERASERS));
 
@@ -475,7 +505,11 @@ test('the erasers run in a fixed order', async () => {
     const input = (c.cmd as { input: Item }).input;
     if (c.store === 'ses') return 'email-contact';
     if (c.store === 'cognito') return 'cognito-user';
-    if (c.cmd instanceof ExecuteStatementCommand) return String(input.Statement).includes('"applications"') ? 'reviewer-decisions' : 'authz-metadata';
+    if (c.cmd instanceof ExecuteStatementCommand) {
+      const statement = String(input.Statement);
+      return statement.includes('"inbox"') ? 'inbox' : statement.includes('"applications"') ? 'reviewer-decisions' : 'authz-metadata';
+    }
+    if (input.TableName === 'inbox') return 'inbox';
     if (input.TableName === 'profile') return 'profile';
     if (input.TableName === 'equipment') return 'equipment';
     if (input.TableName === 'requests') {
@@ -564,6 +598,7 @@ const FAULTS: Record<string, { when: (c: Call) => boolean; after?: number }> = {
   'authz-user': { when: (c) => c.cmd instanceof DeleteCommand && String((c.cmd.input.Key as Item).pk).startsWith('USER#'), after: 1 },
   'authz-metadata': { when: (c) => c.cmd instanceof ExecuteStatementCommand && String(c.cmd.input.Statement).includes('"authz"'), after: 2 },
   'reviewer-decisions': { when: (c) => c.cmd instanceof ExecuteStatementCommand && String(c.cmd.input.Statement).includes('"applications"'), after: 1 },
+  inbox: { when: (c) => c.cmd instanceof DeleteCommand && c.cmd.input.TableName === 'inbox', after: 1 },
   'audit-pseudonymize': { when: (c) => c.cmd instanceof UpdateCommand && c.cmd.input.TableName === 'authz', after: 1 },
   'email-contact': { when: (c) => c.store === 'ses' },
   profile: { when: (c) => c.cmd instanceof DeleteCommand && c.cmd.input.TableName === 'profile' },
@@ -642,7 +677,7 @@ test('eraseUser refuses a subject without a sub or username', async () => {
 
 // ------------------------------------------------ metadata and reviewer decisions (T-045)
 
-test('createdBy, grantedBy, updatedBy and reviewerSub are rewritten to the pseudonym, and nothing else changes', async () => {
+test('createdBy, grantedBy, updatedBy, reviewerSub and authorSub are rewritten to the pseudonym, and nothing else changes', async () => {
   const w = new World();
   await eraseUser(USER, w.deps());
   const p = 'deleted-user-test-1';
@@ -661,6 +696,11 @@ test('createdBy, grantedBy, updatedBy and reviewerSub are rewritten to the pseud
   assert.equal(w.tables.applications.filter((i) => i.id === 'app-gone').length, 0);
   // The same pseudonym as the audit entries.
   assert.equal(w.auditEntries().find((e) => String(e.sk).endsWith('#13'))?.actorSub, p);
+  // Inbox replies the erased user wrote as an admin keep their text; only the author changes.
+  for (const item of INBOX.filter((i) => i.pk === 'MSG#C-BBBBB1')) assert.deepEqual(w.find('inbox', item), expected(item, p), `${item.pk} ${item.sk}`);
+  assert.equal(w.find('inbox', { pk: 'MSG#C-BBBBB1', sk: 'REPLY#2026-12-07T10:00:00.000Z#r2' })?.authorSub, p);
+  // A reply to a message that is gone creates nothing.
+  assert.equal(w.tables.inbox.filter((i) => i.pk === 'MSG#C-GGGGG1').length, 0);
 });
 
 test('a user who never acted as an admin or reviewer has nothing rewritten by these erasers', async () => {

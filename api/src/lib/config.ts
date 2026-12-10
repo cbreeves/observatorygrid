@@ -27,6 +27,13 @@ export const config = {
   get equipmentTable() { return required('EQUIPMENT_TABLE'); },
   get requestsTable() { return required('REQUESTS_TABLE'); },
   get researcherNoticeVersion() { return required('RESEARCHER_NOTICE_VERSION'); },
+  get inboxTable() { return required('INBOX_TABLE'); },
+  /** Operations address for new-message notifications; empty: none are sent (contact-inbox.md §4). */
+  get inboxNotifyAddress() { return process.env.INBOX_NOTIFY_ADDRESS ?? ''; },
+  /** Reply-To of acknowledgements and replies; empty: replies are refused (§2 decision 3). */
+  get inboxReplyTo() { return process.env.INBOX_REPLY_TO ?? ''; },
+  /** `owner/name` of the public GitHub repository issue links must point to (§2 decision 2). */
+  get inboxIssueRepository() { return required('INBOX_ISSUE_REPOSITORY'); },
   get sessionDays() { return Number(process.env.SESSION_DAYS ?? '30'); },
   /**
    * Where to read the user pool's JWKS from instead of the address aws-jwt-verify

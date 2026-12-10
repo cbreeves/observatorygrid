@@ -3,6 +3,7 @@ import { Navigate, Route, Routes } from 'react-router';
 import { useAuth } from './auth/AuthContext';
 import BlogNav from './components/BlogNav';
 import { Gate } from './features/access';
+import { ContactGate } from './features/contact';
 import { HelpGate } from './features/help';
 import { LeftNav } from './features/NavRenderers';
 import { HelpArticlePage, HelpCenter } from './help/HelpCenter';
@@ -16,10 +17,12 @@ import PostPage from './components/PostPage';
 import Privacy from './legal/Privacy';
 import ResearcherPrivacy from './legal/ResearcherPrivacy';
 import Terms from './legal/Terms';
+import ContactPage from './pages/Contact';
 import Landing from './pages/Landing';
 import Profile from './pages/Profile';
 import Register from './pages/Register';
 import SignIn from './pages/SignIn';
+import EquipmentPage from './equipment/EquipmentPage';
 import ResearcherPage from './researcher/ResearcherPage';
 import { posts } from './posts';
 import { Main } from './ui';
@@ -53,6 +56,28 @@ function ResearcherRoute() {
     <Gate item="researcher" fallback={<AppPage><NotFound /></AppPage>}>
       <AppPage><ResearcherPage /></AppPage>
     </Gate>
+  );
+}
+
+/** /equipment: the same access as its left-nav entry (observers flag, observer permission); otherwise the not-found page. */
+function EquipmentRoute() {
+  const { ready } = useAuth();
+  if (!ready) return <AppPage><p className="muted">Loading…</p></AppPage>;
+  return (
+    <Gate item="equipment" fallback={<AppPage><NotFound /></AppPage>}>
+      <AppPage><EquipmentPage /></AppPage>
+    </Gate>
+  );
+}
+
+/** /contact: the same access as its footer link (the contact flag); otherwise the not-found page. */
+function ContactRoute() {
+  const { ready } = useAuth();
+  if (!ready) return <AppPage><p className="muted">Loading…</p></AppPage>;
+  return (
+    <ContactGate fallback={<AppPage><NotFound /></AppPage>}>
+      <AppPage><ContactPage /></AppPage>
+    </ContactGate>
   );
 }
 
@@ -98,6 +123,7 @@ export default function App() {
         <Route path="/signin" element={<AppPage><SignIn /></AppPage>} />
         <Route path="/profile" element={<AppPage><Profile /></AppPage>} />
         <Route path="/researcher" element={<ResearcherRoute />} />
+        <Route path="/equipment" element={<EquipmentRoute />} />
         <Route path="/admin" element={<AdminRoute />} />
         {import.meta.env.DEV && UiGallery && (
           <Route
@@ -105,6 +131,7 @@ export default function App() {
             element={<Main className="content app-content"><Suspense fallback={null}><UiGallery /></Suspense></Main>}
           />
         )}
+        <Route path="/contact" element={<ContactRoute />} />
         <Route path="/help" element={<HelpRoute><HelpCenter /></HelpRoute>} />
         <Route path="/help/:id" element={<HelpRoute><HelpArticlePage /></HelpRoute>} />
         <Route path="/terms" element={<AppPage><Terms /></AppPage>} />

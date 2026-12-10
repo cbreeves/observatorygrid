@@ -28,6 +28,9 @@ vi.mock('../auth/api', async (orig) => ({
 vi.mock('qrcode', () => ({ default: { toString: async () => '<svg/>' } }));
 vi.mock('../features/nav', () => ({
   visibleItems: (place: string) => (place === 'top' ? [{ id: 't1', to: '/blog', label: 'Blog' }] : []),
+  // The contact flag is off here, so the contact links (T-110) are absent.
+  isItemVisible: () => false,
+  navItem: () => ({ to: '/contact', label: 'Contact us' }),
 }));
 vi.mock('../features/NavRenderers', async () => {
   const { Link } = await import('react-router');
@@ -161,7 +164,7 @@ describe('sign in', () => {
     await user.type(screen.getByLabelText('Email'), 'a@example.test');
     await user.click(screen.getByRole('button', { name: 'Send reset code' }));
     await screen.findByLabelText('Reset code');
-    await expectTabOrder(c, ['Reset code', 'New password', 'Reset password and sign in', 'Terms of Service', 'Privacy Policy', 'Create an account']);
+    await expectTabOrder(c, ['ⓘAbout Reset code', 'Reset code', 'ⓘAbout Password', 'New password', 'Reset password and sign in', 'Terms of Service', 'Privacy Policy', 'Create an account']);
     await expectNoAxeViolations(c);
   });
 
@@ -177,7 +180,7 @@ describe('register', () => {
     const c = page(<Register />);
     await screen.findByRole('link', { name: 'Continue with Google' });
     await expectTabOrder(c, [
-      'Continue with Google', 'First name', 'Last name', 'Email', 'Password', 'Create account', 'Terms of Service', 'Privacy Policy', 'Sign in',
+      'Continue with Google', 'ⓘAbout Your name', 'First name', 'Last name', 'ⓘAbout Email address', 'Email', 'ⓘAbout Password', 'Password', 'Create account', 'Terms of Service', 'Privacy Policy', 'Sign in',
     ].map((n) => n));
     await expectNoAxeViolations(c);
   });
@@ -186,7 +189,7 @@ describe('register', () => {
     apiFail = new ApiError(400, 'bad_code', 'That code is not right.');
     const user = userEvent.setup();
     const c = page(<Register />, { pathname: '/register', state: { confirmEmail: 'a@example.test' } });
-    await expectTabOrder(c, ['Verification code', 'Confirm and sign in', 'Send a new code', 'Terms of Service', 'Privacy Policy', 'Sign in']);
+    await expectTabOrder(c, ['ⓘAbout Verification code', 'Verification code', 'Confirm and sign in', 'Send a new code', 'Terms of Service', 'Privacy Policy', 'Sign in']);
     await user.type(screen.getByLabelText('Verification code'), '123456');
     await user.click(screen.getByRole('button', { name: 'Confirm and sign in' }));
     const alert = await screen.findByRole('alert');
@@ -200,7 +203,7 @@ describe('profile', () => {
     status = 'signedIn';
     const c = page(<Profile />);
     await expectTabOrder(c, [
-      'First name', 'Last name', 'Save name', 'Set up authenticator app', /Email me ObservatoryGrid updates/,
+      'ⓘAbout Your name', 'First name', 'Last name', 'Save name', 'Set up authenticator app', /Email me ObservatoryGrid updates/,
       'Delete my account…', 'Sign out',
     ]);
     await expectNoAxeViolations(c);
@@ -214,13 +217,13 @@ describe('profile', () => {
     await user.click(screen.getByRole('button', { name: 'Set up authenticator app' }));
     const code = await screen.findByLabelText(/Enter the 6-digit code/);
     await waitFor(() => expect(document.activeElement).toBe(code));
-    await expectTabOrder(c, ['2. Enter the 6-digit code the app shows', 'Turn on', 'Cancel']);
+    await expectTabOrder(c, ['ⓘAbout Authenticator app', '2. Enter the 6-digit code the app shows', 'Turn on', 'Cancel']);
     await expectNoAxeViolations(c);
     cleanup();
     const c2 = page(<MfaPanel profile={{ ...profile, mfaEnabled: true }} onChange={() => undefined} />);
     await expectTabOrder(c2, ['Turn off']);
     await user.click(screen.getByRole('button', { name: 'Turn off' }));
-    await expectTabOrder(c2, ['Password', 'Authentication code', 'Turn off', 'Cancel']);
+    await expectTabOrder(c2, ['ⓘAbout Two-factor authentication (MFA)', 'Password', 'ⓘAbout Authenticator app', 'Authentication code', 'Turn off', 'Cancel']);
     await expectNoAxeViolations(c2);
   });
 
@@ -250,13 +253,13 @@ describe('account deletion', () => {
     await user.click(screen.getByRole('button', { name: 'Delete my account…' }));
     await waitFor(() => expect(document.activeElement).toBe(screen.getByLabelText(/Type .* to confirm/)));
     await user.type(screen.getByLabelText(/Type .* to confirm/), profile.email);
-    await expectTabOrder(c, [/^Type .* to confirm$/, 'Password', 'Delete my account', 'Cancel']);
+    await expectTabOrder(c, ['ⓘAbout Confirming deletion', /^Type .* to confirm$/, 'Password', 'Delete my account', 'Cancel']);
     await expectNoAxeViolations(c);
     cleanup();
     const c2 = page(<DeleteAccountPanel profile={{ ...profile, mfaEnabled: true }} />);
     await user.click(screen.getByRole('button', { name: 'Delete my account…' }));
     await user.type(screen.getByLabelText(/Type .* to confirm/), profile.email);
-    await expectTabOrder(c2, [/^Type .* to confirm$/, 'Password', 'Authentication code', 'Delete my account', 'Cancel']);
+    await expectTabOrder(c2, ['ⓘAbout Confirming deletion', /^Type .* to confirm$/, 'Password', 'ⓘAbout Authenticator app', 'Authentication code', 'Delete my account', 'Cancel']);
     await expectNoAxeViolations(c2);
   });
 

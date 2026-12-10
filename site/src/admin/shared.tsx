@@ -2,6 +2,7 @@
 import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { ApiError } from '../auth/api';
 import { useAuth } from '../auth/AuthContext';
+import type { GlossaryKey } from '../help/glossary';
 import { CheckField, Dialog, FieldGroup } from '../ui';
 
 /** The message to show for anything thrown by an API call. */
@@ -148,8 +149,10 @@ export function CheckList({
   selected,
   onChange,
   locked = {},
+  tip,
 }: {
   legend: string;
+  tip?: GlossaryKey;
   options: { name: string; description?: string }[];
   selected: string[];
   onChange(next: string[]): void;
@@ -157,7 +160,7 @@ export function CheckList({
 }) {
   const id = useId();
   return (
-    <FieldGroup legend={legend} id={id}>
+    <FieldGroup legend={legend} tip={tip} id={id}>
       {options.length === 0 && <p className="muted">Nothing to choose from.</p>}
       {options.map((o) => (
         <CheckField

@@ -6,6 +6,7 @@ import { ApiError, type Profile as ProfileData } from '../auth/api';
 import DeleteAccountPanel from '../components/DeleteAccountPanel';
 import MfaPanel from '../components/MfaPanel';
 import { CheckField, ErrorNote, Field, Group, Stack } from '../ui';
+import { HelpLink } from '../help/HelpLink';
 import ResearcherStatusLine from '../researcher/ResearcherStatusLine';
 
 const PROVIDER_NAMES: Record<string, string> = {
@@ -85,6 +86,7 @@ export default function Profile() {
             {profile.createdAt && <> · Member since {dateFormat.format(new Date(profile.createdAt))}</>}
           </p>
         </div>
+        <HelpLink />
       </div>
 
       {message && (message.kind === 'error'
@@ -94,7 +96,7 @@ export default function Profile() {
       <Stack gap={5}>
         <form onSubmit={submitNames}>
           <Group title="Name" actions={<button className="button" type="submit" disabled={busy}>Save name</button>}>
-            <Field id="profile-given-name" label="First name">
+            <Field id="profile-given-name" label="First name" tip="your-name">
               <input required maxLength={100} autoComplete="given-name" value={names.givenName}
                 onChange={(e) => setNames((n) => ({ ...n, givenName: e.target.value }))} />
             </Field>

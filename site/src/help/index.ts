@@ -4,6 +4,21 @@
 import { canSee, type Access, type AccessState } from '../features/access';
 import { isHelpOn } from '../features/help';
 import aboutHelp from './articles/about-help.html?raw';
+import gettingStarted from './articles/getting-started.html?raw';
+import securingYourAccount from './articles/securing-your-account.html?raw';
+import yourDataAndPrivacy from './articles/your-data-and-privacy.html?raw';
+import becomingAResearcher from './articles/becoming-a-researcher.html?raw';
+import adminUsersAndRoles from './articles/admin-users-and-roles.html?raw';
+import adminPermissions from './articles/admin-permissions.html?raw';
+import adminRoutes from './articles/admin-routes.html?raw';
+import adminFeatureFlags from './articles/admin-feature-flags.html?raw';
+import adminAuditLog from './articles/admin-audit-log.html?raw';
+import adminUsage from './articles/admin-usage.html?raw';
+import adminReviewingApplications from './articles/admin-reviewing-applications.html?raw';
+import yourEquipment from './articles/your-equipment.html?raw';
+import imagingTrains from './articles/imaging-trains.html?raw';
+import observingSites from './articles/observing-sites.html?raw';
+import observerProfile from './articles/observer-profile.html?raw';
 
 export const AREAS = [
   'Getting started',
@@ -33,6 +48,9 @@ export interface HelpArticle {
   html: string;
 }
 
+/** The equipment pages: the same rule as their navigation item (observers flag, observer permission). */
+const EQUIPMENT_ACCESS: Access = { feature: 'observers', permission: 'observer' };
+
 export const ARTICLES: HelpArticle[] = [
   {
     id: 'about-help',
@@ -42,6 +60,153 @@ export const ARTICLES: HelpArticle[] = [
     keywords: ['tips', 'help center', 'tooltip'],
     routes: ['/help'],
     html: aboutHelp,
+  },
+  {
+    id: 'getting-started',
+    title: 'Getting started',
+    area: 'Getting started',
+    summary: 'Create an account, confirm your email, sign in and reset a password.',
+    keywords: ['register', 'sign up', 'sign in', 'verification code', 'google', 'facebook', 'apple', 'forgot password'],
+    routes: ['/register', '/signin'],
+    html: gettingStarted,
+  },
+  {
+    id: 'securing-your-account',
+    title: 'Securing your account',
+    area: 'Getting started',
+    summary: 'Set up two-factor authentication and recover access.',
+    keywords: ['mfa', 'two-factor', 'authenticator', 'password', 'recovery', 'lost'],
+    routes: ['/profile'],
+    html: securingYourAccount,
+  },
+  {
+    id: 'your-data-and-privacy',
+    title: 'Your data and privacy',
+    area: 'Your data and privacy',
+    summary: 'What is stored, how usage is counted, and how to delete your account.',
+    keywords: ['privacy', 'data', 'delete', 'erase', 'usage', 'cookies', 'email'],
+    routes: ['/profile'],
+    html: yourDataAndPrivacy,
+  },
+  {
+    id: 'becoming-a-researcher',
+    title: 'Becoming a researcher',
+    area: 'Becoming a researcher',
+    summary: 'Who should apply, what reviewers check, what observers see and what happens after a decision.',
+    keywords: ['researcher', 'application', 'apply', 'reviewer', 'observer', 'orcid'],
+    routes: ['/researcher'],
+    access: { feature: 'researchers' },
+    html: becomingAResearcher,
+  },
+  {
+    id: 'admin-users-and-roles',
+    title: 'Users and roles',
+    area: 'Administration',
+    summary: 'Find a person, see why they hold each permission, and change their roles and grants.',
+    keywords: ['users', 'roles', 'grants', 'revoke', 'sign out', 'mfa', 'effective permissions'],
+    routes: ['/admin'],
+    access: { permission: 'admin' },
+    html: adminUsersAndRoles,
+  },
+  {
+    id: 'admin-permissions',
+    title: 'Permissions and exclusions',
+    area: 'Administration',
+    summary: 'What permissions, default grants and exclusions are, and how they combine.',
+    keywords: ['permission', 'default grant', 'exclusion', 'retire', 'admin'],
+    routes: ['/admin'],
+    access: { permission: 'admin' },
+    html: adminPermissions,
+  },
+  {
+    id: 'admin-routes',
+    title: 'Routes',
+    area: 'Administration',
+    summary: 'Choose which permissions each API route requires, and what Unmapped means.',
+    keywords: ['route', 'requirement', 'unmapped', 'stale', 'api'],
+    routes: ['/admin'],
+    access: { permission: 'admin' },
+    html: adminRoutes,
+  },
+  {
+    id: 'admin-feature-flags',
+    title: 'Feature flags',
+    area: 'Administration',
+    summary: 'Turn features off, on for chosen roles or on for everyone, and how long a change takes.',
+    keywords: ['feature', 'flag', 'beta', 'release', 'propagation', 'delay'],
+    routes: ['/admin'],
+    access: { permission: 'admin' },
+    html: adminFeatureFlags,
+  },
+  {
+    id: 'admin-audit-log',
+    title: 'Audit log',
+    area: 'Administration',
+    summary: 'Read the record of administrative changes, including entries for deleted accounts.',
+    keywords: ['audit', 'log', 'history', 'pseudonym', 'deleted user'],
+    routes: ['/admin'],
+    access: { permission: 'admin' },
+    html: adminAuditLog,
+  },
+  {
+    id: 'admin-usage',
+    title: 'Usage',
+    area: 'Administration',
+    summary: 'What the usage counters mean and what they never contain.',
+    keywords: ['usage', 'views', 'visits', 'referrers', 'api calls', '4xx', '5xx', 'counters'],
+    routes: ['/admin'],
+    access: { permission: 'usage:read' },
+    html: adminUsage,
+  },
+  {
+    id: 'admin-reviewing-applications',
+    title: 'Reviewing researcher applications',
+    area: 'Administration',
+    summary: 'Read the queue, approve or reject, choose what the applicant may do next.',
+    keywords: ['researcher', 'review', 'approve', 'reject', 'resubmit', 'ban', 'applications'],
+    routes: ['/admin'],
+    access: { feature: 'researchers', permission: 'researchers:review' },
+    html: adminReviewingApplications,
+  },
+  {
+    id: 'your-equipment',
+    title: 'Your equipment',
+    area: 'Equipment',
+    summary: 'The kinds of item you can record, their fields, and brand, model and revision.',
+    keywords: ['inventory', 'telescope', 'camera', 'mount', 'filter', 'brand', 'model', 'revision', 'optics', 'weight'],
+    routes: ['/equipment'],
+    access: EQUIPMENT_ACCESS,
+    html: yourEquipment,
+  },
+  {
+    id: 'imaging-trains',
+    title: 'Imaging trains',
+    area: 'Equipment',
+    summary: 'Slots, the capability summary, sampling, and what the limiting-magnitude estimate assumes.',
+    keywords: ['train', 'image scale', 'field of view', 'sampling', 'limiting magnitude', 'f-ratio', 'focal length', 'payload', 'unattended'],
+    routes: ['/equipment'],
+    access: EQUIPMENT_ACCESS,
+    html: imagingTrains,
+  },
+  {
+    id: 'observing-sites',
+    title: 'Observing sites',
+    area: 'Equipment',
+    summary: 'Why your exact location is private and encrypted, sky quality, seeing and horizon.',
+    keywords: ['site', 'location', 'latitude', 'longitude', 'bortle', 'sqm', 'seeing', 'horizon', 'mpc code', 'encrypted', 'time zone'],
+    routes: ['/equipment'],
+    access: EQUIPMENT_ACCESS,
+    html: observingSites,
+  },
+  {
+    id: 'observer-profile',
+    title: 'Observer profile',
+    area: 'Equipment',
+    summary: 'Your AAVSO code, programs, travel distance and availability.',
+    keywords: ['profile', 'aavso', 'programs', 'travel', 'availability', 'blackout', 'exoclock', 'iota'],
+    routes: ['/equipment'],
+    access: EQUIPMENT_ACCESS,
+    html: observerProfile,
   },
 ];
 
