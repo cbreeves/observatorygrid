@@ -2,7 +2,7 @@
 id: T-049
 title: Deploy and check the hardened MFA-read policy (human)
 milestone: M7 Follow-ups
-status: todo
+status: done
 depends: [T-048]
 size: S
 human_input: required
@@ -18,8 +18,8 @@ T-048 changed `infrastructure/api.yaml`. Its progress log has the exact check co
 ## Scope
 1. `python3 infrastructure/deploy.py api --review`, look at the change set, then `python3 infrastructure/deploy.py api`.
 2. Check:
-   - [ ] Signing in as an admin and opening `/admin` works (the authorizer read MFA status).
-   - [ ] The denial check from T-048's log (a `GetItem` without a projection under the authorizer's role, for example with the IAM policy simulator) is denied.
+   - [X] Signing in as an admin and opening `/admin` works (the authorizer read MFA status).
+   - [X] The denial check from T-048's log (a `GetItem` without a projection under the authorizer's role, for example with the IAM policy simulator) is denied.
 3. Record the results below, then `tools/tickets/tickets.py set T-049 done`.
 
 ## Out of scope
