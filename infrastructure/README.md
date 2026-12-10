@@ -10,6 +10,7 @@ CloudFormation templates for ObservatoryGrid:
 | `identity.yaml` | `us-east-2` | Cognito user pool (email sign-in, mail through SES), optional Google/Facebook/Apple federation, and a confidential app client whose secret is kept in Secrets Manager. |
 | `artifacts.yaml` | `us-east-2` | Private bucket for packaged Lambda code. |
 | `api.yaml` | `us-east-2` | HTTP API, auth/profile/authorizer/usage-collect/admin/researcher/equipment/inbox/requests/costs/costs-fetch/responses/observation-inspect/responses-sweep Lambdas, KMS keys (RSA for JWE, symmetric for data), and DynamoDB tables for profiles, sessions, authorization data, usage counts, researcher applications, observers' equipment, contact messages, science requests, responses to requests and platform costs snapshots. The admin Lambda serves `/api/admin/*` (permissions, roles, users, route requirements, audit; `docs/design/authorization.md` §9; feature flag states, `docs/design/feature-flags.md` §6, using `ResearcherNoticeVersion` for the `researchers` flag's `everyone` precondition). The researcher Lambda serves `/api/researcher/*` (applications; `docs/design/researcher-applications.md` §5); the parameter `ResearcherNoticeVersion` (default `2026-12-09`, the approved notice) is the Researcher Privacy Notice version applications must have accepted (and, while it ends in `-draft`, the admin API refuses to turn `researchers` on for everyone). The equipment Lambda serves `/api/equipment` (observers' inventory, imaging trains, sites and observer profile in `EquipmentTable`, behind the `observers` flag and the `observer` permission; site locations are encrypted with the data key under the context `purpose: site-location`; `docs/design/equipment.md` §6, §7). The inbox Lambda serves the contact form (`POST /api/contact`, public, and `POST /api/contact/me`) and the admin Inbox (`/api/admin/inbox*`, permission `inbox:manage`), storing messages in `InboxTable` (`docs/design/contact-inbox.md` §4, §5); parameters `InboxNotifyAddress` (operations address told about new messages; empty: none), `InboxReplyTo` (Reply-To of acknowledgements and replies; empty: replies are refused) and `InboxIssueRepository` (default `cbreeves/observatorygrid`, the repository issue links must point to). The requests Lambda serves `/api/requests` (researchers create, edit, publish, close and cancel science requests in `RequestsTable`, behind the `requests` flag and the `requests:create` permission) and `GET /api/admin/requests` and `POST /api/admin/requests/{id}/unpublish` (`admin` and `requests:moderate`; unpublishing is audited); an EventBridge rule (`RequestsExpirySchedule`, daily at 00:15 UTC) invokes it to mark published requests whose time has passed as expired (`docs/design/science-requests.md` §3.6, §9). Observers search published requests (`GET /api/requests/search`), see one with a checklist per train–site pair (`GET /api/requests/{id}`), commit, change and withdraw (`/api/requests/{id}/commitments`), list their commitments (`GET /api/requests/committed`) and, only when they match, see the researcher's details (`GET /api/requests/{id}/researcher`); owners see their requests' commitments (`GET /api/requests/{id}/commitments`) (`docs/design/science-requests.md` §6, §7). For that its role may also read observers' equipment partitions and decrypt site locations (`purpose: site-location` only), read display names from `ProfileTable` (GetItem) and read request owners' partitions of `ApplicationsTable` (Query), all read-only. Platform costs (`docs/design/platform-costs.md` §3–§5): an EventBridge rule (`CostsFetchSchedule`, daily at 07:00 UTC) invokes the costs-fetch Lambda, which reads the bill from Cost Explorer (`us-east-1`), the user pool's estimated user count and the month's visits from `UsageTable`, and writes a snapshot to `CostsTable` (`SNAPSHOT / LATEST` and one dated copy a day, 400-day TTL; nothing account-specific). Its role holds the approved exception `ce:GetCostAndUsage` and `ce:GetCostForecast` on `*` (§4), and nothing else on `*`. The costs Lambda serves `GET /api/costs` (any signed-in user, behind the `costs` flag) and may only read `CostsTable`. Responses to requests (`docs/design/request-responses.md` §8): the private `ObservationsBucket` (`observatorygrid-observations-<account>-<region>`), encrypted with its own key `ObservationsKey` (`alias/observatorygrid-observations`), `ResponsesTable`, and three functions with their own roles: `ResponsesFunction` (the responses API of §10 except comments, behind the `responses` flag: observers create a response to their own commitment, accept the Observation License, upload straight to S3 with presigned URLs within their quotas and submit; request owners list submitted responses and mark them received, with no downloads; `requests:moderate` removes a response's files, audited; T-072), `ObservationInspectFunction` (started by the bucket's event for each object under `responses/`; T-074) and `ResponsesSweepFunction` (daily retention sweep, `ResponsesSweepSchedule` at 00:45 UTC; T-074); see "Observations storage" under step 5. |
+| `analysis.yaml` | `us-east-2` | Frame analysis (`docs/design/frame-analysis.md` §6): a private VPC (two private subnets, no internet or NAT gateway), S3 and DynamoDB gateway endpoints, `ecr.api`, `ecr.dkr` and `logs` interface endpoints in one Availability Zone, the `observatorygrid-analysis` ECR repository, an ECS cluster (Fargate and Fargate Spot) with the `analyze` and `archive` task definitions and their roles, the `observatorygrid-analysis` state machine, the operator alarm topic and an alarm on failed executions. Imports the observations bucket, its key, `ResponsesTable` and the data key from the API stack. See "9. Frame analysis". |
 | `deploy.py` | | Runs the deployment steps below. |
 
 `deploy.py` runs every deployment step below. It uses only the Python standard
@@ -31,6 +32,8 @@ script.
 | `--review` | Create each change set without executing it (`--no-execute-changeset`), for review in the console. |
 | `--admin-email` | The user `authz-bootstrap` makes an admin (required for that step; it does not support `--review`, and neither do `authz-uses` and `costs-fetch`). |
 | `--wait` | Wait for SES verification (up to `--wait-minutes`, default 30). |
+| `--image-tag` | The analysis image (full git SHA) the `analysis` step deploys; default: the checked-out commit's, if `analysis-image` pushed it. |
+| `--operator-email` | The address the `analysis` step subscribes to the operator alarm topic (`''` removes it). |
 
 `python3 infrastructure/deploy.py lint` validates the templates with `cfn-lint`,
 ignoring W3002 (`api.yaml`'s local code paths, which the `api` step packages).
@@ -189,6 +192,15 @@ replies are refused until `InboxReplyTo` is set. Both must be addresses SES
 may send to (in the SES sandbox, verified ones). Everything the contact
 routes do is behind the `contact` flag.
 
+Once the analysis stack exists (step 9), the step also passes its
+`StateMachineArn` as `AnalysisStateMachineArn`, which gives `ResponsesFunction`
+`states:StartExecution` on that state machine only (`ResponsesStartAnalysis`) and
+sets its `ANALYSIS_STATE_MACHINE_ARN`. Without the stack the parameter keeps its
+value (empty: no policy). The API stack exports `observatorygrid-observations-bucket`,
+`observatorygrid-observations-key-arn`, `observatorygrid-responses-table-arn`,
+`observatorygrid-responses-table-name` and `observatorygrid-data-key-arn` for the
+analysis stack, so it must be deployed (once) before that stack.
+
 #### Observations storage (responses to science requests)
 
 The API stack also holds the storage and the API for responses
@@ -259,6 +271,9 @@ in the change set:
   gain environment variables. Then run `authz-bootstrap` again (step 2 below)
   so the route map holds the new routes; until then the authorizer refuses
   them, and with the flag off the function answers 404.
+- `ResponsesStartAnalysis` (only once the analysis stack exists) allows
+  `states:StartExecution` on the `observatorygrid-analysis` state machine only,
+  and the five exports for the analysis stack are new.
 
 ### 6. Route `/api/*` through CloudFront
 
@@ -448,6 +463,104 @@ anything; `--review` is refused.
 - Signing out revokes the refresh token and deletes the session. An
   already-issued JWE remains valid until its inner token expires (at most 15
   minutes); disabling a user takes effect at the next refresh.
+
+### 9. Frame analysis
+
+```sh
+python3 infrastructure/deploy.py api                              # once: the exports the analysis stack imports
+python3 infrastructure/deploy.py analysis --operator-email ops@example.com
+python3 infrastructure/deploy.py analysis-image                   # build and push the image of this commit
+python3 infrastructure/deploy.py analysis                         # point the task definitions at it
+python3 infrastructure/deploy.py api                              # let ResponsesFunction start executions
+```
+
+`analysis` looks up the region's managed prefix lists for S3 and DynamoDB
+(`aws ec2 describe-managed-prefix-lists`, read-only; the tasks' security group
+allows HTTPS out only to them and to the interface endpoints), then deploys
+`analysis.yaml` with `CAPABILITY_IAM`. It passes `ImageTag=<git SHA>` when the
+repository holds the image of the checked-out commit (`aws ecr describe-images`)
+or the one named by `--image-tag` (which must exist); otherwise the tag keeps its
+value (`unset` on the first deploy, when the repository is still empty, so no
+task can start yet). `--operator-email` subscribes an address to the operator
+topic (`observatorygrid-operator`); SNS emails it a confirmation link. The
+alarm `observatorygrid-analysis-failed-executions` notifies the topic when an
+execution fails, times out or is aborted.
+
+`analysis-image` refuses while `analysis/` has uncommitted changes, because the
+tag is the commit's full SHA and tags are immutable. It reads the stack's
+`RepositoryUri`, skips everything if that tag is already pushed, and otherwise
+runs `docker build --platform linux/amd64 --tag <uri>:<sha> analysis/`,
+`aws ecr get-login-password | docker login --username AWS --password-stdin <registry>`
+(the password is never printed) and `docker push <uri>:<sha>`. With `--review`
+it builds locally and does not push; `--dry-run` prints the commands.
+
+What the stack holds:
+
+- **Network.** `Vpc` with `PrivateSubnetA` and `PrivateSubnetB` (the first two
+  /20s of `VpcCidr`, default `10.80.0.0/16`) and one route table with no route
+  besides the local one and the gateway endpoints' (no internet, NAT or
+  egress-only gateway). `TaskSecurityGroup` has no inbound rule and allows TCP
+  443 out only to the S3 and DynamoDB prefix lists and to
+  `EndpointSecurityGroup`, which accepts 443 from the tasks and has no egress.
+- **Endpoints.** S3 and DynamoDB gateway endpoints; `ecr.api`, `ecr.dkr` and
+  `logs` interface endpoints in `PrivateSubnetA` only, with private DNS. The
+  policies allow the task role `<bucket>/responses/*` and `ResponsesTable`, the
+  execution role the repository, the log group and an ECR auth token, and
+  anyone only `GetObject` on the regional ECR layer bucket
+  (`prod-<region>-starport-layer-bucket`, which ECR's presigned layer URLs
+  point at).
+- **Repository** `observatorygrid-analysis`: immutable tags, scan on push,
+  KMS encryption (AWS-managed key), lifecycle keeping the last 5 images.
+- **ECS.** Cluster `observatorygrid-analysis` with `FARGATE` and `FARGATE_SPOT`;
+  task definitions `observatorygrid-analysis-analyze` and
+  `observatorygrid-analysis-archive` (same image, command `analyze` or
+  `archive`; X86_64 because the pinned ASTAP build is amd64, T-079; 2 vCPU,
+  8 GB, 50 GiB ephemeral storage; user 10001); logs to `/observatorygrid/analysis`
+  (30 days). `ExecutionRole` pulls from the repository and writes the logs;
+  `TaskRole` has `GetObject`, `PutObject`, `DeleteObject` and the multipart
+  calls on `<bucket>/responses/*`, the observations key through S3 for this
+  bucket, `UpdateItem`, `PutItem` and `Query` on `ResponsesTable` in `REQ#`
+  partitions, and the data key through DynamoDB.
+- **State machine** `observatorygrid-analysis` (standard). The API starts one
+  execution per response, named after the response id, with input
+  `{"requestId", "responseId"}` (passed to the tasks as `REQUEST_ID` and
+  `RESPONSE_ID`). `Analyze` runs on Fargate Spot, is retried once on Spot and
+  then once on demand (`AnalyzeOnDemand`), each try limited to 6 hours; if it
+  still fails, `MarkAnalysisFailed` sets the response's `status` to
+  `analysis-failed` (only from `submitted` or `analyzing`). `Archive` runs
+  either way, with the same Spot-then-on-demand pattern; an execution whose
+  analysis or archive failed ends failed. `StateMachineRole` may run the two
+  task families in this cluster, watch and stop their tasks, pass the two
+  roles to ECS, use Step Functions' managed ECS event rule, and update
+  `ResponsesTable` items in `REQ#` partitions.
+
+**The one `*` resource (approved exception, CLAUDE.md rule 3):** pulling from
+a private ECR repository needs `ecr:GetAuthorizationToken`, which has no
+resource-level permissions. `ExecutionRole` and the `ecr.api` endpoint policy
+(principal `ExecutionRole`) each have an `EcrAuthToken` statement granting only
+that action on `*`, with a comment citing `docs/design/frame-analysis.md` §6.
+The token grants nothing beyond the role's repository-scoped pull permissions.
+
+With `analysis --review` (or `--dry-run`) the step prints what to check in the
+change set:
+
+- no `AWS::EC2::InternetGateway`, `NatGateway`, `EgressOnlyInternetGateway` or
+  `Route` resource; the route table holds only the local and gateway-endpoint
+  routes;
+- `TaskSecurityGroup` has no inbound rule; outbound only TCP 443 to the two
+  prefix lists and `EndpointSecurityGroup`;
+- the three interface endpoints are in `PrivateSubnetA` only, with private DNS;
+  every endpoint policy names only the resources above;
+- the repository has immutable tags, scan on push and keeps 5 images;
+- the three roles have no `*` action or resource, except the approved
+  exception: `EcrAuthToken` (`ecr:GetAuthorizationToken` on `*`) on
+  `ExecutionRole` and in the `ecr.api` endpoint policy (principal
+  `ExecutionRole`), `docs/design/frame-analysis.md` §6; `TaskRole` reaches S3
+  only on `<bucket>/responses/*` and `ResponsesTable` only in `REQ#` partitions;
+- the task definitions are X86_64, 2 vCPU, 8 GB, 50 GiB, with the image tag you
+  pushed (`:unset` before the first push);
+- the state machine's Spot/on-demand retries, 6-hour timeouts and failure path;
+- the alarm notifies `OperatorTopic`; confirm the email subscription.
 
 ## Design notes
 
