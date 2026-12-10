@@ -62,7 +62,7 @@ class AuthRoleResponsesErasure(unittest.TestCase):
 
     def test_dynamodb_rights_on_responses(self):
         statements = {s["Sid"]: s for s in auth_statements() if RESPONSES in as_list(s["Resource"])}
-        self.assertEqual(sorted(statements), ["ErasureResponseQuotas", "ErasureResponses", "ErasureResponsesRewrite"])
+        self.assertEqual(sorted(statements), ["ErasureCommentsRewrite", "ErasureResponseQuotas", "ErasureResponses", "ErasureResponsesRewrite"])
         delete = statements["ErasureResponses"]
         self.assertEqual(sorted(as_list(delete["Action"])), ["dynamodb:DeleteItem", "dynamodb:Query"])
         self.assertEqual(condition(delete, "ForAllValues:StringLike", "dynamodb:LeadingKeys"), ["REQ#*", "OBS#*"])
@@ -71,6 +71,11 @@ class AuthRoleResponsesErasure(unittest.TestCase):
         self.assertEqual(condition(rewrite, "ForAllValues:StringLike", "dynamodb:LeadingKeys"), ["REQ#*"])
         self.assertEqual(condition(rewrite, "ForAllValues:StringEquals", "dynamodb:Attributes"), ["pk", "sk", "observerSub", "observerName"])
         self.assertEqual(condition(rewrite, "Null", "dynamodb:Attributes"), "false")
+        comments = statements["ErasureCommentsRewrite"]
+        self.assertEqual(as_list(comments["Action"]), ["dynamodb:PartiQLUpdate"])
+        self.assertEqual(condition(comments, "ForAllValues:StringLike", "dynamodb:LeadingKeys"), ["REQ#*"])
+        self.assertEqual(condition(comments, "ForAllValues:StringEquals", "dynamodb:Attributes"), ["pk", "sk", "authorSub"])
+        self.assertEqual(condition(comments, "Null", "dynamodb:Attributes"), "false")
         quotas = statements["ErasureResponseQuotas"]
         self.assertEqual(as_list(quotas["Action"]), ["dynamodb:UpdateItem"])
         self.assertEqual(condition(quotas, "ForAllValues:StringLike", "dynamodb:LeadingKeys"), ["OBS#*"])
@@ -88,6 +93,7 @@ class AuthRoleResponsesErasure(unittest.TestCase):
         source = ERASURE_TS.read_text()
         self.assertIn("const RESPONSES_BY_OBSERVER = 'by-observer';", source)
         self.assertIn('SET "observerSub" = ? SET "observerName" = ?', source)
+        self.assertIn('SET "authorSub" = ? WHERE "pk" = ?', source)
 
 
 class AuthRoleErasureRights(unittest.TestCase):

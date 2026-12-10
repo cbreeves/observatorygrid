@@ -356,6 +356,8 @@ class World {
       authz: { prefixes: ['PERM#', 'ROLE#', 'USER#', 'ROUTE#', 'FLAG#'], attributes: ['createdBy', 'grantedBy', 'updatedBy'] },
       applications: { prefixes: ['USER#'], attributes: ['reviewerSub'] },
       inbox: { prefixes: ['MSG#'], attributes: ['authorSub'] },
+      // The observer's comments on a response they keep (api.yaml ErasureCommentsRewrite).
+      responses: { prefixes: ['REQ#'], attributes: ['authorSub'] },
     };
     assert.ok(allowed[table], `no rewrite allowed on ${table}`);
     assert.ok(allowed[table].prefixes.some((p) => String(pk).startsWith(p)), `no rewrite allowed in ${String(pk)}`);
@@ -419,6 +421,8 @@ const RESPONSES: Item[] = [
   { pk: 'REQ#r2', sk: 'FILE#s2#f2', id: 'f2', responseId: 's2', name: 'dark.fits', bytes: 50, s3Key: 'responses/r2/s2/dark/_/f2-dark.fits' },
   { pk: 'REQ#r2', sk: 'UPLOAD#s2#u1', id: 'u1', responseId: 's2', kind: 'multipart', s3UploadId: 'mpu-1', bytes: 70, createdAt: '2026-12-05T01:00:00.000Z', s3Key: 'responses/r2/s2/science/M 57/f9-big.fits' },
   { pk: 'REQ#r2', sk: 'CMT#s2#2026-12-05T01:00:00.000Z#c1', authorSub: SUB, text: 'draft note' },
+  { pk: 'REQ#r2', sk: 'CMT#s1#0000000000001#c2', id: 'c2', authorSub: SUB, role: 'observer', text: 'my reply' },
+  { pk: 'REQ#r2', sk: 'CMT#s1#0000000000002#c3', id: 'c3', authorSub: OTHER, role: 'researcher', text: 'their question' },
   { pk: 'REQ#r1', sk: 'RESP#o1', id: 'o1', requestId: 'r1', observerSub: OTHER, observerName: 'Kit', status: 'submitted', createdAt: '2026-12-03T00:00:00.000Z', bytes: 200, fileCount: 1 },
   { pk: 'REQ#r1', sk: 'FILE#o1#f3', id: 'f3', responseId: 'o1', name: 'flat.fits', bytes: 200, s3Key: 'responses/r1/o1/flat/R/f3-flat.fits' },
   { pk: 'REQ#r2', sk: 'RESP#t1', id: 't1', requestId: 'r2', observerSub: THIRD, observerName: 'Third', status: 'submitted', createdAt: '2026-12-03T00:00:00.000Z', bytes: 0, fileCount: 0 },
@@ -546,7 +550,7 @@ async function assertOtherUserUntouched(w: World) {
   // THIRD's response and the erased observer's submitted one stay.
   assert.deepEqual(other.responses, []);
   assert.deepEqual(other.quota, { pk: `OBS#${OTHER}`, sk: 'QUOTA', usedBytes: 800, storedBytes: 800, reservedBytes: 0 });
-  assert.deepEqual(w.tables.responses.map((i) => `${i.pk} ${i.sk}`).sort(), [`OBS#${OTHER} QUOTA`, 'REQ#r2 FILE#s1#f1', 'REQ#r2 RESP#s1', 'REQ#r2 RESP#t1']);
+  assert.deepEqual(w.tables.responses.map((i) => `${i.pk} ${i.sk}`).sort(), [`OBS#${OTHER} QUOTA`, 'REQ#r2 CMT#s1#0000000000001#c2', 'REQ#r2 CMT#s1#0000000000002#c3', 'REQ#r2 FILE#s1#f1', 'REQ#r2 RESP#s1', 'REQ#r2 RESP#t1']);
   assert.deepEqual([...w.objects].sort(), ['responses/r2/other-object/kept.fits', 'responses/r2/s1/science/M 57/f1-m57.fits']);
   assert.deepEqual([...w.multipart], []);
   assert.equal(other.cognitoUser, true);
@@ -856,6 +860,9 @@ test('responses: unsubmitted ones go with their files, uploads and comments; sub
   assert.equal(w.multipart.size, 0);
   // The quota item goes; nothing names the user, by sub or by name.
   assert.equal(w.find('responses', { pk: `OBS#${SUB}`, sk: 'QUOTA' }), undefined);
+  // Their comment on the kept response stays, in full, under the same pseudonym; the other party's is untouched.
+  assert.deepEqual(w.find('responses', { pk: 'REQ#r2', sk: 'CMT#s1#0000000000001#c2' }), { pk: 'REQ#r2', sk: 'CMT#s1#0000000000001#c2', id: 'c2', authorSub: p, role: 'observer', text: 'my reply' });
+  assert.deepEqual(w.find('responses', { pk: 'REQ#r2', sk: 'CMT#s1#0000000000002#c3' }), { pk: 'REQ#r2', sk: 'CMT#s1#0000000000002#c3', id: 'c3', authorSub: OTHER, role: 'researcher', text: 'their question' });
   assert.ok(!w.dump().includes('Ada Erased'));
   // Only deletes and aborts reached S3, and only under responses/.
   assert.ok(w.calls.filter((c) => c.store === 's3').every((c) => c.cmd instanceof DeleteObjectCommand || c.cmd instanceof AbortMultipartUploadCommand));

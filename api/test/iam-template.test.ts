@@ -361,11 +361,12 @@ test('the response roles reach their tables only in their partitions, without Sc
 test('account erasure (AuthRole) reaches responses only to delete, pseudonymize and release quota, and S3 only to delete under responses/', () => {
   const auth = roleStatements('AuthRole');
   const on = (re: RegExp) => auth.filter((st) => re.test(st.body)).map((st) => st.sid);
-  assert.deepEqual(on(/ResponsesTable/), ['ErasureResponses', 'ErasureResponsesByObserver', 'ErasureResponsesRewrite', 'ErasureResponseQuotas']);
+  assert.deepEqual(on(/ResponsesTable/), ['ErasureResponses', 'ErasureResponsesByObserver', 'ErasureResponsesRewrite', 'ErasureCommentsRewrite', 'ErasureResponseQuotas']);
   const body = (sid: string) => auth.find((st) => st.sid === sid)!.body;
   assert.match(body('ErasureResponses'), /Action: \[dynamodb:Query, dynamodb:DeleteItem\][\s\S]*dynamodb:LeadingKeys: \['REQ#\*', 'OBS#\*'\]/);
   assert.match(body('ErasureResponsesByObserver'), /Action: dynamodb:Query\s*\n\s*Resource: !Sub \$\{ResponsesTable\.Arn\}\/index\/by-observer\n/);
   assert.match(body('ErasureResponsesRewrite'), /Action: dynamodb:PartiQLUpdate[\s\S]*dynamodb:LeadingKeys: \['REQ#\*'\][\s\S]*dynamodb:Attributes: \[pk, sk, observerSub, observerName\][\s\S]*'Null':\s*\n\s*dynamodb:Attributes: 'false'/);
+  assert.match(body('ErasureCommentsRewrite'), /Action: dynamodb:PartiQLUpdate[\s\S]*dynamodb:LeadingKeys: \['REQ#\*'\][\s\S]*dynamodb:Attributes: \[pk, sk, authorSub\][\s\S]*'Null':\s*\n\s*dynamodb:Attributes: 'false'/);
   assert.match(body('ErasureResponseQuotas'), /Action: dynamodb:UpdateItem[\s\S]*dynamodb:LeadingKeys: \['OBS#\*'\][\s\S]*dynamodb:Attributes: \[pk, sk, usedBytes, storedBytes, reservedBytes\][\s\S]*'Null':\s*\n\s*dynamodb:Attributes: 'false'/);
   assert.deepEqual(on(/\bs3:/), ['ErasureObservations']);
   assert.match(body('ErasureObservations'), /Action: \[s3:DeleteObject, s3:AbortMultipartUpload\]\s*\n\s*Resource: !Sub arn:\$\{AWS::Partition\}:s3:::observatorygrid-observations-\$\{AWS::AccountId\}-\$\{AWS::Region\}\/responses\/\*\n/);
