@@ -112,10 +112,17 @@ WHERE 1 = CONTAINS(POINT('ICRS', ra, dec), CIRCLE('ICRS', 132.846, 11.814, 0.37)
 | License as found | `/usr/share/doc/ffmpeg/copyright`: LGPL-2.1+ with GPL-2+ and GPL-3+ parts; Debian builds with `--enable-gpl` (not `--enable-version3`, not `--enable-nonfree`), so the binary is GPL-2+ |
 | Credit | "Video decoding by FFmpeg (ffmpeg.org)" |
 
-## Python packages (not GPL; not in the image yet)
+## Python and its packages (not GPL; in the image since T-082)
 
-`analysis/requirements.txt` (numpy, astropy, pyerfa, astropy-iers-data, packaging, PyYAML, lz4,
-zstandard), pinned and checked against `tools/allowed-licenses.json` by the `licenses` CI step.
+Debian's `python3` 3.14.8-1 and `python3-venv` 3.14.8-1 (with `python3.14` 3.14.10-1; Python-2.0, the PSF
+license) from the same snapshot run the analysis package (`frame_analysis`, our code) in a venv at `/opt/venv`.
+With Python the image still holds 392 Debian packages (2026-12-10; Siril already pulled in Python), so the base
+image's license check above stands.
+
+`analysis/requirements.txt` (numpy, astropy, pyerfa, astropy-iers-data, packaging, PyYAML, lz4, zstandard;
+since T-082 also boto3, botocore, s3transfer (Apache-2.0), jmespath, six, urllib3 (MIT) and python-dateutil
+(Apache-2.0 OR BSD-3-Clause), for the task's S3 and DynamoDB clients), pinned, installed into the venv as binary
+wheels only, and checked against `tools/allowed-licenses.json` by the `licenses` CI step.
 
 ## Comparison-star sources (photometry; T-102, 2026-12-10)
 

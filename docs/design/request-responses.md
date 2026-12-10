@@ -157,6 +157,8 @@ All under `/api/responses`, flag `responses`.
 | `POST /api/responses/{id}/received` | request owner | |
 | `GET`/`POST /api/responses/{id}/comments`, `DELETE …/comments/{cid}` | both parties; admins | |
 | `POST /api/responses/{id}/remove` | `requests:moderate` | reason; deletes files |
+| `GET /api/responses/{id}/analysis?type=&cursor=` | both parties | frame-analysis rows, paged (frame-analysis.md §7; T-082) |
+| `POST /api/responses/{id}/analysis/rerun` | `requests:moderate` | reason; re-runs a failed analysis, audited (frame-analysis.md §8) |
 
 A commitment shows `responses: n`; its `delivered` status and endpoint are dropped from T-064.
 

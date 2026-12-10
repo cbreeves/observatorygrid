@@ -293,8 +293,10 @@ class HeaderNeverMeasuredTest(Base):
                 self.assertEqual(a["headerHints"]["exposureSeconds"], 123.25)
                 self.assertEqual(a["headerHints"]["filter"], "Halpha")
                 self.assertEqual(a["headerHints"]["dateObs"], "2026-01-02T03:04:05")
+                self.assertEqual(a["headerHints"]["sensorTemperatureC"], -10.5)
                 self.assertEqual(bare["headerHints"], {"dateObs": None, "exposureSeconds": None, "filter": None,
-                                                       "imageType": None, "wcs": False})
+                                                       "imageType": None, "wcs": False, "sensorTemperatureC": None,
+                                                       "binning": None})
                 # Without a category, IMAGETYP can't override what the pixels say.
                 if category is None:
                     self.assertEqual(a["frameType"], b["frameType"])
@@ -350,7 +352,7 @@ class SchemaTest(unittest.TestCase):
                 schema.validate(row, "row")
 
     def test_version_and_columns_come_from_the_shared_schema(self):
-        self.assertEqual(schema.schema_version(), 2)
+        self.assertEqual(schema.schema_version(), 3)
         self.assertIn("science.fwhmPx", schema.csv_columns())
         self.assertEqual(analyze.base_row("f", "x")["schemaVersion"], schema.schema_version())
 

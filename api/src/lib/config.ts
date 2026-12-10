@@ -29,6 +29,8 @@ export const config = {
   get responsesTable() { return required('RESPONSES_TABLE'); },
   /** The private observations bucket (docs/design/request-responses.md §8). */
   get observationsBucket() { return required('OBSERVATIONS_BUCKET'); },
+  /** The frame-analysis state machine (docs/design/frame-analysis.md §6); empty until the analysis stack exists. */
+  get analysisStateMachineArn() { return process.env.ANALYSIS_STATE_MACHINE_ARN ?? ''; },
   get researcherNoticeVersion() { return required('RESEARCHER_NOTICE_VERSION'); },
   get inboxTable() { return required('INBOX_TABLE'); },
   get costsTable() { return required('COSTS_TABLE'); },

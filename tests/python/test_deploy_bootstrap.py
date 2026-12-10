@@ -89,7 +89,7 @@ REQUESTS_OBSERVER_ROUTES = ["GET /api/requests/search", "GET /api/requests/commi
                             "POST /api/requests/{id}/commitments", "PUT /api/requests/{id}/commitments",
                             "POST /api/requests/{id}/commitments/withdraw", "GET /api/requests/{id}/researcher"]
 REQUESTS_SHARED_ROUTES = ["GET /api/requests/{id}"]
-MODERATION_ROUTES = ["GET /api/admin/requests", "POST /api/admin/requests/{id}/unpublish"]
+MODERATION_ROUTES = ["GET /api/admin/requests", "GET /api/admin/requests/{id}/responses", "POST /api/admin/requests/{id}/unpublish"]
 RESPONSES_OBSERVER_ROUTES = ["POST /api/requests/{id}/responses", "GET /api/responses/mine",
                              "PUT /api/responses/{id}", "DELETE /api/responses/{id}",
                              "POST /api/responses/{id}/license", "POST /api/responses/{id}/uploads",
@@ -98,8 +98,8 @@ RESPONSES_OBSERVER_ROUTES = ["POST /api/requests/{id}/responses", "GET /api/resp
                              "DELETE /api/responses/{id}/files/{fid}", "POST /api/responses/{id}/submit"]
 RESPONSES_RESEARCHER_ROUTES = ["GET /api/requests/{id}/responses", "POST /api/responses/{id}/received"]
 RESPONSES_SHARED_ROUTES = ["GET /api/responses/{id}", "GET /api/responses/{id}/comments", "POST /api/responses/{id}/comments",
-                          "DELETE /api/responses/{id}/comments/{cid}"]
-RESPONSES_MODERATION_ROUTES = ["POST /api/responses/{id}/remove"]
+                          "DELETE /api/responses/{id}/comments/{cid}", "GET /api/responses/{id}/analysis"]
+RESPONSES_MODERATION_ROUTES = ["POST /api/responses/{id}/remove", "POST /api/responses/{id}/analysis/rerun"]
 RESPONSES_ROUTES = RESPONSES_OBSERVER_ROUTES + RESPONSES_RESEARCHER_ROUTES + RESPONSES_SHARED_ROUTES + RESPONSES_MODERATION_ROUTES
 
 USER = {"Username": "user-1", "Attributes": [{"Name": "sub", "Value": "sub-123"},

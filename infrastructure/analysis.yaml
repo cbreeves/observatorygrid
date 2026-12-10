@@ -7,7 +7,8 @@ Description: >-
   Fargate Spot) with the analyze and archive task definitions, their
   least-privilege roles, and the Step Functions state machine that runs them
   for each submitted response. Reads the observations bucket, its key,
-  ResponsesTable and the data key from the API stack's exports.
+  ResponsesTable, the data key and the analysis-ready function from the API
+  stack's exports.
 
 Metadata:
   AWSToolsMetrics:
@@ -426,7 +427,8 @@ Resources:
                     kms:ViaService: !Sub dynamodb.${AWS::Region}.amazonaws.com
 
   # Same image, different command (section 6): 2 vCPU, 8 GB, 50 GiB ephemeral storage, x86_64
-  # (ASTAP's amd64 build, T-079). The image's entrypoint takes the task name (T-080, T-083).
+  # (ASTAP's amd64 build, T-079). The commands are programs on the image's PATH (analysis/Dockerfile):
+  # `analyze` runs frame_analysis.task (T-082), `archive` is T-083's.
   AnalyzeTaskDefinition:
     Type: AWS::ECS::TaskDefinition
     Properties:
@@ -544,6 +546,12 @@ Resources:
                 Effect: Allow
                 Action: [events:PutTargets, events:PutRule, events:DescribeRule]
                 Resource: !Sub arn:${AWS::Partition}:events:${AWS::Region}:${AWS::AccountId}:rule/StepFunctionsGetEventsForECSTaskRule
+              # NotifyReady: the API stack's analysis-ready function (the researcher's email, section 7;
+              # the tasks have no way to SES). That one function only.
+              - Sid: NotifyAnalysisReady
+                Effect: Allow
+                Action: lambda:InvokeFunction
+                Resource: !ImportValue observatorygrid-analysis-ready-function-arn
               # MarkAnalysisFailed: the response item's status, under REQ#<requestId> only.
               - Sid: MarkAnalysisFailed
                 Effect: Allow
@@ -580,6 +588,7 @@ Resources:
         SubnetB: !Ref PrivateSubnetB
         SecurityGroup: !Ref TaskSecurityGroup
         ResponsesTable: !ImportValue observatorygrid-responses-table-name
+        AnalysisReadyFunction: !ImportValue observatorygrid-analysis-ready-function-arn
       Definition:
         Comment: Analyze a submitted response's frames, then archive it (docs/design/frame-analysis.md section 6)
         StartAt: Analyze
@@ -623,7 +632,7 @@ Resources:
               - ErrorEquals: [States.ALL]
                 ResultPath: $.analyzeError
                 Next: AnalyzeOnDemand
-            Next: Archive
+            Next: NotifyReady
           AnalyzeOnDemand:
             Type: Task
             Resource: arn:aws:states:::ecs:runTask.sync
@@ -652,6 +661,28 @@ Resources:
               - ErrorEquals: [States.ALL]
                 ResultPath: $.analyzeError
                 Next: AnalysisFailed
+            Next: NotifyReady
+          # The analysis finished: the researcher is emailed once (the function checks the response is
+          # analyzed and not yet notified). An email that cannot be sent never stops the archive.
+          NotifyReady:
+            Type: Task
+            Resource: arn:aws:states:::lambda:invoke
+            Parameters:
+              FunctionName: ${AnalysisReadyFunction}
+              Payload:
+                requestId.$: $.requestId
+                responseId.$: $.responseId
+            ResultPath: null
+            TimeoutSeconds: 60
+            Retry:
+              - ErrorEquals: [States.ALL]
+                IntervalSeconds: 30
+                MaxAttempts: 2
+                BackoffRate: 2
+            Catch:
+              - ErrorEquals: [States.ALL]
+                ResultPath: $.notifyError
+                Next: Archive
             Next: Archive
           AnalysisFailed:
             Type: Pass

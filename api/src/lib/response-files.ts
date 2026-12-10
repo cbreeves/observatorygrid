@@ -11,6 +11,10 @@
 //   UPLOAD#<key>#<uploadId>    a reservation in progress: the file it will become, its declared bytes, the kind
 //                              (put | multipart) and S3's upload id.
 //   CMT#<key>#<ts>#<id>        comments (T-073).
+//   ANALYSIS#<key>#<fileId>#<unit>#<n>   frame-analysis rows (T-082, docs/design/frame-analysis.md §3), written by the
+//                              analyze task: the row as JSON (`row`), rowStatus, frameType, and `final` on a unit's
+//                              last row; unit 0 is a file, unit N + 1 a zip's Nth entry. The response item carries
+//                              the analysis's progress, summary (JSON), timestamps, runs and execution name.
 // pk OBS#<sub>, sk QUOTA: the observer's usedBytes (stored and reserved), storedBytes and reservedBytes.
 //
 // Deleting is ordered so that a retry after a failure part-way finishes the job and never counts twice: the S3
@@ -36,6 +40,7 @@ export const fileSk = (key: string, fileId: string) => `${filePrefix(key)}${file
 export const uploadPrefix = (key: string) => `UPLOAD#${key}#`;
 export const uploadSk = (key: string, uploadId: string) => `${uploadPrefix(key)}${uploadId}`;
 export const commentPrefix = (key: string) => `CMT#${key}#`;
+export const analysisPrefix = (key: string) => `ANALYSIS#${key}#`;
 
 export interface PurgeDeps {
   db: Sender;
