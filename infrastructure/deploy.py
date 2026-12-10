@@ -96,6 +96,14 @@ API_REVIEW_CHECKS = [
     "ResponsesStartAnalysis appears only once the analysis stack exists: states:StartExecution on the "
     "observatorygrid-analysis state machine only; the five new exports (observatorygrid-observations-bucket, "
     "-observations-key-arn, -responses-table-arn, -responses-table-name, -data-key-arn) are Adds",
+    # Analysis pipeline (T-082, docs/design/frame-analysis.md §6-§8).
+    "ResponsesStartAnalysis also allows states:StopExecution on executions of observatorygrid-analysis only "
+    "(arn:...:execution:observatorygrid-analysis:*); the routes GET /api/responses/{id}/analysis and "
+    "POST /api/responses/{id}/analysis/rerun are Adds (run authz-bootstrap afterwards)",
+    "AnalysisReadyFunction, AnalysisReadyRole and AnalysisReadyLogGroup are Adds: the role has GetItem and "
+    "UpdateItem on ResponsesTable in REQ# partitions, GetItem on RequestsTable (REQ#) and ProfileTable, "
+    "ses:SendEmail on the identity and configuration set only; no Lambda permission (only the analysis "
+    "state machine's role invokes it); the export observatorygrid-analysis-ready-function-arn is an Add",
 ]
 
 # What the human checks in the analysis step's change set (README "9. Frame analysis").
@@ -116,7 +124,9 @@ ANALYSIS_REVIEW_CHECKS = [
     "AnalyzeTaskDefinition and ArchiveTaskDefinition: X86_64, 2 vCPU, 8 GB, 50 GiB ephemeral, image tag "
     "is the commit you pushed with analysis-image (':unset' before the first push)",
     "StateMachine observatorygrid-analysis: Spot, retried once on Spot then on demand, 6 h per task, "
-    "analysis failure marks the response analysis-failed and still archives",
+    "analysis failure marks the response analysis-failed and still archives; a finished analysis invokes "
+    "the analysis-ready function (NotifyReady), whose failure never stops the archive; StateMachineRole's "
+    "NotifyAnalysisReady allows lambda:InvokeFunction on that one function only",
     "FailedExecutionsAlarm notifies OperatorTopic (observatorygrid-operator); with --operator-email, confirm "
     "the subscription from the email SNS sends",
 ]
@@ -184,12 +194,12 @@ BOOTSTRAP_RESPONSES_OBSERVER_ROUTES = ["POST /api/requests/{id}/responses", "GET
                                        "POST /api/responses/{id}/submit"]
 # The request owner's routes: requests:create (ownership of the request is checked in code).
 BOOTSTRAP_RESPONSES_RESEARCHER_ROUTES = ["GET /api/requests/{id}/responses", "POST /api/responses/{id}/received"]
-# GET /api/responses/{id} and the comment routes serve the observer and the request owner alike (and admins
+# GET /api/responses/{id}, its analysis rows and the comment routes serve the observer and the request owner alike (and admins
 # deleting comments): `authenticated` in the route map; the responses function decides.
 BOOTSTRAP_RESPONSES_SHARED_ROUTES = ["GET /api/responses/{id}", "GET /api/responses/{id}/comments", "POST /api/responses/{id}/comments",
-                                   "DELETE /api/responses/{id}/comments/{cid}"]
-# Removing a response's files (§5): requests:moderate (granted to admin).
-BOOTSTRAP_RESPONSES_MODERATION_ROUTES = ["POST /api/responses/{id}/remove"]
+                                   "DELETE /api/responses/{id}/comments/{cid}", "GET /api/responses/{id}/analysis"]
+# Removing a response's files (§5) and re-running its analysis (frame-analysis.md §8): requests:moderate (admin).
+BOOTSTRAP_RESPONSES_MODERATION_ROUTES = ["POST /api/responses/{id}/remove", "POST /api/responses/{id}/analysis/rerun"]
 # Cognito groups (roles) the bootstrap creates, with their descriptions.
 BOOTSTRAP_GROUPS = {
     "admin": "Administrators (full access to the admin API)",

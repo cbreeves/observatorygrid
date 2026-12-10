@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import statistics
 import tempfile
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, BinaryIO
@@ -248,26 +248,39 @@ def analyze_file(path: Path, *, file_id: str, name: str, context: Context, group
 def analyze_zip(fp: BinaryIO, size: int, *, file_id: str, context: Context,
                 scratch: Path | None = None) -> Iterator[dict]:
     """Rows for every entry of a zip read through FP (e.g. a zipstream.S3RangeReader), one entry on disk at a time."""
+    for _, rows in zip_units(fp, size, file_id=file_id, context=context, scratch=scratch):
+        yield from rows
+
+
+def zip_units(fp: BinaryIO, size: int, *, file_id: str, context: Context, scratch: Path | None = None,
+              skip: Callable[[int], bool] = lambda unit: False) -> Iterator[tuple[int, list[dict]]]:
+    """(unit, rows) for a zip, one unit per file entry: unit 0 is the archive itself (a row only when it cannot be
+    opened), entry N of the zip's directory is unit N + 1. Units for which SKIP(unit) is true are not extracted
+    (a retried task resumes after the entries it already wrote, design §8)."""
     try:
         zf = zipstream.open_zip(fp, size)
     except ReadFailure as failure:
-        yield not_analyzed(base_row(file_id, "archive.zip"), failure.code, failure.message)
+        if not skip(0):
+            yield 0, [not_analyzed(base_row(file_id, "archive.zip"), failure.code, failure.message)]
         return
     with zf, tempfile.TemporaryDirectory(prefix="zip-", dir=scratch or context.scratch) as tmp:
         for entry in zipstream.entries(zf):
+            unit = entry.index + 1
+            if skip(unit):
+                continue
             row = base_row(file_id, entry.name, entry=entry.path, group=entry.folder)
             if entry.skip:
-                yield not_analyzed(row, *entry.skip)
+                yield unit, [not_analyzed(row, *entry.skip)]
                 continue
             # The stored path is never used on the file system; the reader is chosen by the entry's name.
             dest = Path(tmp) / f"entry-{entry.index}"
             try:
                 digest = zipstream.extract(zf, entry, dest)
             except ReadFailure as failure:
-                yield not_analyzed(row, failure.code, failure.message)
+                yield unit, [not_analyzed(row, failure.code, failure.message)]
                 continue
             try:
-                yield from analyze_file(dest, file_id=file_id, name=entry.name, context=context, group=entry.folder,
-                                        entry=entry.path, sha256=digest)
+                yield unit, analyze_file(dest, file_id=file_id, name=entry.name, context=context,
+                                         group=entry.folder, entry=entry.path, sha256=digest)
             finally:
                 dest.unlink(missing_ok=True)

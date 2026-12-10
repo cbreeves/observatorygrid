@@ -87,9 +87,19 @@ export class FakeDb {
       rows.sort((a, b) => String(a.sk).localeCompare(String(b.sk)));
     }
     if (input.ScanIndexForward === false) rows.reverse();
-    const start = Number((input.ExclusiveStartKey as Item | undefined)?.offset ?? 0);
-    const page = rows.slice(start, start + this.pageSize).map((r) => structuredClone(r));
-    return { Items: page, LastEvaluatedKey: start + this.pageSize < rows.length ? { offset: start + this.pageSize } : undefined };
+    // A start key from an earlier page: its offset, or (a cursor the function built itself) the row after its sk.
+    const from = input.ExclusiveStartKey as Item | undefined;
+    const start = from?.offset !== undefined ? Number(from.offset) : from?.sk !== undefined ? rows.findIndex((r) => String(r.sk) > String(from.sk)) : 0;
+    const begin = start < 0 ? rows.length : start;
+    const size = Math.min(this.pageSize, Number(input.Limit ?? Infinity));
+    let page = rows.slice(begin, begin + size).map((r) => structuredClone(r));
+    const lastRow = page[page.length - 1];
+    // Like DynamoDB: the filter applies after the page's limit.
+    if (input.FilterExpression) page = page.filter((r) => this.check(r, { ConditionExpression: input.FilterExpression, ExpressionAttributeNames: names, ExpressionAttributeValues: values }));
+    return {
+      Items: page,
+      LastEvaluatedKey: begin + size < rows.length ? { offset: begin + size, pk: lastRow?.pk, sk: lastRow?.sk } : undefined,
+    };
   }
 
   /** Checks every condition first, then applies every operation (a transaction's all-or-nothing). */
@@ -147,6 +157,10 @@ export class FakeDb {
     const row = existing ?? { ...key };
     if (!existing) this.tables[table].push(row);
     const expr = String(body.UpdateExpression);
+    if (expr.startsWith('REMOVE ')) {
+      for (const attr of expr.slice(7).split(/,\s*/)) delete row[name(attr)];
+      return;
+    }
     assert.ok(expr.startsWith('SET '), expr);
     for (const assignment of expr.slice(4).split(/,\s*(?![^(]*\))/)) {
       let m: RegExpExecArray | null;

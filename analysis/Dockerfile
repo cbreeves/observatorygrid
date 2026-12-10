@@ -87,6 +87,26 @@ RUN rm -f /etc/apt/sources.list.d/* \
 COPY --from=fetch /opt/astap /opt/astap
 RUN ln -s /opt/astap/astap_cli /usr/local/bin/astap_cli
 
+# Python for the analysis package (T-082): Debian's python3 (PSF license) from the same snapshot, and a venv with
+# analysis/requirements.txt (pinned, license-checked by tools/ci.sh), binary wheels only: the image has no compilers.
+ARG PYTHON_VERSION=3.14.8-1
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends "python3=${PYTHON_VERSION}" "python3-venv=${PYTHON_VERSION}" \
+ && rm -rf /var/lib/apt/lists/*
+COPY requirements.txt /opt/frame-analysis/requirements.txt
+RUN python3 -m venv /opt/venv \
+ && /opt/venv/bin/pip install --no-cache-dir --disable-pip-version-check --only-binary :all: \
+      -r /opt/frame-analysis/requirements.txt
+COPY frame_analysis /opt/frame-analysis/frame_analysis
+# The task definitions' commands (infrastructure/analysis.yaml: `analyze`, `archive`) are programs on PATH, so
+# the image needs no entrypoint and the smoke test still runs astap_cli, siril-cli and ffmpeg directly.
+RUN echo /opt/frame-analysis > "$(/opt/venv/bin/python -I -c 'import site; print(site.getsitepackages()[0])')/frame-analysis.pth" \
+ && for cmd in analyze archive; do \
+      printf '#!/bin/sh\nexec /opt/venv/bin/python -I -B -m frame_analysis.task %s "$@"\n' "$cmd" > "/usr/local/bin/$cmd"; \
+      chmod 0755 "/usr/local/bin/$cmd"; \
+    done \
+ && /opt/venv/bin/python -I -B -m frame_analysis.task check
+
 # Unprivileged user; HOME is where siril-cli keeps its settings. The analysis works in /work.
 RUN useradd --create-home --uid 10001 --user-group analysis \
  && mkdir -p /work && chown analysis:analysis /work

@@ -1,4 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
-# Build context is analysis/: the Dockerfile needs nothing from it (everything is downloaded).
+# Build context is analysis/: the image takes the Python requirements and the analysis package only (T-082);
+# everything else is downloaded. Never the venv, tests, caches or anything else in the directory.
 *
 !Dockerfile
+!requirements.txt
+!frame_analysis/*.py
+!frame_analysis/analysis.schema.json

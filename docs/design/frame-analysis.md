@@ -80,7 +80,7 @@ Against the request (`shared/requests` evaluators and the request's targets, tim
 
 **Summary** (on the response): counts per type; per target and filter: frames, total integration, median FWHM/HFR/SNR, solved fraction; calibration overview. Values that could identify the observer's site are never recorded (`request-responses.md` §6).
 
-**Results:** each row is written to `ResponsesTable` as it finishes (`ANALYSIS#<responseId>#<fileId>`), so the UI fills in live. At the end, `analysis.csv` and `analysis.json` (schema in `shared/responses/analysis.ts`, shared with the API and site) go into the archive. Rows stay in the table until the request is deleted.
+**Results:** each row is written to `ResponsesTable` as it finishes (`ANALYSIS#<responseId>#<fileId>#<unit>#<n>`: a file can hold several images and a zip many entries, so unit 0 is a file, unit N + 1 a zip's Nth entry, and the unit's last row is marked final for retries; T-082), so the UI fills in live. At the end, `analysis.csv` and `analysis.json` (schema in `shared/responses/analysis.ts`, shared with the API and site) go into the archive. Rows stay in the table until the request is deleted.
 
 ## 4. Archive
 
@@ -118,10 +118,10 @@ Python dependencies of `analysis/` (astropy, photutils, numpy, scipy, boto3, lz4
 
 ## 7. API and UI
 
-- `GET /api/responses/{id}/analysis?type=&cursor=` (observer owner and request owner): rows, paged; the summary is on `GET /api/responses/{id}`.
+- `GET /api/responses/{id}/analysis?type=&cursor=` (observer owner and request owner): rows, paged; the summary is on `GET /api/responses/{id}`. `POST /api/responses/{id}/analysis/rerun` (`requests:moderate`, a reason, audited) re-runs a failed analysis in a new execution `<id>.r<n>` (§8; T-082).
 - **Results table** on the response page for both parties: a tab per type, sortable columns, the summary row, a progress bar while analyzing, "not solved" reasons, flags where header hints disagree with measurements, and the credit lines (§5) beneath. A CSV export of the table (our analysis, not imagery).
 - **License step** (T-075): beneath the license, "Your submission will be analyzed with ASTAP (Han Kleijn, hnsky.org) using star data from ESA/Gaia/DPAC (Gaia DR3); files are converted with Siril (siril.org) and FFmpeg (ffmpeg.org) where needed."
-- **Emails:** the researcher on submit (as before) and when the analysis is ready.
+- **Emails:** the researcher on submit (as before) and when the analysis is ready. The tasks cannot reach SES, so the state machine invokes the API stack's `AnalysisReadyFunction` after a finished analysis; it sends once per response (T-082).
 
 ## 8. Failure and edge cases
 

@@ -263,7 +263,7 @@ export interface QualityStats {
 
 export interface AnalysisRow {
   schemaVersion: typeof ANALYSIS_SCHEMA_VERSION;
-  /** The response file's id (`ANALYSIS#<responseId>#<fileId>`). */
+  /** The response file's id (rows are stored as `ANALYSIS#<responseId>#<fileId>#<unit>#<n>`, frame-analysis.md §3). */
   fileId: string;
   /** The entry's path inside a zip; null for frames-mode files. */
   entry: string | null;
