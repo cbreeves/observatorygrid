@@ -10,7 +10,8 @@ import {
   CREDIT_KINDS, DARKNESS, EXTERNAL_REPORTS, PRIORITIES, SCIENCE_CASES, TEMPLATES, TIME_MODES,
   type RequirementKey, type ScienceCase, type Strength,
 } from '../../../shared/requests';
-import { Dialog, ErrorNote, ErrorSummary, Field, Group, PageHeader, Stack } from '../ui';
+import type { GlossaryKey } from '../help/glossary';
+import { Dialog, ErrorNote, ErrorSummary, Field, Group, PageHeader, Stack, Tip } from '../ui';
 import {
   ADDABLE_REQUIREMENTS, checkForm, emptyTarget, fieldId, FILTER_KINDS, labelOf, newForm, REQ_INFO, STEPS, stepOf, toForm,
   type Form, type FormErrors, type ReqForm,
@@ -24,6 +25,7 @@ interface RowProps {
   label: ReactNode;
   errors: Errors;
   hint?: ReactNode;
+  tip?: GlossaryKey;
 }
 
 /** The change confirmation's names for the parts of a published request. */
@@ -257,17 +259,17 @@ export default function RequestWizard() {
 type SetForm = React.Dispatch<React.SetStateAction<Form>>;
 type Set1 = <K extends keyof Form>(k: K, v: Form[K]) => void;
 
-function Txt({ path, label, value, onChange, errors, hint, area }: RowProps & { value: string; onChange(v: string): void; area?: boolean }) {
+function Txt({ path, label, value, onChange, errors, hint, tip, area }: RowProps & { value: string; onChange(v: string): void; area?: boolean }) {
   return (
-    <Field id={fieldId(path)} label={label} hint={hint} error={errors[path]}>
+    <Field id={fieldId(path)} label={label} hint={hint} error={errors[path]} tip={tip}>
       {area ? <textarea value={value} onChange={(e) => onChange(e.target.value)} rows={4} /> : <input type="text" value={value} onChange={(e) => onChange(e.target.value)} />}
     </Field>
   );
 }
 
-function Sel({ path, label, value, onChange, errors, hint, options }: RowProps & { value: string; onChange(v: string): void; options: readonly (readonly [string, string])[] }) {
+function Sel({ path, label, value, onChange, errors, hint, tip, options }: RowProps & { value: string; onChange(v: string): void; options: readonly (readonly [string, string])[] }) {
   return (
-    <Field id={fieldId(path)} label={label} hint={hint} error={errors[path]}>
+    <Field id={fieldId(path)} label={label} hint={hint} error={errors[path]} tip={tip}>
       <select value={value} onChange={(e) => onChange(e.target.value)}>
         {options.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
       </select>
@@ -305,22 +307,22 @@ function CaseStep({ form, pick, editing }: { form: Form; pick(c: ScienceCase): v
 function BasicsStep({ form, set, errors }: { form: Form; set: Set1; errors: Errors }) {
   return (
     <Group title="About the request">
-      <Txt path="title" label="Title" value={form.title} onChange={(v) => set('title', v)} errors={errors} hint="Up to 120 characters." />
-      <Txt path="summary" label="Summary" area value={form.summary} onChange={(v) => set('summary', v)} errors={errors} hint="What you want observed and why, for observers. Up to 2000 characters." />
+      <Txt path="title" tip="request-title" label="Title" value={form.title} onChange={(v) => set('title', v)} errors={errors} hint="Up to 120 characters." />
+      <Txt path="summary" tip="request-summary" label="Summary" area value={form.summary} onChange={(v) => set('summary', v)} errors={errors} hint="What you want observed and why, for observers. Up to 2000 characters." />
       <Txt path="program.name" label="Program" value={form.programName} onChange={(v) => set('programName', v)} errors={errors} hint="Optional, for example “AAVSO Alert Notice 900” or “ExoClock”." />
       <Txt path="program.url" label="Program link" value={form.programUrl} onChange={(v) => set('programUrl', v)} errors={errors} hint="Optional, https:// only." />
-      <Sel path="credit.kind" label="Credit" value={form.creditKind} onChange={(v) => set('creditKind', v)} errors={errors} options={CREDIT_KINDS.map((k) => [k, CREDIT_LABELS[k]] as const)} />
+      <Sel path="credit.kind" tip="request-credit" label="Credit" value={form.creditKind} onChange={(v) => set('creditKind', v)} errors={errors} options={CREDIT_KINDS.map((k) => [k, CREDIT_LABELS[k]] as const)} />
       <Txt path="credit.detail" label="Credit details" value={form.creditDetail} onChange={(v) => set('creditDetail', v)} errors={errors} hint="Optional, for example the paper or the way observers will be named." />
       <p className="muted">Observers submit their imagery here on ObservatoryGrid, under the Observation License. You don’t set data terms. Name an outside place only for reports that aren’t imagery.</p>
-      <Sel path="delivery.externalReport.kind" label="External report to" value={form.extKind} onChange={(v) => set('extKind', v)} errors={errors}
+      <Sel path="delivery.externalReport.kind" tip="external-report" label="External report to" value={form.extKind} onChange={(v) => set('extKind', v)} errors={errors}
         options={[['', 'None'], ...EXTERNAL_REPORTS.map((k) => [k, EXTERNAL_LABELS[k]] as const)]} />
       {form.extKind && (
         <Txt path="delivery.externalReport.url" label="Report destination link" value={form.extUrl} onChange={(v) => set('extUrl', v)} errors={errors} hint={form.extKind === 'url' ? 'Required, https:// only.' : 'Optional, https:// only.'} />
       )}
       <Txt path="delivery.formatNotes" label="Format notes" area value={form.formatNotes} onChange={(v) => set('formatNotes', v)} errors={errors} hint="For example “calibrated FITS with DATE-OBS, EXPTIME and FILTER in the headers”." />
-      <Txt path="reportBy" label="Report by" value={form.reportBy} onChange={(v) => set('reportBy', v)} errors={errors} hint="Optional date, YYYY-MM-DD." />
-      <Txt path="observersWanted" label="Observers wanted" value={form.observersWanted} onChange={(v) => set('observersWanted', v)} errors={errors} hint="How many commitments are useful, 1 to 200. Occultations want many chords." />
-      <Sel path="priority" label="Priority" value={form.priority} onChange={(v) => set('priority', v)} errors={errors} options={PRIORITIES.map((p) => [p, p[0].toUpperCase() + p.slice(1)] as const)} />
+      <Txt path="reportBy" tip="report-by" label="Report by" value={form.reportBy} onChange={(v) => set('reportBy', v)} errors={errors} hint="Optional date, YYYY-MM-DD." />
+      <Txt path="observersWanted" tip="observers-wanted" label="Observers wanted" value={form.observersWanted} onChange={(v) => set('observersWanted', v)} errors={errors} hint="How many commitments are useful, 1 to 200. Occultations want many chords." />
+      <Sel path="priority" tip="request-priority" label="Priority" value={form.priority} onChange={(v) => set('priority', v)} errors={errors} options={PRIORITIES.map((p) => [p, p[0].toUpperCase() + p.slice(1)] as const)} />
     </Group>
   );
 }
@@ -382,7 +384,7 @@ function TargetsStep({ form, setForm, errors, index, setIndex }: { form: Form; s
       <Group title={`Target ${cur + 1}`}>
         {form.scienceCase === 'occultation' && <p className="muted">For an occultation the target is the star; the path goes in the Time step.</p>}
         <Txt path={p('name')} label="Name" value={t.name} onChange={(v) => edit({ name: v })} errors={errors} />
-        <Txt path={p('raDeg')} label="Right ascension" value={t.ra} onChange={(v) => edit({ ra: v })} errors={errors} hint="J2000. Degrees (150.25) or hours (10h 01m 00s, or 10:01:00). For a moving object, its position at the middle of the window." />
+        <Txt path={p('raDeg')} tip="target-coordinates" label="Right ascension" value={t.ra} onChange={(v) => edit({ ra: v })} errors={errors} hint="J2000. Degrees (150.25) or hours (10h 01m 00s, or 10:01:00). For a moving object, its position at the middle of the window." />
         <Txt path={p('decDeg')} label="Declination" value={t.dec} onChange={(v) => edit({ dec: v })} errors={errors} hint="J2000. Degrees (−12.5) or degrees-minutes-seconds (−12 30 00)." />
         <Txt path={p('magMin')} label="Brightest magnitude" value={t.magMin} onChange={(v) => edit({ magMin: v })} errors={errors} hint="Optional." />
         <Txt path={p('magMax')} label="Faintest magnitude" value={t.magMax} onChange={(v) => edit({ magMax: v })} errors={errors} hint="Optional." />
@@ -408,12 +410,12 @@ function TimeStep({ form, set, setForm, errors }: { form: Form; set: Set1; setFo
           {TEMPLATES[form.scienceCase].label} usually uses {MODE_LABELS[t.mode].toLowerCase()}
           {t.beforeMin ? `, with ${t.beforeMin} min before and after the event` : ''}. All times are UTC.
         </p>
-        <Sel path="time.mode" label="Time mode" value={form.timeMode} onChange={(v) => set('timeMode', v as Form['timeMode'])} errors={errors} options={TIME_MODES.map((m) => [m, MODE_LABELS[m]] as const)} />
+        <Sel path="time.mode" tip="time-mode" label="Time mode" value={form.timeMode} onChange={(v) => set('timeMode', v as Form['timeMode'])} errors={errors} options={TIME_MODES.map((m) => [m, MODE_LABELS[m]] as const)} />
         {form.timeMode === 'windows' && (
           <>
             {form.windows.map((w, i) => (
               <div key={i} className="group-sub">
-                <Txt path={`time.windows.${i}.startUtc`} label={`Window ${i + 1} start`} value={w.start} onChange={(v) => setWindow(i, { start: v })} errors={errors} hint="UTC, like 2027-03-04T21:30." />
+                <Txt path={`time.windows.${i}.startUtc`} tip="time-window" label={`Window ${i + 1} start`} value={w.start} onChange={(v) => setWindow(i, { start: v })} errors={errors} hint="UTC, like 2027-03-04T21:30." />
                 <Txt path={`time.windows.${i}.endUtc`} label={`Window ${i + 1} end`} value={w.end} onChange={(v) => setWindow(i, { end: v })} errors={errors} hint="UTC. At most 14 days long." />
                 {form.windows.length > 1 && (
                   <button type="button" className="button button-quiet button-sm" aria-label={`Remove window ${i + 1}`} onClick={() => setForm((f) => ({ ...f, windows: f.windows.filter((_, j) => j !== i) }))}>Remove window</button>
@@ -423,16 +425,16 @@ function TimeStep({ form, set, setForm, errors }: { form: Form; set: Set1; setFo
             <div>
               <button type="button" className="button button-secondary button-sm" disabled={form.windows.length >= 100} onClick={() => setForm((f) => ({ ...f, windows: [...f.windows, { start: '', end: '' }] }))}>Add window</button>
             </div>
-            <Txt path="time.minContinuousMin" label="Continuous coverage" value={form.minContinuousMin} onChange={(v) => set('minContinuousMin', v)} errors={errors} hint={<>{unit('minutes')}: the longest unbroken coverage you need (optional).</>} />
+            <Txt path="time.minContinuousMin" tip="continuous-coverage" label="Continuous coverage" value={form.minContinuousMin} onChange={(v) => set('minContinuousMin', v)} errors={errors} hint={<>{unit('minutes')}: the longest unbroken coverage you need (optional).</>} />
           </>
         )}
         {form.timeMode === 'campaign' && (
           <>
             <Txt path="time.startDate" label="First night" value={form.startDate} onChange={(v) => set('startDate', v)} errors={errors} hint="YYYY-MM-DD." />
             <Txt path="time.endDate" label="Last night" value={form.endDate} onChange={(v) => set('endDate', v)} errors={errors} hint="YYYY-MM-DD, at most 366 nights." />
-            <Sel path="time.cadence.kind" label="Cadence" value={form.cadenceKind} onChange={(v) => set('cadenceKind', v)} errors={errors} options={[['nightly', 'One series per night'], ['interval', 'One point every few minutes']]} />
+            <Sel path="time.cadence.kind" tip="cadence" label="Cadence" value={form.cadenceKind} onChange={(v) => set('cadenceKind', v)} errors={errors} options={[['nightly', 'One series per night'], ['interval', 'One point every few minutes']]} />
             {form.cadenceKind === 'interval' && <Txt path="time.cadence.everyMin" label="Every" value={form.everyMin} onChange={(v) => set('everyMin', v)} errors={errors} hint={unit('minutes')} />}
-            <Txt path="time.minNights" label="Nights needed" value={form.minNights} onChange={(v) => set('minNights', v)} errors={errors} hint="How many nights an observer must cover." />
+            <Txt path="time.minNights" tip="nights-needed" label="Nights needed" value={form.minNights} onChange={(v) => set('minNights', v)} errors={errors} hint="How many nights an observer must cover." />
             <Txt path="time.minMinutesPerNight" label="Minutes per night" value={form.minMinutesPerNight} onChange={(v) => set('minMinutesPerNight', v)} errors={errors} hint="Optional: observable minutes a night needs to count." />
           </>
         )}
@@ -444,24 +446,24 @@ function TimeStep({ form, set, setForm, errors }: { form: Form; set: Set1; setFo
         )}
       </Group>
       <Group title="Observing constraints">
-        <Txt path="constraints.minAltitudeDeg" label="Minimum altitude" value={form.minAltitudeDeg} onChange={(v) => set('minAltitudeDeg', v)} errors={errors} hint={<>{unit('°')} Leave empty to use the airmass, or the horizon.</>} />
-        <Txt path="constraints.maxAirmass" label="Maximum airmass" value={form.maxAirmass} onChange={(v) => set('maxAirmass', v)} errors={errors} hint="Optional, instead of an altitude." />
-        <Sel path="constraints.darkness" label="Darkness" value={form.darkness} onChange={(v) => set('darkness', v)} errors={errors} options={DARKNESS.map((d) => [d, DARKNESS_LABELS[d]] as const)} />
-        <Txt path="constraints.moonMinSepDeg" label="Moon separation" value={form.moonMinSepDeg} onChange={(v) => set('moonMinSepDeg', v)} errors={errors} hint={<>{unit('°')} at least, while the Moon is up (optional).</>} />
-        <Txt path="constraints.moonMaxIllumPct" label="Moon illumination" value={form.moonMaxIllumPct} onChange={(v) => set('moonMaxIllumPct', v)} errors={errors} hint={<>{unit('%')} at most, while the Moon is up (optional).</>} />
+        <Txt path="constraints.minAltitudeDeg" tip="min-altitude" label="Minimum altitude" value={form.minAltitudeDeg} onChange={(v) => set('minAltitudeDeg', v)} errors={errors} hint={<>{unit('°')} Leave empty to use the airmass, or the horizon.</>} />
+        <Txt path="constraints.maxAirmass" tip="airmass" label="Maximum airmass" value={form.maxAirmass} onChange={(v) => set('maxAirmass', v)} errors={errors} hint="Optional, instead of an altitude." />
+        <Sel path="constraints.darkness" tip="darkness" label="Darkness" value={form.darkness} onChange={(v) => set('darkness', v)} errors={errors} options={DARKNESS.map((d) => [d, DARKNESS_LABELS[d]] as const)} />
+        <Txt path="constraints.moonMinSepDeg" tip="moon-constraints" label="Moon separation" value={form.moonMinSepDeg} onChange={(v) => set('moonMinSepDeg', v)} errors={errors} hint={<>{unit('°')} at least, while the Moon is up (optional).</>} />
+        <Txt path="constraints.moonMaxIllumPct" tip="moon-constraints" label="Moon illumination" value={form.moonMaxIllumPct} onChange={(v) => set('moonMaxIllumPct', v)} errors={errors} hint={<>{unit('%')} at most, while the Moon is up (optional).</>} />
       </Group>
       <Group title="Location">
         {!hasPath && !hasRegion && <p className="muted">Add the “Occultation path” or “Region” requirement in the next step to restrict where observers can be.</p>}
         {hasPath && (
           <>
-            <Txt path="location.path.centreLine" label="Path centre line" area value={form.pathText} onChange={(v) => set('pathText', v)} errors={errors} hint="Paste latitude, longitude pairs in degrees, one per line, in order along the path (up to 500)." />
-            <Txt path="location.path.halfWidthKm" label="Path half-width" value={form.halfWidthKm} onChange={(v) => set('halfWidthKm', v)} errors={errors} hint={unit('km')} />
-            <Txt path="location.path.uncertaintyKm" label="Path uncertainty" value={form.uncertaintyKm} onChange={(v) => set('uncertaintyKm', v)} errors={errors} hint={<>{unit('km')} (optional)</>} />
+            <Txt path="location.path.centreLine" tip="occultation-path" label="Path centre line" area value={form.pathText} onChange={(v) => set('pathText', v)} errors={errors} hint="Paste latitude, longitude pairs in degrees, one per line, in order along the path (up to 500)." />
+            <Txt path="location.path.halfWidthKm" tip="path-half-width" label="Path half-width" value={form.halfWidthKm} onChange={(v) => set('halfWidthKm', v)} errors={errors} hint={unit('km')} />
+            <Txt path="location.path.uncertaintyKm" tip="path-uncertainty" label="Path uncertainty" value={form.uncertaintyKm} onChange={(v) => set('uncertaintyKm', v)} errors={errors} hint={<>{unit('km')} (optional)</>} />
           </>
         )}
         {hasRegion && (
           <>
-            <Txt path="location.region.latMin" label="South edge" value={form.latMin} onChange={(v) => set('latMin', v)} errors={errors} hint={unit('° latitude')} />
+            <Txt path="location.region.latMin" tip="location-region" label="South edge" value={form.latMin} onChange={(v) => set('latMin', v)} errors={errors} hint={unit('° latitude')} />
             <Txt path="location.region.latMax" label="North edge" value={form.latMax} onChange={(v) => set('latMax', v)} errors={errors} hint={unit('° latitude')} />
             <Txt path="location.region.lonMin" label="West edge" value={form.lonMin} onChange={(v) => set('lonMin', v)} errors={errors} hint={<>{unit('° longitude')}: a west edge east of the east edge crosses the antimeridian.</>} />
             <Txt path="location.region.lonMax" label="East edge" value={form.lonMax} onChange={(v) => set('lonMax', v)} errors={errors} hint={unit('° longitude')} />
@@ -481,7 +483,7 @@ function RequirementsStep({ form, setForm, errors }: { form: Form; setForm: SetF
     <Stack gap={3}>
       <p className="muted">
         <strong>Hard</strong> requirements must be met: observers who fail one can’t commit. <strong>Preferred</strong> ones only rank observers higher.
-        Values start at the {TEMPLATES[form.scienceCase].label} defaults.
+        Values start at the {TEMPLATES[form.scienceCase].label} defaults.<Tip term="requirement-value" />
       </p>
       <Group title="Visibility">
         <p className="muted">{REQ_INFO.visibility.help}</p>
@@ -548,7 +550,8 @@ function RequirementRow({ q, index, errors, onChange, onRemove }: { q: ReqForm; 
           </fieldset>
         </>
       )}
-      {info.fields.map((f) => {
+      {info.fields.filter((f) => !(q.key === 'filters' && f.k === 'match')).map((f) => {
+        // The filters' match is drawn above, beside the filter list: drawing it twice repeated the control and its id.
         const path = `${base}.${f.k}`;
         if (f.select) {
           return <Sel key={f.k} path={path} label={f.label} value={q.v[f.k] ?? f.select[0]} onChange={(v) => onChange({ v: { ...q.v, [f.k]: v } })} errors={errors} options={f.select.map((o) => [o, o] as const)} />;
@@ -556,7 +559,7 @@ function RequirementRow({ q, index, errors, onChange, onRemove }: { q: ReqForm; 
         return <Txt key={f.k} path={path} label={f.label} value={q.v[f.k] ?? ''} onChange={(v) => onChange({ v: { ...q.v, [f.k]: v } })} errors={errors} hint={f.unit ? <>{unit(f.unit)}{f.optional ? ' (optional)' : ''}</> : f.optional ? '(optional)' : undefined} />;
       })}
       <fieldset className="field-group strength">
-        <legend className="field-label">{info.label} strength</legend>
+        <legend className="field-label">{info.label} strength<Tip term="requirement-strength" /></legend>
         <div className="field-control cluster gap-3">
           <label className="checkbox">
             <input type="radio" name={`strength-${index}`} checked={q.strength === 'hard'} disabled={only} onChange={() => setStrength('hard')} />

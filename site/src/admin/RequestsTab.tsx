@@ -134,7 +134,7 @@ function UnpublishDialog({ request, onClose, onDone }: { request: AdminRequest; 
     >
       <Stack gap={3}>
         <p>The request goes back to draft and observers no longer see it. The researcher sees your reason.</p>
-        <Field label="Reason" id="unpublish-reason" count={`${reason.length} / ${REASON_MAX}`}>
+        <Field label="Reason" id="unpublish-reason" tip="unpublish-reason" count={`${reason.length} / ${REASON_MAX}`}>
           <textarea value={reason} maxLength={REASON_MAX} required onChange={(e) => setReason(e.target.value)} />
         </Field>
         <ErrorNote error={error} />
