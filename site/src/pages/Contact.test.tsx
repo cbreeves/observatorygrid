@@ -149,7 +149,7 @@ describe('contact form', () => {
 
   test('tab order and accessibility', async () => {
     const { container } = renderPage();
-    await expectTabOrder(container, ['Topic', 'Subject', 'Message', 'Email', 'Name (optional)', 'Include technical details', 'Send message']);
+    await expectTabOrder(container, [/About Topic/, 'Topic', 'Subject', 'Message', /About Email address/, 'Email', 'Name (optional)', 'Include technical details', 'Send message']);
     await expectNoAxeViolations(container);
   });
 });

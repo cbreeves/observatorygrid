@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: Apache-2.0
 # Single CI gate: prerequisites, dependencies, API typecheck/tests/bundle, site build, site CSS lint,
-# CloudFormation lint, the Python tests of the repo's tooling, and the blocking security and license
+# CloudFormation lint, the Python tests of the repo's tooling and of analysis/, and the blocking security and license
 # checks: secrets (Gitleaks), iac-security (Checkov), python-security (Bandit), licenses. It ends with one
 # informational line about the last tools/security.sh vulnerability report (T-054), which never affects it.
 # Usage: tools/ci.sh
@@ -10,6 +10,8 @@
 # prints its errors and its last lines, plus the log's path. CI_VERBOSE=1 prints everything as well
 # (the ticket runner uses it for its saved CI logs). While iterating on a change, use
 # tools/check.sh, which only checks the areas you changed; run this once at the end.
+# The analysis image's container smoke test (analysis/test/smoke.sh) is not part of this gate: its first
+# build downloads about 1.3 GB including the D50 star database; run it with tools/check.sh --area analysis (T-079).
 # Nothing here talks to AWS.
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
@@ -51,7 +53,7 @@ step() {
 summary() {
   case "$1" in
     "api tests") sed -n -E 's/^# (pass|fail|skipped|todo) ([0-9]+)$/\1 \2/p' "$STEP_OUT" | paste -sd ' ' ;;
-    "python tests") grep -E '^Ran [0-9]+ tests' "$STEP_OUT" | tail -n 1 ;;
+    "python tests" | "analysis tests") grep -E '^Ran [0-9]+ tests' "$STEP_OUT" | tail -n 1 ;;
     secrets | python-security | licenses) tail -n 1 "$STEP_OUT" ;;
     iac-security) grep -E '^Passed checks' "$STEP_OUT" | paste -sd ' ' ;;
     prerequisites) head -n 1 "$STEP_OUT" ;;
@@ -112,6 +114,8 @@ step "site tests" npm --prefix site test --silent
 step "site lint" npm --prefix site run --silent lint:css
 step "cfn-lint" cfn_lint
 step "python tests" tools/.venv/bin/python -I -B -m unittest discover --buffer -s tests/python -t tests/python
+step "analysis venv" analysis/bootstrap.sh
+step "analysis tests" analysis/.venv/bin/python -I -B -m unittest discover --buffer -s analysis/test -t analysis/test
 step iac-security tools/security-checks.sh iac
 step python-security tools/security-checks.sh python
 step "local-infra venv" local-infra/bootstrap.sh
