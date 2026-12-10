@@ -167,6 +167,7 @@ tools/.venv
 tools/bin/
 local-infra/.venv/
 local-infra/.generated/
+analysis/.venv/
 __pycache__/
 
 # macOS Finder metadata

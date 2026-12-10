@@ -4,8 +4,8 @@
     tools/check_licenses.py [--npm DIR]... [--python PYTHON]...
 
 With no option it checks every package-lock.json git sees (tracked, or new and not ignored) (through license-checker-rseidelsohn, run
-with npx at the pinned NPM_CHECKER_VERSION) and the two tooling venvs, tools/.venv and local-infra/.venv (through
-pip-licenses). Every package's license must be on tools/allowed-licenses.json; an SPDX `OR` passes if
+with npx at the pinned NPM_CHECKER_VERSION) and the Python venvs, tools/.venv, local-infra/.venv and analysis/.venv
+(through pip-licenses). Every package's license must be on tools/allowed-licenses.json; an SPDX `OR` passes if
 any branch is allowed, an `AND` needs every part. Unknown, missing or guessed licenses fail.
 Exceptions for one package version live in tools/license-exceptions.json: "declared" is what this
 script reads for the package (so the exception lapses when that changes), "license" what a person
@@ -31,7 +31,8 @@ EXCEPTIONS_FILE = ROOT / "tools" / "license-exceptions.json"
 NPM_CHECKER_VERSION = "5.0.1"  # BSD-3-Clause, checked at this version (T-053); its --version says 4.4.2
 NPM_CHECKER = ("npx", "--yes", "--prefer-offline", f"license-checker-rseidelsohn@{NPM_CHECKER_VERSION}")
 PIP_LICENSES = ROOT / "tools" / ".venv" / "bin" / "pip-licenses"
-DEFAULT_PYTHONS = (ROOT / "tools" / ".venv" / "bin" / "python", ROOT / "local-infra" / ".venv" / "bin" / "python")
+DEFAULT_PYTHONS = (ROOT / "tools" / ".venv" / "bin" / "python", ROOT / "local-infra" / ".venv" / "bin" / "python",
+                   ROOT / "analysis" / ".venv" / "bin" / "python")
 
 UNKNOWN = "UNKNOWN"
 
@@ -375,7 +376,7 @@ def main(argv: list[str] | None = None) -> int:
         packages += npm_packages(d)
     for py in args.python or []:
         if not py.exists():
-            print(f"error: {py} is missing: run tools/bootstrap-venv.sh and local-infra/bootstrap.sh")
+            print(f"error: {py} is missing: run tools/bootstrap-venv.sh, local-infra/bootstrap.sh and analysis/bootstrap.sh")
             return 1
         packages += python_packages(py)
 
