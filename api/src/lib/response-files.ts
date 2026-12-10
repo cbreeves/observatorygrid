@@ -64,6 +64,8 @@ export interface PurgeOptions {
   quota: boolean;
   /** Keep the response's own counters in step (false when the response item is about to be deleted). */
   response: boolean;
+  /** Delete each file's object too (default). False when the caller deletes the whole prefix itself. */
+  objects?: boolean;
 }
 
 export interface PurgeResult {
@@ -164,7 +166,7 @@ export async function releaseUpload(deps: PurgeDeps, target: PurgeTarget, upload
 
 /** Deletes one completed file: the object, the item, then (if this call deleted it) the counters. */
 export async function deleteFile(deps: PurgeDeps, target: PurgeTarget, file: Raw, opts: PurgeOptions): Promise<number | undefined> {
-  await deps.s3.send(new DeleteObjectCommand({ Bucket: deps.bucket, Key: String(file.s3Key) }));
+  if (opts.objects !== false) await deps.s3.send(new DeleteObjectCommand({ Bucket: deps.bucket, Key: String(file.s3Key) }));
   const gone = await take(deps, file);
   if (!gone) return undefined;
   const bytes = Number(gone.bytes ?? 0);

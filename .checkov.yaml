@@ -11,8 +11,13 @@ skip-check:
   # Lambda reserved concurrency: reserving it takes from the account's unreserved pool (new accounts
   # have 10 in total) and can fail the deploy; the API's stage throttling already bounds the load.
   - CKV_AWS_115
-  # Lambda dead-letter queue: every function is invoked synchronously (API Gateway, the authorizer),
-  # where a DLQ never receives anything; errors go back to the caller and to the log group.
+  # Lambda dead-letter queue: the API functions are invoked synchronously (API Gateway, the
+  # authorizer), where a DLQ never receives anything; errors go back to the caller and to the log
+  # group. The four invoked asynchronously need none either (T-074): the schedules' targets
+  # (requests expiry, costs fetch, responses retention sweep) are idempotent daily runs that the
+  # next day's run finishes, and inspection on arrival (S3 event, retried twice by Lambda) leaves a
+  # file uninspected on failure, which the API shows ("still being checked") and submit refuses for
+  # a zip; the failure is in the log group.
   - CKV_AWS_116
   # Lambda inside a VPC: the functions only call AWS service endpoints over TLS with IAM auth and
   # reach no private network; a VPC would add NAT/endpoint cost and cold-start time for nothing.

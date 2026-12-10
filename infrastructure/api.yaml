@@ -1675,6 +1675,35 @@ Resources:
                 Condition:
                   ForAllValues:StringLike:
                     dynamodb:LeadingKeys: ['USER#*']
+              # The close hook (request-responses.md §8, T-074): when a request leaves
+              # `published`, its responses (REQ#<id>) get retainUntil and retainBucket.
+              # It reads only those keys and attributes, and writes only those two.
+              - Sid: ResponsesRetentionRead
+                Effect: Allow
+                Action: dynamodb:Query
+                Resource: !GetAtt ResponsesTable.Arn
+                Condition:
+                  ForAllValues:StringLike:
+                    dynamodb:LeadingKeys: ['REQ#*']
+                  ForAllValues:StringEquals:
+                    dynamodb:Attributes: [pk, sk, retainUntil]
+                  StringEquals:
+                    dynamodb:Select: SPECIFIC_ATTRIBUTES
+                  # ForAllValues is true when the key is absent; Null requires it present.
+                  'Null':
+                    dynamodb:Attributes: 'false'
+              - Sid: ResponsesRetentionWrite
+                Effect: Allow
+                Action: dynamodb:UpdateItem
+                Resource: !GetAtt ResponsesTable.Arn
+                Condition:
+                  ForAllValues:StringLike:
+                    dynamodb:LeadingKeys: ['REQ#*']
+                  ForAllValues:StringEquals:
+                    dynamodb:Attributes: [pk, sk, retainUntil, retainBucket]
+                  # ForAllValues is true when the key is absent; Null requires it present.
+                  'Null':
+                    dynamodb:Attributes: 'false'
               # Unpublishing is audited (authorization.md §5): writeWithAudit puts the
               # entry and bumps CONFIG/VERSION. Only these items and attributes, so
               # this function can never write a grant.
@@ -1885,10 +1914,12 @@ Resources:
                 Action: s3:GetObject
                 Resource: !Sub arn:${AWS::Partition}:s3:::observatorygrid-observations-${AWS::AccountId}-${AWS::Region}/responses/*
               # Reads the response and its file item, and stores the inspection on the file item
-              # (§8: UpdateItem on file items; the key prefix is checked in code).
+              # (§8: UpdateItem on file items; the key prefix is checked in code). An object can
+              # arrive before its upload is completed: Query lists the response's UPLOAD# items
+              # and the result is stored on the reservation, which completion carries over (T-074).
               - Sid: ResponseFiles
                 Effect: Allow
-                Action: [dynamodb:GetItem, dynamodb:UpdateItem]
+                Action: [dynamodb:GetItem, dynamodb:Query, dynamodb:UpdateItem]
                 Resource: !GetAtt ResponsesTable.Arn
                 Condition:
                   ForAllValues:StringLike:
@@ -1957,6 +1988,11 @@ Resources:
                 Condition:
                   ForAllValues:StringLike:
                     dynamodb:LeadingKeys: ['REQ#*']
+              # ...and the owner's email address for the warning (§7, T-074): one GetItem by sub.
+              - Sid: ProfileRead
+                Effect: Allow
+                Action: dynamodb:GetItem
+                Resource: !GetAtt ProfileTable.Arn
               # Deleting expired files by prefix: listing is limited to keys under responses/.
               - Sid: ObservationList
                 Effect: Allow
@@ -2551,6 +2587,8 @@ Resources:
           # Display names (commitments, matched researchers) and researcher details (§7), read-only.
           PROFILE_TABLE: !Ref ProfileTable
           APPLICATIONS_TABLE: !Ref ApplicationsTable
+          # The close hook sets its responses' retention (request-responses.md §8).
+          RESPONSES_TABLE: !Ref ResponsesTable
 
   # Expiry (docs/design/science-requests.md §9): once a day the function marks published
   # requests whose time has passed as expired (reads do it too, so this only tidies up).
@@ -2565,7 +2603,7 @@ Resources:
           Arn: !GetAtt RequestsFunction.Arn
 
   # Responses (docs/design/request-responses.md). The API function serves the routes of §10 behind
-  # the `responses` flag (T-072); inspection only counts records and the sweep does nothing until T-074.
+  # the `responses` flag (T-072); inspection on arrival and the daily retention sweep are T-074's.
   ResponsesFunction:
     Type: AWS::Lambda::Function
     # Its key access is a separate policy; wait for it, or the first uploads could be refused.
@@ -2600,7 +2638,7 @@ Resources:
     Type: AWS::Lambda::Function
     DependsOn: ObservationInspectKeyAccess
     Properties:
-      Description: Inspects each uploaded observation on arrival (S3 event); placeholder until T-074
+      Description: Inspects each uploaded observation on arrival (S3 event) from byte ranges of its header
       Runtime: nodejs24.x
       Architectures: [arm64]
       Handler: index.handler
@@ -2620,7 +2658,7 @@ Resources:
   ResponsesSweepFunction:
     Type: AWS::Lambda::Function
     Properties:
-      Description: Daily retention sweep of responses (warnings, expired files, stale reservations); placeholder until T-074
+      Description: Daily retention sweep of responses (warnings, expired files, stale reservations)
       Runtime: nodejs24.x
       Architectures: [arm64]
       Handler: index.handler
@@ -2635,6 +2673,7 @@ Resources:
         Variables:
           RESPONSES_TABLE: !Ref ResponsesTable
           REQUESTS_TABLE: !Ref RequestsTable
+          PROFILE_TABLE: !Ref ProfileTable
           OBSERVATIONS_BUCKET: !Sub observatorygrid-observations-${AWS::AccountId}-${AWS::Region}
           SITE_ORIGIN: !Sub https://${DomainName}
           EMAIL_FROM: !ImportValue observatorygrid-email-from

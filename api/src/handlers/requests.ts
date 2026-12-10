@@ -27,9 +27,10 @@ import { api, type AuthedRoute, type Principal, type Routes } from '../lib/middl
 import { observerHandlers, ownerCommitments } from '../lib/request-observers.ts';
 import {
   COMMIT_PREFIX, conflict, DAY_MS, detailed, DetailedError, expireIfDue, getRequest, ID, invalid, isActive, isPastDue,
-  loadOwned, MATERIAL_FIELDS, META_SK, notFound, now, ownedBy, pathId, pkOf, plain, queryAll, REQUESTS_LIMITS, withStatus,
+  loadOwned, MATERIAL_FIELDS, META_SK, notFound, now, ownedBy, pathId, pkOf, plain, queryAll, REQUESTS_LIMITS, retainResponses, withStatus,
   wrongStatus, type Raw, type RequestsDeps, type StoredRequest,
 } from '../lib/requests-store.ts';
+import { ENDED_STATUSES } from '../lib/response-retention.ts';
 import { ddb } from '../lib/sessions.ts';
 import { count } from '../lib/usage.ts';
 import { validateRequest, type RequestInput, type RequestStatus } from '../../../shared/requests/index.ts';
@@ -283,6 +284,8 @@ async function transition(deps: RequestsDeps, principal: Principal, id: string |
   count('event', `requests.${t.verb}`);
   const next: StoredRequest = { ...r, data, status: t.to, [t.stamp]: iso, updatedAt: iso, version: r.version + 1 };
   if (action === 'publish') delete next.moderation;
+  // Leaving `published` starts the retention of its responses' files (request-responses.md §8).
+  if (action !== 'publish') await retainResponses(deps, next, false);
   return json(200, { request: ownerView(next) });
 }
 
@@ -362,17 +365,33 @@ async function unpublish(deps: RequestsDeps, principal: Principal, id: string | 
 export interface SweepResult {
   checked: number;
   expired: number;
+  /** Ended requests whose responses were given their retention by this run (only with a ResponsesTable). */
+  retained?: number;
 }
 
-/** The daily sweep (§9): every published request whose time has passed becomes expired. */
+/**
+ * The daily sweep (§9): every published request whose time has passed becomes expired. Then (request-responses.md
+ * §8) every ended request whose close hook hasn't completed (no `retentionSetAt`: it failed, or a response was
+ * created as it ended) has its responses' retention set now.
+ */
 export async function sweepExpired(deps: RequestsDeps): Promise<SweepResult> {
   const published = await withStatus(deps, 'published');
   let expired = 0;
   for (const r of published) {
     if ((await expireIfDue(deps, r)).status === 'expired') expired++;
   }
-  console.log(JSON.stringify({ event: 'requests-expiry-sweep', checked: published.length, expired }));
-  return { checked: published.length, expired };
+  if (!deps.responsesTable) {
+    console.log(JSON.stringify({ event: 'requests-expiry-sweep', checked: published.length, expired }));
+    return { checked: published.length, expired };
+  }
+  let retained = 0;
+  for (const status of ENDED_STATUSES) {
+    for (const r of await withStatus(deps, status)) {
+      if (r.retentionSetAt === undefined && (await retainResponses(deps, r, true))) retained++;
+    }
+  }
+  console.log(JSON.stringify({ event: 'requests-expiry-sweep', checked: published.length, expired, retained }));
+  return { checked: published.length, expired, retained };
 }
 
 /** The EventBridge schedule's event (`aws.events`, "Scheduled Event"); an HTTP API event never looks like it. */
@@ -462,6 +481,7 @@ function productionDeps(): RequestsDeps {
     applicationsTable: config.applicationsTable,
     kms: kmsClient,
     dataKeyId: config.dataKeyId,
+    responsesTable: config.responsesTable,
   };
   return production;
 }

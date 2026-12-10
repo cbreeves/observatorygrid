@@ -244,7 +244,9 @@ The API stack also holds the storage and the API for responses
   configuration set. `ResponsesRole` also reads display names from
   `ProfileTable` (GetItem) and request owners' partitions of
   `ApplicationsTable` (Query), for the grantees the license names, and puts
-  audit entries (`AUDIT#` items, fixed attributes) when a response is removed. Their
+  audit entries (`AUDIT#` items, fixed attributes) when a response is removed.
+  `ResponsesSweepRole` also reads the request owner's email address from
+  `ProfileTable` (GetItem) for the retention warning. Their
   key access is in two separate `AWS::IAM::Policy` resources
   (`ResponsesKeyAccess`, `ObservationInspectKeyAccess`), because the key policy
   names the roles. Presigned upload URLs are signed with `ResponsesRole`, so its
@@ -255,9 +257,18 @@ The API stack also holds the storage and the API for responses
   declared size against the observer's 1 TB and the response's 200 GB in one
   conditional transaction (`OBS#<sub> / QUOTA` and the response's counters),
   are settled against `HeadObject` on completion and released on abort.
-  `ObservationInspectFunction` and `ResponsesSweepFunction` are placeholders
-  until T-074 (a record count, a no-op); `ResponsesSweepSchedule` invokes the
-  sweep daily at 00:45 UTC.
+  `ObservationInspectFunction` reads only byte ranges of each new object
+  (headers, magic bytes, a zip's directory) and stores the inspection and its
+  warnings on the file item, or on the upload reservation when the object
+  arrives before the upload is completed (T-074). `ResponsesSweepFunction`
+  (`ResponsesSweepSchedule`, daily at 00:45 UTC) reads the `by-retention`
+  index: it releases upload reservations older than 8 days, emails a request's
+  owner once 30 days before its responses' files are deleted, and at the end
+  deletes the objects under each response's prefix and marks it
+  `files-expired`. `RequestsRole` may set `retainUntil` and `retainBucket`
+  (only) on a request's responses when the request is closed, cancelled or
+  expires (Query with those attributes and UpdateItem of them, `REQ#`
+  partitions).
 - Account erasure (`AuthRole`) deletes the responses to a deleted
   researcher's requests and a deleted observer's unsubmitted responses (S3
   `DeleteObject` and `AbortMultipartUpload` on `<bucket>/responses/*`, no
