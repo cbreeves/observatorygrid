@@ -31,6 +31,7 @@ export const config = {
   get observationsBucket() { return required('OBSERVATIONS_BUCKET'); },
   get researcherNoticeVersion() { return required('RESEARCHER_NOTICE_VERSION'); },
   get inboxTable() { return required('INBOX_TABLE'); },
+  get costsTable() { return required('COSTS_TABLE'); },
   /** Operations address for new-message notifications; empty: none are sent (contact-inbox.md §4). */
   get inboxNotifyAddress() { return process.env.INBOX_NOTIFY_ADDRESS ?? ''; },
   /** Reply-To of acknowledgements and replies; empty: replies are refused (§2 decision 3). */

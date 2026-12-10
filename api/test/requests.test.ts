@@ -5,8 +5,8 @@
 import { test, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import type { APIGatewayProxyEventV2 } from 'aws-lambda';
-import { DeleteCommand, GetCommand, PutCommand, QueryCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb';
-import type { AuditEntry, DocClient, TransactItem } from '../src/lib/authz.ts';
+import { DATA_KEY, FakeDb, FakeKms, FakeStore, type Item } from './requests-fakes.ts';
+import { UpdateCommand } from '@aws-sdk/lib-dynamodb';
 import { setUsageWriter } from '../src/lib/usage.ts';
 import {
   createHandler,
@@ -18,178 +18,12 @@ import {
   type SweepResult,
 } from '../src/handlers/requests.ts';
 
-type Item = Record<string, unknown>;
-
 const ME = '0f1e2d3c-aaaa-4bbb-8ccc-111111111111';
 const OTHER = '9a8b7c6d-dddd-4eee-8fff-222222222222';
 const ADMIN = '5e5e5e5e-eeee-4fff-8aaa-333333333333';
 const OBSERVER = '7d7d7d7d-bbbb-4ccc-8ddd-444444444444';
 const NOW = Date.parse('2026-12-09T12:00:00.000Z');
 const DAY = 86_400_000;
-
-function awsError(name: string): Error {
-  const err = new Error(name);
-  err.name = name;
-  return err;
-}
-
-// ------------------------------------------------------------ fake RequestsTable
-
-const INDEX_KEYS: Record<string, [string, string]> = {
-  'by-status': ['status', 'publishedAt'],
-  'by-owner': ['ownerSub', 'updatedAt'],
-  'by-observer': ['observerSub', 'committedAt'],
-};
-
-/**
- * Get, Put, Update, Delete and Query (the table, and the three indexes: only items carrying both index keys) with
- * the expressions requests.ts uses; anything else fails the test. Queries are paginated to exercise the loops.
- */
-class FakeDb {
-  rows: Item[] = [];
-  pageSize = 2;
-  calls: { name: string; input: Item }[] = [];
-
-  get client(): DocClient {
-    return { send: (cmd: unknown) => this.send(cmd) } as unknown as DocClient;
-  }
-
-  find(pk: unknown, sk: unknown) {
-    return this.rows.find((r) => r.pk === pk && r.sk === sk);
-  }
-
-  async send(cmd: unknown): Promise<unknown> {
-    const { input } = cmd as { input: Item };
-    this.calls.push({ name: (cmd as object).constructor.name, input });
-    assert.equal(input.TableName, 'requests');
-    if (cmd instanceof GetCommand) {
-      assert.equal(input.ConsistentRead, true);
-      const key = input.Key as Item;
-      const row = this.find(key.pk, key.sk);
-      return { Item: row && structuredClone(row) };
-    }
-    if (cmd instanceof QueryCommand) return this.query(input);
-    if (cmd instanceof PutCommand) return this.apply({ Put: input });
-    if (cmd instanceof UpdateCommand) return this.apply({ Update: input });
-    if (cmd instanceof DeleteCommand) return this.apply({ Delete: input });
-    throw new Error(`unexpected command ${(cmd as object).constructor.name}`);
-  }
-
-  query(input: Item) {
-    const values = input.ExpressionAttributeValues as Item;
-    const names = (input.ExpressionAttributeNames ?? {}) as Record<string, string>;
-    const expr = String(input.KeyConditionExpression);
-    const name = (t: string) => names[t] ?? t;
-    let matches: Item[];
-    let sortKey: string;
-    if (input.IndexName) {
-      const [hash, range] = INDEX_KEYS[String(input.IndexName)] ?? assert.fail(`unexpected index ${input.IndexName}`);
-      const m = /^(#?\w+) = (:\w+)(?: AND (#?\w+) >= (:\w+))?$/.exec(expr);
-      assert.ok(m && name(m[1]) === hash, `unexpected condition ${expr}`);
-      if (m[3]) assert.equal(name(m[3]), range);
-      matches = this.rows.filter(
-        (r) => r[hash] !== undefined && r[range] !== undefined && r[hash] === values[m[2]] && (!m[3] || String(r[range]) >= String(values[m[4]])),
-      );
-      sortKey = range;
-    } else {
-      assert.equal(input.ConsistentRead, true);
-      const m = /^pk = (:\w+)(?: AND begins_with\(sk, (:\w+)\))?$/.exec(expr);
-      assert.ok(m, `unexpected condition ${expr}`);
-      matches = this.rows.filter((r) => r.pk === values[m[1]] && (!m[2] || String(r.sk).startsWith(String(values[m[2]]))));
-      sortKey = 'sk';
-    }
-    matches.sort((a, b) => String(a[sortKey]).localeCompare(String(b[sortKey])) || String(a.pk).localeCompare(String(b.pk)));
-    if (input.ScanIndexForward === false) matches.reverse();
-    if (input.ProjectionExpression) {
-      const keep = String(input.ProjectionExpression).split(/,\s*/);
-      matches = matches.map((r) => Object.fromEntries(keep.map((k) => [k, r[k]])));
-    }
-    const start = Number((input.ExclusiveStartKey as Item | undefined)?.offset ?? 0);
-    const page = matches.slice(start, start + this.pageSize).map((r) => structuredClone(r));
-    return { Items: page, LastEvaluatedKey: start + this.pageSize < matches.length ? { offset: start + this.pageSize } : undefined };
-  }
-
-  check(row: Item | undefined, input: Item): boolean {
-    const expr = input.ConditionExpression as string | undefined;
-    if (!expr) return true;
-    const names = (input.ExpressionAttributeNames ?? {}) as Record<string, string>;
-    const values = (input.ExpressionAttributeValues ?? {}) as Item;
-    return expr.split(' AND ').every((part) => {
-      let m: RegExpExecArray | null;
-      if ((m = /^attribute_not_exists\((#?\w+)\)$/.exec(part))) return row?.[names[m[1]] ?? m[1]] === undefined;
-      if ((m = /^(#?\w+) = (:\w+)$/.exec(part))) return row !== undefined && row[names[m[1]] ?? m[1]] === values[m[2]];
-      throw new Error(`unexpected condition ${part}`);
-    });
-  }
-
-  /** Applies one operation; `ops` of a transaction are checked together first (see transact). */
-  apply(op: Item): unknown {
-    this.transact([op], 'ConditionalCheckFailedException');
-    return {};
-  }
-
-  transact(ops: Item[], failure = 'TransactionCanceledException') {
-    const parsed = ops.map((op) => {
-      const [kind, input] = Object.entries(op)[0] as [string, Item];
-      const key = kind === 'Put' ? (input.Item as Item) : (input.Key as Item);
-      return { kind, input, key };
-    });
-    if (parsed.some(({ input, key }) => !this.check(this.find(key.pk, key.sk), input))) throw awsError(failure);
-    for (const { kind, input, key } of parsed) {
-      if (kind === 'Put') {
-        this.rows = this.rows.filter((r) => !(r.pk === key.pk && r.sk === key.sk));
-        this.rows.push(structuredClone(input.Item as Item));
-      } else if (kind === 'Delete') {
-        this.rows = this.rows.filter((r) => !(r.pk === key.pk && r.sk === key.sk));
-      } else {
-        assert.equal(kind, 'Update');
-        this.update(key, input);
-      }
-    }
-  }
-
-  update(key: Item, input: Item) {
-    const names = (input.ExpressionAttributeNames ?? {}) as Record<string, string>;
-    const values = input.ExpressionAttributeValues as Item;
-    const name = (t: string) => names[t] ?? t;
-    let row = this.find(key.pk, key.sk);
-    if (!row) this.rows.push((row = { pk: key.pk, sk: key.sk }));
-    const [setPart, removePart] = String(input.UpdateExpression).split(' REMOVE ');
-    assert.ok(setPart.startsWith('SET '));
-    for (const assignment of setPart.slice(4).split(/,\s*/)) {
-      let m: RegExpExecArray | null;
-      if ((m = /^(#?\w+) = (#?\w+) \+ (:\w+)$/.exec(assignment))) {
-        assert.equal(m[1], m[2]);
-        row[name(m[1])] = Number(row[name(m[1])] ?? 0) + Number(values[m[3]]);
-      } else if ((m = /^(#?\w+) = (:\w+)$/.exec(assignment))) {
-        row[name(m[1])] = structuredClone(values[m[2]]);
-      } else {
-        throw new Error(`unexpected assignment ${assignment}`);
-      }
-    }
-    for (const attr of removePart ? removePart.split(/,\s*/) : []) delete row[name(attr)];
-  }
-}
-
-/** writeWithAudit: the items and the entry in one transaction (here: the items atomically, the entry recorded). */
-class FakeStore {
-  entries: AuditEntry[] = [];
-  fail: string | undefined;
-  readonly db: FakeDb;
-  constructor(db: FakeDb) {
-    this.db = db;
-  }
-  async writeWithAudit(items: readonly TransactItem[], entry: AuditEntry) {
-    if (this.fail) throw awsError(this.fail);
-    for (const item of items) {
-      const input = Object.values(item as Item)[0] as Item;
-      assert.equal(input.TableName, 'requests');
-    }
-    this.db.transact(items as Item[]);
-    this.entries.push(structuredClone(entry));
-    return { pk: 'AUDIT#2026-12', sk: 'x' };
-  }
-}
 
 // ------------------------------------------------------------ helpers
 
@@ -226,6 +60,11 @@ function deps(): RequestsDeps {
     store,
     clock: () => clock,
     newId: () => `00000000-0000-4000-8000-${String(++ids).padStart(12, '0')}`,
+    equipmentTable: 'equipment',
+    profileTable: 'profiles',
+    applicationsTable: 'applications',
+    kms: new FakeKms(),
+    dataKeyId: DATA_KEY,
   };
 }
 
@@ -302,7 +141,13 @@ function commit(id: string, observer: string, status = 'committed') {
 
 const ALL_ROUTES = Object.keys(requestsRoutes(deps));
 const ADMIN_ROUTES = ALL_ROUTES.filter((r) => r.includes('/api/admin/'));
-const RESEARCHER_ROUTES = ALL_ROUTES.filter((r) => !r.includes('/api/admin/'));
+const ROUTE_TABLE = requestsRoutes(deps);
+/** The researcher routes (T-063, and the owner's commitments view of T-064): requests:create. */
+const RESEARCHER_ROUTES = ALL_ROUTES.filter((r) => ROUTE_TABLE[r].auth === 'requests:create');
+/** Search, commitments and researcher details (T-064, request-observers.test.ts): observer. */
+const OBSERVER_ROUTES = ALL_ROUTES.filter((r) => ROUTE_TABLE[r].auth === 'observer');
+/** GET /api/requests/{id} serves the owner and observers alike; getOne decides. */
+const SHARED_ROUTE = 'GET /api/requests/{id}';
 const SOME_ID = '00000000-0000-4000-8000-000000000001';
 
 // ------------------------------------------------------------ the gate
@@ -311,18 +156,34 @@ test('the routes are the ticket\'s, all behind the requests flag', () => {
   assert.deepEqual(ALL_ROUTES.sort(), [
     'DELETE /api/requests/{id}',
     'GET /api/admin/requests',
+    'GET /api/requests/committed',
     'GET /api/requests/mine',
+    'GET /api/requests/search',
     'GET /api/requests/{id}',
+    'GET /api/requests/{id}/commitments',
+    'GET /api/requests/{id}/researcher',
     'POST /api/admin/requests/{id}/unpublish',
     'POST /api/requests',
     'POST /api/requests/{id}/cancel',
     'POST /api/requests/{id}/close',
+    'POST /api/requests/{id}/commitments',
+    'POST /api/requests/{id}/commitments/withdraw',
     'POST /api/requests/{id}/publish',
     'PUT /api/requests/{id}',
+    'PUT /api/requests/{id}/commitments',
   ]);
   const routes = requestsRoutes(deps);
   for (const key of ALL_ROUTES) assert.equal(routes[key].flag, 'requests', key);
-  for (const key of RESEARCHER_ROUTES) assert.equal(routes[key].auth, 'requests:create', key);
+  assert.deepEqual(RESEARCHER_ROUTES.sort(), [
+    'DELETE /api/requests/{id}', 'GET /api/requests/mine', 'GET /api/requests/{id}/commitments', 'POST /api/requests',
+    'POST /api/requests/{id}/cancel', 'POST /api/requests/{id}/close', 'POST /api/requests/{id}/publish', 'PUT /api/requests/{id}',
+  ]);
+  assert.deepEqual(OBSERVER_ROUTES.sort(), [
+    'GET /api/requests/committed', 'GET /api/requests/search', 'GET /api/requests/{id}/researcher', 'POST /api/requests/{id}/commitments',
+    'POST /api/requests/{id}/commitments/withdraw', 'PUT /api/requests/{id}/commitments',
+  ]);
+  assert.equal(routes[SHARED_ROUTE].auth, 'authenticated');
+  assert.equal(RESEARCHER_ROUTES.length + OBSERVER_ROUTES.length + ADMIN_ROUTES.length + 1, ALL_ROUTES.length);
   for (const key of ADMIN_ROUTES) {
     assert.equal(routes[key].auth, 'requests:moderate', key);
     assert.equal(routes[key].require, 'admin', key);
@@ -349,6 +210,8 @@ test('without requests:create the researcher routes are 403; without requests:mo
     assert.equal((await call(key, SOME_ID, { reason: 'x' }, { permissions: ['authenticated', 'admin'] })).status, 403, key);
     assert.equal((await call(key, SOME_ID, { reason: 'x' }, { permissions: ['authenticated', 'requests:moderate'] })).status, 403, key);
   }
+  // The shared route: neither the owner's permission nor observer (an admin, excluded from observer) is 403.
+  assert.equal((await call(SHARED_ROUTE, SOME_ID, undefined, { sub: ADMIN, permissions: ADMIN_PERMS })).status, 403);
   assert.equal(db.calls.length, 0);
 });
 
@@ -419,6 +282,13 @@ test('another researcher gets 404 for every per-request route, and nothing chang
     assert.equal(r.status, 404, key);
     assert.equal(r.body.error, 'not_found', key);
   }
+  assert.equal(JSON.stringify(db.rows), before);
+  // GET /api/requests/{id}: a researcher who isn't an observer gets 404 too. One who is (observer is a default grant)
+  // gets the observer view instead (request-observers.test.ts), never the owner's.
+  assert.equal((await call(SHARED_ROUTE, id, undefined, { sub: OTHER, permissions: ['authenticated', 'researcher', 'requests:create'] })).status, 404);
+  const seen = await call(SHARED_ROUTE, id, undefined, { sub: OTHER });
+  assert.equal(seen.status, 200);
+  assert.equal((seen.body.request as Item).version, undefined, 'not the owner view');
   assert.equal(JSON.stringify(db.rows), before);
   // Exactly as for a request that does not exist, or a malformed id (which is never looked up).
   assert.equal((await call('GET /api/requests/{id}', SOME_ID.replace('1', '9'))).status, 404);

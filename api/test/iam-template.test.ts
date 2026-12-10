@@ -81,7 +81,7 @@ test('the requests function decrypts site locations only, only under { purpose: 
   assert.match(onKey.find((s) => s.sid === 'TableEncryptionViaDynamoDB')!.body, /kms:ViaService: !Sub dynamodb\./);
 });
 
-test('the requests function reaches RequestsTable only in REQ# partitions, EquipmentTable read-only in USER# partitions, and AuthzTable only for audit entries', () => {
+test('the requests function reaches RequestsTable only in REQ# partitions, EquipmentTable and ApplicationsTable read-only in USER# partitions, ProfileTable by GetItem only, and AuthzTable only for audit entries', () => {
   const sts = roleStatements('RequestsRole');
   const requests = sts.filter((s) => /!GetAtt RequestsTable\.Arn/.test(s.body));
   assert.deepEqual(requests.map((s) => s.sid), ['Requests']);
@@ -96,6 +96,14 @@ test('the requests function reaches RequestsTable only in REQ# partitions, Equip
   assert.deepEqual(equipment.map((s) => s.sid), ['EquipmentRead']);
   assert.match(equipment[0].body, /Action: dynamodb:Query\s*\n/);
   assert.match(equipment[0].body, /dynamodb:LeadingKeys: \['USER#\*'\]/);
+  // Display names and researcher details (T-064): read-only.
+  const profiles = sts.filter((s) => /ProfileTable/.test(s.body));
+  assert.deepEqual(profiles.map((s) => s.sid), ['ProfileRead']);
+  assert.match(profiles[0].body, /Action: dynamodb:GetItem\s*\n/);
+  const applications = sts.filter((s) => /ApplicationsTable/.test(s.body));
+  assert.deepEqual(applications.map((s) => s.sid), ['ApplicationsRead']);
+  assert.match(applications[0].body, /Action: dynamodb:Query\s*\n/);
+  assert.match(applications[0].body, /dynamodb:LeadingKeys: \['USER#\*'\]/);
   const authz = sts.filter((s) => /AuthzTable/.test(s.body));
   assert.deepEqual(authz.map((s) => s.sid), ['AuthzAuditEntries', 'AuthzVersion']);
   assert.match(authz[0].body, /Action: dynamodb:PutItem\s*\n/);
@@ -105,7 +113,7 @@ test('the requests function reaches RequestsTable only in REQ# partitions, Equip
   for (const s of authz) assert.match(s.body, /^\s*'?Null'?:\s*\n\s*dynamodb:Attributes: 'false'/m, `${s.sid} lacks the Null guard`);
   for (const s of sts) {
     for (const [, table] of s.body.matchAll(/!GetAtt (\w+Table)\.Arn/g)) {
-      assert.ok(['RequestsTable', 'EquipmentTable', 'AuthzTable', 'UsageTable'].includes(table), `${s.sid}: ${table}`);
+      assert.ok(['RequestsTable', 'EquipmentTable', 'ProfileTable', 'ApplicationsTable', 'AuthzTable', 'UsageTable'].includes(table), `${s.sid}: ${table}`);
     }
     assert.doesNotMatch(s.body, /Resource: '\*'/, s.sid);
   }
@@ -126,12 +134,76 @@ test('the expiry schedule invokes only the requests function, and only it may (e
   assert.match(rule, /Arn: !GetAtt RequestsFunction\.Arn/);
   // Exactly one EventBridge permission per schedule, each limited to its own rule and function.
   const fromEvents = lambdaPermissions().filter(([, , body]) => /Principal: events\.amazonaws\.com/.test(body));
-  assert.deepEqual(fromEvents.map(([, name]) => name), ['RequestsScheduleInvokePermission', 'ResponsesSweepInvokePermission']);
-  assert.match(fromEvents[0][2], /FunctionName: !Ref RequestsFunction/);
-  assert.match(fromEvents[0][2], /SourceArn: !GetAtt RequestsExpirySchedule\.Arn/);
-  assert.match(fromEvents[1][2], /FunctionName: !Ref ResponsesSweepFunction/);
-  assert.match(fromEvents[1][2], /SourceArn: !GetAtt ResponsesSweepSchedule\.Arn/);
+  assert.deepEqual(fromEvents.map(([, name]) => name).sort(), ['CostsFetchScheduleInvokePermission', 'RequestsScheduleInvokePermission', 'ResponsesSweepInvokePermission']);
+  const byName = (n: string) => fromEvents.find(([, name]) => name === n)![2];
+  assert.match(byName('RequestsScheduleInvokePermission'), /FunctionName: !Ref RequestsFunction/);
+  assert.match(byName('RequestsScheduleInvokePermission'), /SourceArn: !GetAtt RequestsExpirySchedule\.Arn/);
+  assert.match(byName('ResponsesSweepInvokePermission'), /FunctionName: !Ref ResponsesSweepFunction/);
+  assert.match(byName('ResponsesSweepInvokePermission'), /SourceArn: !GetAtt ResponsesSweepSchedule\.Arn/);
+  // The costs fetch permission is checked in the platform costs tests below.
   for (const [, , body] of fromEvents) assert.match(body, /SourceAccount: !Ref AWS::AccountId/);
+});
+
+// ------------------------------------------------------------ platform costs (docs/design/platform-costs.md §4)
+
+/** Every role in the template, by name. */
+function roleNames(): string[] {
+  return [...template.matchAll(/^ {2}(\w+):\n {4}Type: AWS::IAM::Role$/gm)].map((m) => m[1]);
+}
+
+test('only CostsFetchRole has Cost Explorer actions, exactly the approved two, in one statement', () => {
+  const roles = roleNames();
+  assert.ok(roles.includes('CostsFetchRole') && roles.includes('UsageReadRole') && roles.length >= 10, roles.join(','));
+  for (const role of roles) {
+    for (const s of roleStatements(role)) {
+      const ce = /\bce:/.test(s.body);
+      if (role === 'CostsFetchRole' && s.sid === 'CostExplorerRead') {
+        assert.match(s.body, /Action: \[ce:GetCostAndUsage, ce:GetCostForecast\]\s*\n\s*Resource: '\*'/);
+      } else {
+        assert.equal(ce, false, `${role}/${s.sid} mentions ce:`);
+      }
+    }
+  }
+  // Nowhere else in the template, either (key policies, other resources).
+  assert.equal([...template.matchAll(/\bce:Get/g)].length, 2);
+});
+
+test('the Cost Explorer statement is the only wildcard of CostsFetchRole, and carries its comment', () => {
+  const sts = roleStatements('CostsFetchRole');
+  assert.deepEqual(sts.map((s) => s.sid).sort(), ['CostExplorerRead', 'CountUsers', 'CountVisits', 'Logs', 'WriteSnapshots']);
+  for (const s of sts) {
+    assert.equal(/Resource: '\*'/.test(s.body), s.sid === 'CostExplorerRead', s.sid);
+    assert.doesNotMatch(s.body, /Action:[^\n]*\*/, s.sid);
+  }
+  const ce = sts.find((s) => s.sid === 'CostExplorerRead')!;
+  assert.match(ce.body, /CLAUDE\.md rule 3/);
+  assert.match(ce.body, /docs\/design\/platform-costs\.md section 4/);
+  assert.match(sts.find((s) => s.sid === 'WriteSnapshots')!.body, /Action: \[dynamodb:PutItem, dynamodb:GetItem\]\s*\n\s*Resource: !GetAtt CostsTable\.Arn/);
+  assert.match(sts.find((s) => s.sid === 'CountVisits')!.body, /Action: dynamodb:Query\s*\n\s*Resource: !GetAtt UsageTable\.Arn/);
+  assert.match(sts.find((s) => s.sid === 'CountUsers')!.body, /Action: cognito-idp:DescribeUserPool\s*\n\s*Resource: !ImportValue observatorygrid-user-pool-arn/);
+});
+
+test('GET /api/costs is served by CostsFunction, whose role only reads CostsTable (and counts API calls)', () => {
+  const sts = roleStatements('CostsRole');
+  assert.deepEqual(sts.map((s) => s.sid), ['Logs', 'ReadSnapshot', 'UsageCounters']);
+  assert.match(sts[1].body, /Action: dynamodb:GetItem\s*\n\s*Resource: !GetAtt CostsTable\.Arn/);
+  assert.match(sts[2].body, /Action: dynamodb:UpdateItem\s*\n\s*Resource: !GetAtt UsageTable\.Arn/);
+  for (const s of sts) assert.doesNotMatch(s.body, /Resource: '\*'/, s.sid);
+  assert.match(template, /\n {2}CostsFunction:\n[\s\S]*?Role: !GetAtt CostsRole\.Arn/);
+  assert.match(template, /\n {2}CostsIntegration:\n[\s\S]*?IntegrationUri: !GetAtt CostsFunction\.Arn/);
+  assert.match(template, /RouteKey: GET \/api\/costs\n\s*AuthorizationType: CUSTOM\n\s*AuthorizerId: !Ref JweAuthorizer\n\s*Target: !Sub integrations\/\$\{CostsIntegration\}/);
+});
+
+test('the costs schedule runs daily at 07:00 UTC and only it may invoke the fetch', () => {
+  const rule = /\n {2}CostsFetchSchedule:\n([\s\S]*?)\n {2}\w+:\n/.exec(template)?.[1] ?? '';
+  assert.match(rule, /Type: AWS::Events::Rule/);
+  assert.match(rule, /ScheduleExpression: cron\(0 7 \* \* \? \*\)/);
+  assert.match(rule, /Arn: !GetAtt CostsFetchFunction\.Arn/);
+  const permissions = [...template.matchAll(/\n {2}(\w+):\n {4}Type: AWS::Lambda::Permission\n([\s\S]*?)(?=\n {2}\w+:\n|\nOutputs:)/g)];
+  const onFetch = permissions.filter(([, , body]) => /FunctionName: !Ref CostsFetchFunction\b/.test(body));
+  assert.deepEqual(onFetch.map(([, name]) => name), ['CostsFetchScheduleInvokePermission']);
+  assert.match(onFetch[0][2], /Principal: events\.amazonaws\.com/);
+  assert.match(onFetch[0][2], /SourceArn: !GetAtt CostsFetchSchedule\.Arn/);
 });
 
 // ---------------------------------------------------------------- observations storage (T-071)
@@ -242,20 +314,41 @@ test('the response roles use the observations key only through S3 and for this b
 });
 
 test('the response roles reach their tables only in their partitions, without Scan or batch writes', () => {
+  // The responses API (T-072) also reads the license grantees (a display name, the owner's applications) and writes
+  // moderation audit entries; each of those is checked on its own below.
+  const extra: Record<string, string[]> = { ResponsesRole: ['ProfileTable', 'ApplicationsTable', 'AuthzTable'] };
   for (const role of RESPONSE_ROLES) {
     const sts = roleStatements(role);
     for (const s of sts) {
       assert.doesNotMatch(s.body, /dynamodb:Scan|dynamodb:Batch|PartiQL/, `${role}/${s.sid}`);
       for (const [, table] of s.body.matchAll(/!GetAtt (\w+Table)\.Arn/g)) {
-        assert.ok(['ResponsesTable', 'RequestsTable', 'UsageTable'].includes(table), `${role}/${s.sid}: ${table}`);
-        if (table === 'UsageTable') continue;
+        assert.ok(['ResponsesTable', 'RequestsTable', 'UsageTable', ...(extra[role] ?? [])].includes(table), `${role}/${s.sid}: ${table}`);
+        if (table === 'UsageTable' || (extra[role] ?? []).includes(table)) continue;
         assert.match(s.body, /ForAllValues:StringLike:\s*\n\s*dynamodb:LeadingKeys: \['REQ#\*'(, 'OBS#\*')?\]/, `${role}/${s.sid}`);
       }
     }
-    // RequestsTable is read-only for all three.
+    // RequestsTable is read-only, except the API's count of submitted responses on a commitment: that attribute only.
     for (const s of sts.filter((st) => /RequestsTable/.test(st.body))) {
+      if (role === 'ResponsesRole' && s.sid === 'CommitmentResponsesCount') {
+        assert.match(s.body, /Action: dynamodb:UpdateItem\s*\n/);
+        assert.match(s.body, /ForAllValues:StringEquals:\s*\n\s*dynamodb:Attributes: \[pk, sk, responses\]/);
+        assert.match(s.body, /'Null':\s*\n\s*dynamodb:Attributes: 'false'/);
+        continue;
+      }
       assert.doesNotMatch(s.body, /PutItem|UpdateItem|DeleteItem/, `${role}/${s.sid}`);
     }
+  }
+  // The API's extra reads and its audit entries.
+  const api = (sid: string) => roleStatements('ResponsesRole').find((st) => st.sid === sid)!.body;
+  const onTable = (table: string) => roleStatements('ResponsesRole').filter((st) => new RegExp(`!GetAtt ${table}\\.Arn`).test(st.body)).map((st) => st.sid);
+  assert.deepEqual(onTable('ProfileTable'), ['ProfileRead']);
+  assert.match(api('ProfileRead'), /Action: dynamodb:GetItem\s*\n/);
+  assert.deepEqual(onTable('ApplicationsTable'), ['ApplicationsRead']);
+  assert.match(api('ApplicationsRead'), /Action: dynamodb:Query\s*\n[\s\S]*dynamodb:LeadingKeys: \['USER#\*'\]/);
+  assert.deepEqual(onTable('AuthzTable'), ['AuthzAuditEntries']);
+  assert.match(api('AuthzAuditEntries'), /Action: dynamodb:PutItem\s*\n[\s\S]*dynamodb:LeadingKeys: \['AUDIT#\*'\][\s\S]*dynamodb:Attributes: \[pk, sk, at, actorSub, action, target, targetSub, before, after\]/);
+  for (const role of ['ObservationInspectRole', 'ResponsesSweepRole']) {
+    assert.doesNotMatch(roleStatements(role).map((st) => st.body).join('\n'), /ProfileTable|ApplicationsTable|AuthzTable/, role);
   }
   const indexes = (role: string) => roleStatements(role).flatMap((s) => [...s.body.matchAll(/(\w+Table)\.Arn\}\/index\/([\w-]+)/g)].map((m) => `${m[1]}/${m[2]}`));
   assert.deepEqual(indexes('ResponsesRole'), ['ResponsesTable/by-observer']);
@@ -263,6 +356,21 @@ test('the response roles reach their tables only in their partitions, without Sc
   assert.deepEqual(indexes('ResponsesSweepRole'), ['ResponsesTable/by-retention']);
   // Inspection only updates items (§8); it never puts or deletes.
   assert.doesNotMatch(roleStatements('ObservationInspectRole').map((s) => s.body).join('\n'), /PutItem|DeleteItem/);
+});
+
+test('account erasure (AuthRole) reaches responses only to delete, pseudonymize and release quota, and S3 only to delete under responses/', () => {
+  const auth = roleStatements('AuthRole');
+  const on = (re: RegExp) => auth.filter((st) => re.test(st.body)).map((st) => st.sid);
+  assert.deepEqual(on(/ResponsesTable/), ['ErasureResponses', 'ErasureResponsesByObserver', 'ErasureResponsesRewrite', 'ErasureResponseQuotas']);
+  const body = (sid: string) => auth.find((st) => st.sid === sid)!.body;
+  assert.match(body('ErasureResponses'), /Action: \[dynamodb:Query, dynamodb:DeleteItem\][\s\S]*dynamodb:LeadingKeys: \['REQ#\*', 'OBS#\*'\]/);
+  assert.match(body('ErasureResponsesByObserver'), /Action: dynamodb:Query\s*\n\s*Resource: !Sub \$\{ResponsesTable\.Arn\}\/index\/by-observer\n/);
+  assert.match(body('ErasureResponsesRewrite'), /Action: dynamodb:PartiQLUpdate[\s\S]*dynamodb:LeadingKeys: \['REQ#\*'\][\s\S]*dynamodb:Attributes: \[pk, sk, observerSub, observerName\][\s\S]*'Null':\s*\n\s*dynamodb:Attributes: 'false'/);
+  assert.match(body('ErasureResponseQuotas'), /Action: dynamodb:UpdateItem[\s\S]*dynamodb:LeadingKeys: \['OBS#\*'\][\s\S]*dynamodb:Attributes: \[pk, sk, usedBytes, storedBytes, reservedBytes\][\s\S]*'Null':\s*\n\s*dynamodb:Attributes: 'false'/);
+  assert.deepEqual(on(/\bs3:/), ['ErasureObservations']);
+  assert.match(body('ErasureObservations'), /Action: \[s3:DeleteObject, s3:AbortMultipartUpload\]\s*\n\s*Resource: !Sub arn:\$\{AWS::Partition\}:s3:::observatorygrid-observations-\$\{AWS::AccountId\}-\$\{AWS::Region\}\/responses\/\*\n/);
+  // No read of objects and no use of the observations key.
+  assert.doesNotMatch(auth.map((st) => st.body).join('\n'), /s3:GetObject|ObservationsKey/);
 });
 
 test('ResponsesTable: the design\'s keys and indexes, the data key, PITR, retained', () => {

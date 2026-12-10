@@ -7,6 +7,7 @@ import { DeleteContactCommand } from '@aws-sdk/client-sesv2';
 import { AdminDeleteUserCommand, AdminUserGlobalSignOutCommand } from '@aws-sdk/client-cognito-identity-provider';
 import { DeleteCommand, ExecuteStatementCommand, QueryCommand, type QueryCommandInput, UpdateCommand } from '@aws-sdk/lib-dynamodb';
 import type { DocClient } from './authz.ts';
+import { deleteResponse, obsPk, QUOTA_SK, RESP_PREFIX, targetOf, type PurgeDeps } from './response-files.ts';
 
 /** Anything with the SDK's `send`; stubbed in tests. */
 export interface Sender {
@@ -16,9 +17,13 @@ export interface Sender {
 export interface ErasureDeps {
   cognito: Sender;
   ses: Sender;
+  /** The observations bucket's objects (responses' files): deleted and multipart uploads aborted, nothing read. */
+  s3: Sender;
   db: DocClient;
   userPoolId: string;
   contactList: string;
+  /** The observations bucket. */
+  bucket: string;
   tables: {
     /** AuthTable: sessions, and the pending pseudonym of an erasure in progress. */
     auth: string;
@@ -32,6 +37,8 @@ export interface ErasureDeps {
     requests: string;
     /** InboxTable (contact messages, docs/design/contact-inbox.md §5). */
     inbox: string;
+    /** ResponsesTable (responses to science requests, their files and the observer's quota). */
+    responses: string;
   };
   /** Defaults to `deleted-user-<random UUID>`. */
   newPseudonym?: () => string;
@@ -64,6 +71,9 @@ const APPLICATIONS_BY_ID = 'by-id';
 const REQUESTS_BY_OWNER = 'by-owner';
 const REQUESTS_BY_OBSERVER = 'by-observer';
 const INBOX_BY_SENDER = 'by-sender';
+const RESPONSES_BY_OBSERVER = 'by-observer';
+/** What a submitted response names as its observer once they are erased (§8: their name is replaced). */
+export const ERASED_OBSERVER_NAME = 'A former observer';
 
 const isNamed = (err: unknown, name: string) => err instanceof Error && err.name === name;
 
@@ -409,6 +419,68 @@ const inbox: Eraser = {
   },
 };
 
+/**
+ * Responses to science requests (docs/design/request-responses.md §8, decision 4). As a researcher: the responses
+ * to the user's requests (found through by-owner, before the requests eraser deletes them) go entirely, files and
+ * all, and their observers' quotas get the space back. As an observer: responses not yet submitted are deleted with
+ * their files; submitted ones stay for the licensees, with observerSub and observerName pseudonymized (PartiQL
+ * UPDATE: never creates an item), with the audit entries' pseudonym. Then the observer's quota item. Runs before the
+ * audit pseudonymization, whose pseudonym it shares. Files are deleted by their recorded keys; nothing is read.
+ */
+const responses: Eraser = {
+  name: 'responses',
+  async erase({ sub }, deps) {
+    const { db, tables } = deps;
+    const files: PurgeDeps = { db, s3: deps.s3, table: tables.responses, bucket: deps.bucket };
+
+    const owned = await queryAll(db, {
+      TableName: tables.requests,
+      IndexName: REQUESTS_BY_OWNER,
+      KeyConditionExpression: '#o = :sub',
+      ExpressionAttributeNames: { '#o': 'ownerSub' },
+      ExpressionAttributeValues: { ':sub': sub },
+    });
+    for (const request of owned) {
+      if (request.ownerSub !== sub || typeof request.pk !== 'string' || !request.pk.startsWith('REQ#')) continue;
+      const answers = await queryAll(db, {
+        TableName: tables.responses,
+        KeyConditionExpression: 'pk = :pk AND begins_with(sk, :r)',
+        ExpressionAttributeValues: { ':pk': request.pk, ':r': RESP_PREFIX },
+        ConsistentRead: true,
+      });
+      for (const r of answers) await deleteResponse(files, targetOf(r), true);
+    }
+
+    const mine = await queryAll(db, {
+      TableName: tables.responses,
+      IndexName: RESPONSES_BY_OBSERVER,
+      KeyConditionExpression: '#o = :sub',
+      ExpressionAttributeNames: { '#o': 'observerSub' },
+      ExpressionAttributeValues: { ':sub': sub },
+    });
+    const pseudonym = lazyPseudonym(sub, deps);
+    for (const r of mine) {
+      if (r.observerSub !== sub || typeof r.sk !== 'string' || !r.sk.startsWith(RESP_PREFIX)) continue;
+      if (r.status === 'draft' || r.status === 'licensed') {
+        // Nothing was licensed (§9.1 clause 6): the response and its files go. The quota item goes below.
+        await deleteResponse(files, targetOf(r), false);
+        continue;
+      }
+      try {
+        await db.send(
+          new ExecuteStatementCommand({
+            Statement: `UPDATE "${tables.responses}" SET "observerSub" = ? SET "observerName" = ? WHERE "pk" = ? AND "sk" = ? AND "observerSub" = ?`,
+            Parameters: [await pseudonym(), ERASED_OBSERVER_NAME, r.pk, r.sk, sub],
+          }),
+        );
+      } catch (err) {
+        if (!isNamed(err, 'ConditionalCheckFailedException')) throw err;
+      }
+    }
+    await db.send(new DeleteCommand({ TableName: tables.responses, Key: { pk: obsPk(sub), sk: QUOTA_SK } }));
+  },
+};
+
 /** Marketing contact. Runs while the email is still known (the profile goes next). */
 const emailContact: Eraser = {
   name: 'email-contact',
@@ -570,6 +642,7 @@ export const ERASERS: readonly Eraser[] = Object.freeze([
   authzMetadata,
   reviewerDecisions,
   inbox,
+  responses,
   auditPseudonyms,
   emailContact,
   profile,

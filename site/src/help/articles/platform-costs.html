@@ -1,0 +1,34 @@
+<p>The <strong>Platform costs</strong> page shows what it costs to run ObservatoryGrid. Any signed-in user can see it. Everything on it comes from the AWS bill for the account that hosts the site, and nothing else.</p>
+
+<h2 id="source">Where the numbers come from</h2>
+<p>Once a day a scheduled job asks AWS Cost Explorer for the account's costs and saves a snapshot. The page only reads that snapshot, so it can be up to a day behind: <strong>Data as of</strong> at the top tells you when it was fetched. The account is used only for ObservatoryGrid, so everything billed to it counts, including the domain name and support. Amounts are in US dollars. Costs outside AWS (for example the email service or tools used by the volunteers) are not included.</p>
+
+<h2 id="estimated">Why this month is an estimate</h2>
+<p>AWS finalizes a month's bill only after the month ends, and late usage records can still change the figures. Until then the current month, and sometimes the month just ended, is marked <strong>estimate</strong>. Expect small changes from day to day; a finished month stops moving.</p>
+
+<h2 id="net-billed">Usage, credits and tax</h2>
+<p>Each table lists the <strong>usage</strong> cost of every service, with its share of the total. Services that are each under 1 % of the month's usage are grouped as <strong>Other</strong>. Below the usage total come separate lines:</p>
+<ul>
+  <li id="credits"><strong>Credits:</strong> money AWS takes off the bill, such as promotional credits. A credit is shown as a negative amount.</li>
+  <li><strong>Refunds</strong>, <strong>Tax</strong> and <strong>Support</strong>: shown when they apply.</li>
+  <li><strong>Net billed:</strong> usage plus all of these lines, which is what is actually charged for the month.</li>
+</ul>
+<p>The daily chart and its table show usage by service, so they don't include credits or tax.</p>
+
+<h2 id="services">What the common services do</h2>
+<ul>
+  <li><strong>AWS Lambda</strong> runs the API behind the site, and <strong>Amazon API Gateway</strong> receives the requests to it.</li>
+  <li><strong>Amazon DynamoDB</strong> stores the site's data.</li>
+  <li><strong>Amazon Cognito</strong> handles accounts and sign-in.</li>
+  <li><strong>Amazon CloudFront</strong> delivers the site to your browser, and <strong>Amazon S3</strong> stores its files.</li>
+  <li><strong>Amazon Route 53</strong> holds the domain name.</li>
+  <li><strong>AWS KMS</strong> keeps the encryption keys, and <strong>Secrets Manager</strong> keeps secrets.</li>
+  <li><strong>Amazon CloudWatch</strong> keeps logs and metrics, and <strong>EventBridge</strong> runs scheduled jobs.</li>
+  <li><strong>Amazon SES</strong> sends email, and <strong>AWS WAF</strong> blocks abusive requests.</li>
+  <li><strong>AWS Cost Explorer</strong> supplies this page's figures; it costs about a dollar a month.</li>
+</ul>
+<p>A service we don't describe is shown as "an AWS service used by the platform".</p>
+
+<h2 id="per-user">Per user and per 1,000 visits</h2>
+<p><strong>Per user</strong> is the month's net billed amount divided by the number of registered users when the figures were fetched. <strong>Per 1,000 visits</strong> is the net billed amount divided by that month's visits, times 1,000.</p>
+<p>Visits stand in for users because we don't count unique visitors (see <a data-help="your-data-and-privacy" href="/help/your-data-and-privacy">Your data and privacy</a>). A month with no users or no visits shows "—". Both figures include fixed costs, so they are high in a small month and fall as the site is used more.</p>

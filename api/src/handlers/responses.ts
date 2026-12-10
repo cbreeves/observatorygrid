@@ -1,10 +1,1062 @@
 // SPDX-License-Identifier: Apache-2.0
-// Responses to science requests (docs/design/request-responses.md §10). Placeholder until T-072:
-// the function, its role and the observations bucket exist (T-071), but it serves no route yet, so
-// every request it could receive is answered 404 by the middleware. Routes arrive behind the
-// `responses` flag with T-072.
-import type { Routes } from '../lib/middleware.ts';
-import { api } from '../lib/middleware.ts';
+// Responses to science requests (docs/design/request-responses.md §3–§5, §8, §10; amended by frame-analysis.md):
+// observers create a response to their own commitment, accept the Observation License, upload straight to S3 with
+// presigned URLs within their quotas, and submit; the request's owner lists submitted responses and marks them
+// received (no downloads: frame-analysis.md §2 decision 6); admins with requests:moderate remove a response's files
+// (audited). Every route is behind the `responses` flag. Comments and emails are T-073.
+//
+// Item layout: lib/response-files.ts. A response's id in the API is `<requestId>.<key>`, so every route finds its
+// item (pk REQ#<requestId>) without an index; `key` is the response's own id in its sk and S3 prefix.
+//
+// Quotas (§4, decision 6): starting an upload reserves the declared size in one transaction that also checks both
+// quotas (the observer's QUOTA item and the response's usedBytes) and writes the UPLOAD# item, so concurrent
+// starts cannot overshoot; completing settles it against HeadObject; aborting releases it.
+//
+// Access is decided in code: another observer's response, another researcher's request, or a response the owner
+// may not see yet answers 404, exactly like a missing one. Nothing here logs a key, a file name, a name or a note.
+import { randomUUID } from 'node:crypto';
+import {
+  CompleteMultipartUploadCommand, CreateMultipartUploadCommand, DeleteObjectCommand, HeadObjectCommand, ListPartsCommand,
+  PutObjectCommand, S3Client, UploadPartCommand,
+} from '@aws-sdk/client-s3';
+import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
+import { DeleteCommand, GetCommand, PutCommand, TransactWriteCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb';
+import type { APIGatewayProxyEventV2 } from 'aws-lambda';
+import { isCancelled, loadUser } from '../lib/applications.ts';
+import { auditPut, type DocClient, type TransactItem } from '../lib/authz.ts';
+import { config } from '../lib/config.ts';
+import { HttpError, json, type Result } from '../lib/http.ts';
+import { api, type AuthedRoute, type Principal, type Routes } from '../lib/middleware.ts';
+import {
+  commentPrefix, filePrefix, fileSk, itemsWithPrefix, obsPk, purgeFiles, QUOTA_SK, queryAll, releaseUpload, reqPk, RESP_PREFIX,
+  respSk, uploadPrefix, uploadSk, type PurgeDeps, type PurgeTarget, type Raw, type Sender,
+} from '../lib/response-files.ts';
+import { DetailedError, detailed, ID as REQUEST_ID, invalid, type StoredRequest } from '../lib/requests-store.ts';
+import { ddb } from '../lib/sessions.ts';
+import { count } from '../lib/usage.ts';
+import {
+  canSubmit, canTransition, checkFile, cleanText, isEditable, MAX_NOTE, MAX_PART_URLS_PER_CALL, OBSERVER_QUOTA_BYTES,
+  PRESIGN_SECONDS, RESPONSE_MODES, RESPONSE_QUOTA_BYTES, responseKey, uploadPlan, validateLinks, validateUpload,
+  type FileCategory, type Inspection, type ResponseMode, type ResponseNight, type ResponseStatus,
+} from '../../../shared/responses/index.ts';
+import { OBSERVATION_LICENSE } from '../../../shared/legal/observationLicense.ts';
 
-export const routes: Routes = {};
+// ------------------------------------------------------------ dependencies
+
+export interface ResponsesDeps {
+  db: DocClient;
+  tables: {
+    responses: string;
+    /** Read-only, except a commitment's `responses` count on submit. */
+    requests: string;
+    /** Display names (read-only): the researcher named in the license. */
+    profile: string;
+    /** Researcher applications (read-only): the institution named in the license. */
+    applications: string;
+    /** Moderation is audited (authorization.md §5): the entry only. */
+    authz: string;
+  };
+  s3: Sender;
+  /** Presigns a PUT or UploadPart for `expiresIn` seconds, signing `signableHeaders` (content-length). */
+  presign: (command: PutObjectCommand | UploadPartCommand, options: { expiresIn: number; signableHeaders: Set<string> }) => Promise<string>;
+  bucket: string;
+  /** Milliseconds; Date.now in production. */
+  clock: () => number;
+  newId: () => string;
+}
+
+const OBSERVER = 'observer';
+const REQUESTS_CREATE = 'requests:create';
+const REQUESTS_MODERATE = 'requests:moderate';
+const COMMIT_PREFIX = 'COMMIT#';
+const META_SK = 'META';
+/** A moderation reason's length, as for unpublishing a request. */
+const MAX_REASON = 500;
+/** What the license names when the researcher has no name in their profile. */
+export const UNNAMED_RESEARCHER = 'The researcher who published the request';
+/** Request states an observer may respond in: a closed or expired request still takes what was observed. */
+const RESPONDABLE: readonly string[] = ['published', 'closed', 'expired'];
+
+// ------------------------------------------------------------ stored items
+
+export interface StoredResponse {
+  pk: string;
+  sk: string;
+  id: string;
+  requestId: string;
+  observerSub: string;
+  observerName: string;
+  night: ResponseNight;
+  trainSummary: unknown;
+  siteRegion?: { lat: number; lon: number };
+  mode: ResponseMode;
+  license?: { version: string; acceptedAt: string; grantees: { researcherName: string; institution?: string } };
+  note: string;
+  externalLinks: { label: string; url: string }[];
+  status: ResponseStatus;
+  receivedAt?: string;
+  removal?: { reason: string; at: string };
+  bytes: number;
+  fileCount: number;
+  reservedBytes: number;
+  uploads: number;
+  usedBytes: number;
+  retainUntil?: string;
+  createdAt: string;
+  updatedAt: string;
+  submittedAt?: string;
+}
+
+interface StoredFile {
+  pk: string;
+  sk: string;
+  id: string;
+  responseId: string;
+  category: string;
+  group: string;
+  master?: boolean;
+  name: string;
+  bytes: number;
+  s3Key: string;
+  uploadedAt: string;
+  inspection?: Inspection;
+}
+
+interface StoredUpload {
+  pk: string;
+  sk: string;
+  id: string;
+  responseId: string;
+  fileId: string;
+  category: string;
+  group: string;
+  master: boolean;
+  name: string;
+  bytes: number;
+  s3Key: string;
+  kind: 'put' | 'multipart';
+  s3UploadId?: string;
+  partBytes?: number;
+  parts?: number;
+  /** No observerSub: only response items carry it, so by-observer stays sparse (api.yaml ResponsesTable). */
+  createdAt: string;
+}
+
+// ------------------------------------------------------------ errors and small helpers
+
+const notFound = () => new HttpError(404, 'not_found', 'No such response.');
+const conflict = () => new HttpError(409, 'conflict', 'This response changed meanwhile. Reload it and try again.');
+const frozen = () => new HttpError(409, 'frozen', 'This response has been submitted: its files can no longer change.');
+const forbidden = () => new HttpError(403, 'forbidden', 'You do not have permission to do that.');
+const plain = <T>(value: T): T => JSON.parse(JSON.stringify(value)) as T;
+const now = (deps: ResponsesDeps) => new Date(deps.clock()).toISOString();
+const UUID = REQUEST_ID;
+const isNamed = (err: unknown, ...names: string[]) => err instanceof Error && names.includes(err.name);
+
+/** `<requestId>.<key>`: both plain UUIDs. Anything else is 404. */
+export function parseResponseId(raw: string | undefined): { requestId: string; key: string } {
+  const [requestId = '', key = '', ...rest] = (raw ?? '').split('.');
+  if (rest.length || !UUID.test(requestId) || !UUID.test(key)) throw notFound();
+  return { requestId, key };
+}
+
+export const responseIdOf = (r: Pick<StoredResponse, 'requestId' | 'id'>) => `${r.requestId}.${r.id}`;
+const purgeDeps = (deps: ResponsesDeps): PurgeDeps => ({ db: deps.db as unknown as Sender, s3: deps.s3, table: deps.tables.responses, bucket: deps.bucket });
+const targetOf = (r: StoredResponse): PurgeTarget => ({ requestId: r.requestId, key: r.id, observerSub: r.observerSub });
+
+async function getItem(deps: ResponsesDeps, table: string, key: Raw): Promise<Raw | undefined> {
+  const out = (await deps.db.send(new GetCommand({ TableName: table, Key: key, ConsistentRead: true }))) as { Item?: Raw };
+  return out.Item;
+}
+
+async function getResponse(deps: ResponsesDeps, requestId: string, key: string): Promise<StoredResponse | undefined> {
+  return (await getItem(deps, deps.tables.responses, { pk: reqPk(requestId), sk: respSk(key) })) as StoredResponse | undefined;
+}
+
+async function getRequest(deps: ResponsesDeps, requestId: string): Promise<StoredRequest | undefined> {
+  return (await getItem(deps, deps.tables.requests, { pk: reqPk(requestId), sk: META_SK })) as StoredRequest | undefined;
+}
+
+/** The caller's own response (observer permission and observerSub); anyone else's is 404. */
+async function loadOwn(deps: ResponsesDeps, principal: Principal, id: string | undefined): Promise<StoredResponse> {
+  const { requestId, key } = parseResponseId(id);
+  const r = await getResponse(deps, requestId, key);
+  if (!r || r.observerSub !== principal.sub) throw notFound();
+  return r;
+}
+
+/** Before submit, files and details may change; afterwards the response is frozen. */
+function assertEditable(r: StoredResponse): void {
+  if (!isEditable(r.status)) throw frozen();
+}
+
+/** Uploads need the license (§3) and an unsubmitted response. */
+function assertUploadable(r: StoredResponse): void {
+  if (r.status === 'draft') throw new HttpError(409, 'license_required', 'Accept the Observation License before uploading.');
+  assertEditable(r);
+}
+
+async function transact(deps: ResponsesDeps, items: TransactItem[]): Promise<void> {
+  await deps.db.send(new TransactWriteCommand({ TransactItems: items }));
+}
+
+async function displayNameOf(deps: ResponsesDeps, sub: string): Promise<string | undefined> {
+  const out = (await deps.db.send(new GetCommand({ TableName: deps.tables.profile, Key: { sub } }))) as { Item?: Raw };
+  const name = [out.Item?.givenName, out.Item?.familyName].filter((n) => typeof n === 'string' && n.trim()).map((n) => String(n).trim()).join(' ');
+  return name || undefined;
+}
+
+// ------------------------------------------------------------ views
+
+/** A file as both parties see it: no S3 key, never a URL; the inspection and its warnings (§6). */
+function fileView(f: StoredFile, request: StoredRequest | undefined, r: StoredResponse): Raw {
+  const warnings = request
+    ? checkFile({ category: f.category as FileCategory, inspection: f.inspection }, { request: request.data, night: r.night, lonDeg: r.siteRegion?.lon })
+    : [];
+  return plain({
+    id: f.id, category: f.category, group: f.group, master: f.master || undefined, name: f.name, bytes: f.bytes,
+    uploadedAt: f.uploadedAt, inspection: f.inspection, warnings,
+  });
+}
+
+/** What both parties see of a response. Never the observer's sub. */
+function sharedView(r: StoredResponse): Raw {
+  return plain({
+    id: responseIdOf(r), requestId: r.requestId, observerName: r.observerName, night: r.night, trainSummary: r.trainSummary,
+    siteRegion: r.siteRegion, mode: r.mode, license: r.license, note: r.note, externalLinks: r.externalLinks,
+    status: r.status, receivedAt: r.receivedAt, removal: r.removal, bytes: r.bytes, fileCount: r.fileCount,
+    retainUntil: r.retainUntil, createdAt: r.createdAt, updatedAt: r.updatedAt, submittedAt: r.submittedAt,
+  });
+}
+
+/** The observer's own view adds what is in progress. */
+const ownerView = (r: StoredResponse): Raw => ({ ...sharedView(r), uploadsInProgress: r.uploads, reservedBytes: r.reservedBytes });
+
+/** The request owner's view (§5): submitted responses only. */
+const researcherView = sharedView;
+
+/** The request owner sees a response once submitted (a draft removed by moderation never was). */
+const visibleToResearcher = (r: StoredResponse) => r.submittedAt !== undefined && !isEditable(r.status);
+
+async function filesOf(deps: ResponsesDeps, r: StoredResponse): Promise<StoredFile[]> {
+  const files = (await itemsWithPrefix(purgeDeps(deps), r.requestId, filePrefix(r.id))) as unknown as StoredFile[];
+  return files.sort((a, b) => a.category.localeCompare(b.category) || a.group.localeCompare(b.group) || a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
+}
+
+async function uploadsOf(deps: ResponsesDeps, r: StoredResponse): Promise<StoredUpload[]> {
+  return (await itemsWithPrefix(purgeDeps(deps), r.requestId, uploadPrefix(r.id))) as unknown as StoredUpload[];
+}
+
+const uploadView = (u: StoredUpload): Raw =>
+  plain({ id: u.id, fileId: u.fileId, category: u.category, group: u.group, name: u.name, bytes: u.bytes, kind: u.kind, partBytes: u.partBytes, parts: u.parts, createdAt: u.createdAt });
+
+// ------------------------------------------------------------ create
+
+function readNight(request: StoredRequest, raw: unknown): ResponseNight {
+  const n = (raw ?? {}) as Raw;
+  if (typeof raw === 'object' && raw !== null && !Array.isArray(raw)) {
+    if (n.kind === 'date' && typeof n.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(n.date)) {
+      const ms = Date.parse(`${n.date}T00:00:00Z`);
+      if (Number.isFinite(ms) && new Date(ms).toISOString().slice(0, 10) === n.date) return { kind: 'date', date: n.date };
+    }
+    if (n.kind === 'window' && Number.isInteger(n.index) && request.data.time.mode === 'windows') {
+      const index = n.index as number;
+      if (index >= 0 && index < request.data.time.windows.length) return { kind: 'window', index };
+    }
+  }
+  throw invalid({ night: 'invalid' });
+}
+
+function readMode(raw: unknown): ResponseMode {
+  if (typeof raw === 'string' && (RESPONSE_MODES as readonly string[]).includes(raw)) return raw as ResponseMode;
+  throw invalid({ mode: 'invalid' });
+}
+
+/** A new response to the caller's own commitment (committed or needs-recheck; not withdrawn). */
+async function create(deps: ResponsesDeps, principal: Principal, requestId: string | undefined, body: Raw): Promise<Result> {
+  if (!requestId || !UUID.test(requestId)) throw new HttpError(404, 'not_found', 'No such request.');
+  const request = await getRequest(deps, requestId);
+  const commitment = request && (await getItem(deps, deps.tables.requests, { pk: reqPk(requestId), sk: COMMIT_PREFIX + principal.sub }));
+  if (!request || !commitment || commitment.status === 'withdrawn') {
+    throw new HttpError(404, 'not_found', 'You have no commitment to this request.');
+  }
+  if (!RESPONDABLE.includes(request.status)) throw new HttpError(409, 'not_open', 'This request no longer takes responses.');
+  const night = readNight(request, body.night);
+  const mode = readMode(body.mode);
+  for (const k of Object.keys(body)) if (!['night', 'mode'].includes(k)) throw invalid({ [k]: 'unknown' });
+
+  const key = deps.newId();
+  const iso = now(deps);
+  const item: StoredResponse = {
+    pk: reqPk(requestId),
+    sk: respSk(key),
+    id: key,
+    requestId,
+    observerSub: principal.sub,
+    observerName: typeof commitment.displayName === 'string' && commitment.displayName ? commitment.displayName : 'An observer',
+    night,
+    trainSummary: commitment.summary,
+    siteRegion: commitment.location as StoredResponse['siteRegion'],
+    mode,
+    note: '',
+    externalLinks: [],
+    status: 'draft',
+    bytes: 0,
+    fileCount: 0,
+    reservedBytes: 0,
+    uploads: 0,
+    usedBytes: 0,
+    createdAt: iso,
+    updatedAt: iso,
+  };
+  await deps.db.send(new PutCommand({ TableName: deps.tables.responses, Item: plain(item) as unknown as Raw, ConditionExpression: 'attribute_not_exists(pk)' }));
+  count('event', 'responses.created');
+  return json(201, { response: ownerView(item) });
+}
+
+// ------------------------------------------------------------ read
+
+/** "My responses" (by-observer), newest first, each with its request's title. */
+async function listMine(deps: ResponsesDeps, principal: Principal): Promise<Result> {
+  const mine = (await queryAll(deps.db as unknown as Sender, {
+    TableName: deps.tables.responses,
+    IndexName: 'by-observer',
+    KeyConditionExpression: '#o = :sub',
+    ExpressionAttributeNames: { '#o': 'observerSub' },
+    ExpressionAttributeValues: { ':sub': principal.sub },
+    ScanIndexForward: false,
+  })) as unknown as StoredResponse[];
+  const titles = new Map<string, string | null>();
+  const out: Raw[] = [];
+  for (const r of mine) {
+    if (r.observerSub !== principal.sub || !String(r.sk).startsWith(RESP_PREFIX)) continue;
+    if (!titles.has(r.requestId)) titles.set(r.requestId, (await getRequest(deps, r.requestId))?.data.title ?? null);
+    out.push({ ...ownerView(r), request: { id: r.requestId, title: titles.get(r.requestId) } });
+  }
+  return json(200, { responses: out });
+}
+
+/**
+ * GET /api/responses/{id}, for both parties: the observer who owns it (any status, with uploads in progress), or
+ * the request's owner once it is submitted. Anyone else: 404 (403 without either permission).
+ */
+async function getOne(deps: ResponsesDeps, principal: Principal, id: string | undefined): Promise<Result> {
+  if (!principal.has(OBSERVER) && !principal.has(REQUESTS_CREATE)) throw forbidden();
+  const { requestId, key } = parseResponseId(id);
+  const r = await getResponse(deps, requestId, key);
+  if (!r) throw notFound();
+  if (principal.has(OBSERVER) && r.observerSub === principal.sub) {
+    const request = await getRequest(deps, r.requestId);
+    const [files, uploads] = await Promise.all([filesOf(deps, r), uploadsOf(deps, r)]);
+    return json(200, {
+      response: ownerView(r),
+      files: files.map((f) => fileView(f, request, r)),
+      uploads: uploads.map(uploadView),
+      submit: isEditable(r.status) ? canSubmitNow(r, files) : null,
+      request: request ? { id: request.id, title: request.data.title, status: request.status } : null,
+    });
+  }
+  if (principal.has(REQUESTS_CREATE) && visibleToResearcher(r)) {
+    const request = await getRequest(deps, r.requestId);
+    if (request && request.ownerSub === principal.sub) {
+      const files = await filesOf(deps, r);
+      return json(200, { response: researcherView(r), files: files.map((f) => fileView(f, request, r)) });
+    }
+  }
+  throw notFound();
+}
+
+/** The request's owner (requests:create): its submitted responses (§5). Another researcher's request is 404. */
+async function listForRequest(deps: ResponsesDeps, principal: Principal, requestId: string | undefined): Promise<Result> {
+  if (!requestId || !UUID.test(requestId)) throw new HttpError(404, 'not_found', 'No such request.');
+  const request = await getRequest(deps, requestId);
+  if (!request || request.ownerSub !== principal.sub) throw new HttpError(404, 'not_found', 'No such request.');
+  const all = (await itemsWithPrefix(purgeDeps(deps), requestId, RESP_PREFIX)) as unknown as StoredResponse[];
+  const shown = all.filter(visibleToResearcher).sort((a, b) => String(a.submittedAt).localeCompare(String(b.submittedAt)) || a.id.localeCompare(b.id));
+  return json(200, { responses: shown.map(researcherView) });
+}
+
+// ------------------------------------------------------------ update and delete (before submit)
+
+async function update(deps: ResponsesDeps, principal: Principal, id: string | undefined, body: Raw): Promise<Result> {
+  let r = await loadOwn(deps, principal, id);
+  assertEditable(r);
+  for (const k of Object.keys(body)) if (!['note', 'externalLinks', 'mode', 'confirm'].includes(k)) throw invalid({ [k]: 'unknown' });
+  const sets: string[] = ['updatedAt = :at'];
+  const values: Raw = { ':at': now(deps) };
+  if (body.note !== undefined) {
+    const note = cleanText(body.note, MAX_NOTE, false);
+    if (!note.ok) throw invalid({ note: note.errors.text ?? 'invalid' });
+    sets.push('note = :note');
+    values[':note'] = note.value;
+  }
+  if (body.externalLinks !== undefined) {
+    const links = validateLinks(body.externalLinks);
+    if (!links.ok) throw invalid(links.errors);
+    sets.push('externalLinks = :links');
+    values[':links'] = links.value;
+  }
+  let deleted = 0;
+  if (body.mode !== undefined && readMode(body.mode) !== r.mode) {
+    // Switching deletes every uploaded file (§3), once confirmed; never while an upload is in progress.
+    if (r.uploads > 0) throw new HttpError(409, 'uploads_in_progress', 'Finish or cancel the uploads in progress first.');
+    if (r.fileCount > 0 && body.confirm !== true) {
+      throw new DetailedError(409, 'confirm_required', 'Switching how you upload deletes the files uploaded so far. Confirm to continue.', { files: r.fileCount });
+    }
+    deleted = (await purgeFiles(purgeDeps(deps), targetOf(r), { quota: true, response: true })).files;
+    sets.push('#m = :mode');
+    values[':mode'] = body.mode;
+  }
+  const condition = ['#s IN (:draft, :licensed)', '#m = :was', 'uploads = :zero'];
+  if (values[':mode'] !== undefined) condition.push('fileCount = :zero');
+  try {
+    await deps.db.send(
+      new UpdateCommand({
+        TableName: deps.tables.responses,
+        Key: { pk: r.pk, sk: r.sk },
+        UpdateExpression: `SET ${sets.join(', ')}`,
+        ConditionExpression: condition.join(' AND '),
+        ExpressionAttributeNames: { '#s': 'status', '#m': 'mode' },
+        ExpressionAttributeValues: { ...values, ':draft': 'draft', ':licensed': 'licensed', ':was': r.mode, ':zero': 0 },
+      }),
+    );
+  } catch (err) {
+    if (isCancelled(err)) throw conflict();
+    throw err;
+  }
+  r = (await getResponse(deps, r.requestId, r.id)) ?? r;
+  if (deleted) count('event', 'responses.mode-switched');
+  return json(200, { response: ownerView(r), deletedFiles: deleted });
+}
+
+/** Deletes an unsubmitted response: reservations, files, comments, then the item (§11 decision 6: nothing licensed). */
+async function remove(deps: ResponsesDeps, principal: Principal, id: string | undefined): Promise<Result> {
+  const r = await loadOwn(deps, principal, id);
+  assertEditable(r);
+  const pd = purgeDeps(deps);
+  await purgeFiles(pd, targetOf(r), { quota: true, response: true });
+  try {
+    await deps.db.send(
+      new DeleteCommand({
+        TableName: deps.tables.responses,
+        Key: { pk: r.pk, sk: r.sk },
+        ConditionExpression: '#s IN (:draft, :licensed) AND uploads = :zero AND fileCount = :zero',
+        ExpressionAttributeNames: { '#s': 'status' },
+        ExpressionAttributeValues: { ':draft': 'draft', ':licensed': 'licensed', ':zero': 0 },
+      }),
+    );
+  } catch (err) {
+    if (isCancelled(err)) throw conflict();
+    throw err;
+  }
+  // Comments last (T-073 writes them); the response is already gone, so none can be added.
+  for (const c of await itemsWithPrefix(pd, r.requestId, commentPrefix(r.id))) {
+    await deps.db.send(new DeleteCommand({ TableName: deps.tables.responses, Key: { pk: c.pk, sk: c.sk } }));
+  }
+  count('event', 'responses.deleted');
+  return json(200, { deleted: true });
+}
+
+// ------------------------------------------------------------ license (§3, §9)
+
+/** The researcher and the institution of their approved application, as named when the license is accepted. */
+async function grantees(deps: ResponsesDeps, ownerSub: string): Promise<{ researcherName: string; institution?: string }> {
+  const researcherName = (await displayNameOf(deps, ownerSub)) ?? UNNAMED_RESEARCHER;
+  const { apps } = await loadUser(deps.db, deps.tables.applications, ownerSub);
+  const approved = apps.filter((a) => a.status === 'approved').sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0];
+  const institution = approved?.form.institutionKind === 'independent' ? undefined : approved?.form.institution?.trim() || undefined;
+  return institution ? { researcherName, institution } : { researcherName };
+}
+
+async function acceptLicense(deps: ResponsesDeps, principal: Principal, id: string | undefined, body: Raw): Promise<Result> {
+  const r = await loadOwn(deps, principal, id);
+  if (r.license || r.status !== 'draft') {
+    if (!isEditable(r.status)) throw frozen();
+    throw new HttpError(409, 'already_licensed', 'The license for this response was already accepted.');
+  }
+  if (body.version !== OBSERVATION_LICENSE.version) {
+    throw new DetailedError(409, 'license_version', 'The Observation License has changed. Read the current version and accept it.', {
+      version: OBSERVATION_LICENSE.version,
+    });
+  }
+  const request = await getRequest(deps, r.requestId);
+  if (!request) throw notFound();
+  const license = { version: OBSERVATION_LICENSE.version, acceptedAt: now(deps), grantees: await grantees(deps, request.ownerSub) };
+  try {
+    await deps.db.send(
+      new UpdateCommand({
+        TableName: deps.tables.responses,
+        Key: { pk: r.pk, sk: r.sk },
+        UpdateExpression: 'SET license = :l, #s = :licensed, updatedAt = :at',
+        ConditionExpression: '#s = :draft AND attribute_not_exists(license)',
+        ExpressionAttributeNames: { '#s': 'status' },
+        ExpressionAttributeValues: { ':l': license, ':licensed': 'licensed', ':draft': 'draft', ':at': license.acceptedAt },
+      }),
+    );
+  } catch (err) {
+    if (isCancelled(err)) throw conflict();
+    throw err;
+  }
+  count('event', 'responses.licensed');
+  return json(200, { response: ownerView({ ...r, license, status: 'licensed', updatedAt: license.acceptedAt }) });
+}
+
+// ------------------------------------------------------------ uploads (§4)
+
+export const quotaError = (which: 'observer' | 'response') =>
+  which === 'observer'
+    ? new HttpError(409, 'quota', 'This upload would take you past the 1 TB you can store. Delete files from responses you have not submitted.')
+    : new HttpError(409, 'response_quota', 'This upload would take the response past 200 GB.');
+
+/** The size of part `n` (1-based) of a multipart upload: 64 MiB, the last one the rest. */
+export function partLength(u: Pick<StoredUpload, 'bytes' | 'partBytes' | 'parts'>, n: number): number {
+  const size = u.partBytes ?? 0;
+  return n < (u.parts ?? 0) ? size : u.bytes - size * ((u.parts ?? 1) - 1);
+}
+
+/**
+ * Reserves the declared size against both quotas and records the upload, in one transaction (§4): the observer's
+ * QUOTA (created on first use) must stay within 1 TB, the response within 200 GB; it must still be licensed and in
+ * the same mode, and a zip response takes one file.
+ */
+async function reserve(deps: ResponsesDeps, r: StoredResponse, upload: StoredUpload): Promise<void> {
+  const b = upload.bytes;
+  const responseCondition = ['#s = :licensed', '#m = :mode', 'usedBytes <= :room'];
+  if (r.mode === 'zip') responseCondition.push('fileCount = :zero', 'uploads = :zero');
+  try {
+    await transact(deps, [
+      {
+        Update: {
+          TableName: deps.tables.responses,
+          Key: { pk: obsPk(r.observerSub), sk: QUOTA_SK },
+          UpdateExpression:
+            'SET usedBytes = if_not_exists(usedBytes, :zero) + :b, reservedBytes = if_not_exists(reservedBytes, :zero) + :b, storedBytes = if_not_exists(storedBytes, :zero)',
+          ConditionExpression: 'attribute_not_exists(usedBytes) OR usedBytes <= :room',
+          ExpressionAttributeValues: { ':b': b, ':zero': 0, ':room': OBSERVER_QUOTA_BYTES - b },
+        },
+      },
+      {
+        Update: {
+          TableName: deps.tables.responses,
+          Key: { pk: r.pk, sk: r.sk },
+          UpdateExpression: 'SET usedBytes = usedBytes + :b, reservedBytes = reservedBytes + :b, uploads = uploads + :one, updatedAt = :at',
+          ConditionExpression: responseCondition.join(' AND '),
+          ExpressionAttributeNames: { '#s': 'status', '#m': 'mode' },
+          ExpressionAttributeValues: {
+            ':b': b, ':one': 1, ':at': upload.createdAt, ':licensed': 'licensed', ':mode': r.mode, ':room': RESPONSE_QUOTA_BYTES - b,
+            ...(r.mode === 'zip' ? { ':zero': 0 } : {}),
+          },
+        },
+      },
+      { Put: { TableName: deps.tables.responses, Item: plain(upload) as unknown as Raw, ConditionExpression: 'attribute_not_exists(pk)' } },
+    ]);
+  } catch (err) {
+    if (!isCancelled(err)) throw err;
+    // Which condition failed: read both again and say why.
+    const quota = await getItem(deps, deps.tables.responses, { pk: obsPk(r.observerSub), sk: QUOTA_SK });
+    if (quota && Number(quota.usedBytes ?? 0) + b > OBSERVER_QUOTA_BYTES) throw quotaError('observer');
+    const fresh = await getResponse(deps, r.requestId, r.id);
+    if (!fresh) throw notFound();
+    if (fresh.status !== 'licensed' || fresh.mode !== r.mode) throw conflict();
+    if (fresh.usedBytes + b > RESPONSE_QUOTA_BYTES) throw quotaError('response');
+    if (r.mode === 'zip' && (fresh.fileCount > 0 || fresh.uploads > 0)) throw zipOne();
+    throw conflict();
+  }
+}
+
+const zipOne = () => new HttpError(409, 'zip_one_file', 'A zip response holds one file. Delete it (or cancel its upload) first.');
+
+/** A presigned single PUT, signed with the exact Content-Length (§4). */
+async function putUrl(deps: ResponsesDeps, u: StoredUpload): Promise<string> {
+  return deps.presign(new PutObjectCommand({ Bucket: deps.bucket, Key: u.s3Key, ContentLength: u.bytes }), {
+    expiresIn: PRESIGN_SECONDS,
+    signableHeaders: new Set(['content-length']),
+  });
+}
+
+async function startUpload(deps: ResponsesDeps, principal: Principal, id: string | undefined, body: Raw): Promise<Result> {
+  const r = await loadOwn(deps, principal, id);
+  assertUploadable(r);
+  const checked = validateUpload(r.mode, {
+    category: String(body.category ?? ''), group: String(body.group ?? ''), name: String(body.name ?? ''),
+    bytes: body.bytes as number, master: body.master === true,
+  });
+  if (!checked.ok) throw invalid(checked.errors);
+  const v = checked.value;
+  if (r.mode === 'zip' && (r.fileCount > 0 || r.uploads > 0)) throw zipOne();
+  if (r.usedBytes + v.bytes > RESPONSE_QUOTA_BYTES) throw quotaError('response');
+
+  const plan = uploadPlan(v.bytes, v.format);
+  const fileId = deps.newId();
+  const upload: StoredUpload = {
+    pk: r.pk,
+    sk: uploadSk(r.id, ''),
+    id: deps.newId(),
+    responseId: r.id,
+    fileId,
+    category: v.category,
+    group: v.group,
+    master: v.master,
+    name: v.name,
+    bytes: v.bytes,
+    s3Key: responseKey(r.requestId, r.id, v.category, v.group, fileId, v.name),
+    kind: plan.kind,
+    ...(plan.kind === 'multipart' ? { partBytes: plan.partBytes, parts: plan.parts } : {}),
+    createdAt: now(deps),
+  };
+  upload.sk = uploadSk(r.id, upload.id);
+  await reserve(deps, r, upload);
+
+  try {
+    if (plan.kind === 'multipart') {
+      const out = (await deps.s3.send(new CreateMultipartUploadCommand({ Bucket: deps.bucket, Key: upload.s3Key }))) as { UploadId?: string };
+      if (!out.UploadId) throw new Error('S3 returned no upload id');
+      upload.s3UploadId = out.UploadId;
+      await deps.db.send(
+        new UpdateCommand({
+          TableName: deps.tables.responses,
+          Key: { pk: upload.pk, sk: upload.sk },
+          UpdateExpression: 'SET s3UploadId = :u',
+          ConditionExpression: 'attribute_exists(pk)',
+          ExpressionAttributeValues: { ':u': out.UploadId },
+        }),
+      );
+      count('event', 'responses.upload-started', 'multipart');
+      return json(201, { upload: { ...uploadView(upload), expiresInSeconds: PRESIGN_SECONDS } });
+    }
+    const url = await putUrl(deps, upload);
+    count('event', 'responses.upload-started', 'put');
+    return json(201, { upload: { ...uploadView(upload), url, method: 'PUT', headers: { 'Content-Length': String(upload.bytes) }, expiresInSeconds: PRESIGN_SECONDS } });
+  } catch (err) {
+    // The reservation must not outlive a failed start.
+    await releaseUpload(purgeDeps(deps), targetOf(r), upload as unknown as Raw, { quota: true, response: true });
+    throw err;
+  }
+}
+
+async function loadUpload(deps: ResponsesDeps, r: StoredResponse, uploadId: string | undefined): Promise<StoredUpload> {
+  if (!uploadId || !UUID.test(uploadId)) throw new HttpError(404, 'not_found', 'No such upload.');
+  const u = (await getItem(deps, deps.tables.responses, { pk: r.pk, sk: uploadSk(r.id, uploadId) })) as StoredUpload | undefined;
+  if (!u) throw new HttpError(404, 'not_found', 'No such upload.');
+  return u;
+}
+
+const multipartOnly = () => new HttpError(409, 'not_multipart', 'This upload is a single PUT; it has no parts.');
+
+/** Presigned part URLs (§4): at most 100 per call, each signed with its exact length. */
+async function partUrls(deps: ResponsesDeps, principal: Principal, id: string | undefined, uploadId: string | undefined, body: Raw): Promise<Result> {
+  const r = await loadOwn(deps, principal, id);
+  assertUploadable(r);
+  const u = await loadUpload(deps, r, uploadId);
+  if (u.kind !== 'multipart' || !u.s3UploadId) throw multipartOnly();
+  const raw = body.partNumbers;
+  if (!Array.isArray(raw) || raw.length === 0 || raw.length > MAX_PART_URLS_PER_CALL) throw invalid({ partNumbers: 'invalid' });
+  const numbers = [...new Set(raw)];
+  if (numbers.some((n) => !Number.isInteger(n) || (n as number) < 1 || (n as number) > (u.parts ?? 0))) throw invalid({ partNumbers: 'out_of_range' });
+  const parts: Raw[] = [];
+  for (const n of numbers as number[]) {
+    const url = await deps.presign(
+      new UploadPartCommand({ Bucket: deps.bucket, Key: u.s3Key, UploadId: u.s3UploadId, PartNumber: n, ContentLength: partLength(u, n) }),
+      { expiresIn: PRESIGN_SECONDS, signableHeaders: new Set(['content-length']) },
+    );
+    parts.push({ partNumber: n, url, bytes: partLength(u, n) });
+  }
+  return json(200, { parts, expiresInSeconds: PRESIGN_SECONDS });
+}
+
+/** The parts S3 already has (resuming after a dropped connection). */
+async function listParts(deps: ResponsesDeps, principal: Principal, id: string | undefined, uploadId: string | undefined): Promise<Result> {
+  const r = await loadOwn(deps, principal, id);
+  const u = await loadUpload(deps, r, uploadId);
+  if (u.kind !== 'multipart' || !u.s3UploadId) throw multipartOnly();
+  const parts: Raw[] = [];
+  let marker: string | undefined;
+  for (;;) {
+    const out = (await deps.s3.send(
+      new ListPartsCommand({ Bucket: deps.bucket, Key: u.s3Key, UploadId: u.s3UploadId, PartNumberMarker: marker }),
+    )) as { Parts?: { PartNumber?: number; ETag?: string; Size?: number }[]; IsTruncated?: boolean; NextPartNumberMarker?: string };
+    for (const p of out.Parts ?? []) parts.push({ partNumber: p.PartNumber, etag: p.ETag, bytes: p.Size });
+    if (!out.IsTruncated || !out.NextPartNumberMarker) break;
+    marker = out.NextPartNumberMarker;
+  }
+  return json(200, { parts, partBytes: u.partBytes, totalParts: u.parts });
+}
+
+function readParts(u: StoredUpload, raw: unknown): { PartNumber: number; ETag: string }[] {
+  if (!Array.isArray(raw) || raw.length !== u.parts) throw invalid({ parts: 'every_part_required' });
+  const parts = raw.map((p: unknown) => {
+    const part = (p ?? {}) as Raw;
+    if (!Number.isInteger(part.partNumber) || typeof part.etag !== 'string' || !part.etag || part.etag.length > 200) throw invalid({ parts: 'invalid' });
+    return { PartNumber: part.partNumber as number, ETag: part.etag };
+  });
+  parts.sort((a, b) => a.PartNumber - b.PartNumber);
+  if (parts.some((p, i) => p.PartNumber !== i + 1)) throw invalid({ parts: 'every_part_required' });
+  return parts;
+}
+
+/** The object's size on S3, or undefined when there is none yet. */
+async function sizeOnS3(deps: ResponsesDeps, key: string): Promise<number | undefined> {
+  try {
+    const head = (await deps.s3.send(new HeadObjectCommand({ Bucket: deps.bucket, Key: key }))) as { ContentLength?: number };
+    return Number(head.ContentLength ?? 0);
+  } catch (err) {
+    if (isNamed(err, 'NotFound', 'NoSuchKey')) return undefined;
+    throw err;
+  }
+}
+
+/**
+ * Completes an upload (§4): for a multipart one, asks S3 to assemble the parts; then reads the real size. An object
+ * larger than declared is deleted and refused; otherwise the reservation is settled into a file, in one
+ * transaction with the quota and the response's totals.
+ */
+async function completeUpload(deps: ResponsesDeps, principal: Principal, id: string | undefined, uploadId: string | undefined, body: Raw): Promise<Result> {
+  const r = await loadOwn(deps, principal, id);
+  const u = await loadUpload(deps, r, uploadId);
+  assertUploadable(r);
+  if (u.kind === 'multipart') {
+    if (!u.s3UploadId) throw multipartOnly();
+    const parts = readParts(u, body.parts);
+    try {
+      await deps.s3.send(new CompleteMultipartUploadCommand({ Bucket: deps.bucket, Key: u.s3Key, UploadId: u.s3UploadId, MultipartUpload: { Parts: parts } }));
+    } catch (err) {
+      // NoSuchUpload after a completion whose answer was lost: the object is there, settle it below.
+      if (isNamed(err, 'InvalidPart', 'InvalidPartOrder', 'EntityTooSmall')) {
+        throw new HttpError(409, 'upload_incomplete', 'Some parts are missing or did not match. Upload them again, then complete.');
+      }
+      if (!isNamed(err, 'NoSuchUpload')) throw err;
+    }
+  }
+  const size = await sizeOnS3(deps, u.s3Key);
+  if (size === undefined) throw new HttpError(409, 'upload_incomplete', 'The file has not arrived yet. Upload it, then complete.');
+  const pd = purgeDeps(deps);
+  if (size > u.bytes || size === 0) {
+    await deps.s3.send(new DeleteObjectCommand({ Bucket: deps.bucket, Key: u.s3Key }));
+    await releaseUpload(pd, targetOf(r), u as unknown as Raw, { quota: true, response: true });
+    count('event', 'responses.upload-refused', 'size');
+    throw new HttpError(409, 'size_mismatch', 'The file that arrived is not the size you declared. Upload it again.');
+  }
+  const iso = now(deps);
+  const file: StoredFile = {
+    pk: r.pk,
+    sk: fileSk(r.id, u.fileId),
+    id: u.fileId,
+    responseId: r.id,
+    category: u.category,
+    group: u.group,
+    ...(u.master ? { master: true } : {}),
+    name: u.name,
+    bytes: size,
+    s3Key: u.s3Key,
+    uploadedAt: iso,
+  };
+  const unused = u.bytes - size;
+  try {
+    await transact(deps, [
+      {
+        Update: {
+          TableName: deps.tables.responses,
+          Key: { pk: obsPk(r.observerSub), sk: QUOTA_SK },
+          UpdateExpression: 'SET usedBytes = usedBytes + :freed, storedBytes = storedBytes + :size, reservedBytes = reservedBytes + :released',
+          ConditionExpression: 'attribute_exists(pk)',
+          ExpressionAttributeValues: { ':freed': -unused, ':size': size, ':released': -u.bytes },
+        },
+      },
+      {
+        Update: {
+          TableName: deps.tables.responses,
+          Key: { pk: r.pk, sk: r.sk },
+          UpdateExpression:
+            'SET usedBytes = usedBytes + :freed, bytes = bytes + :size, reservedBytes = reservedBytes + :released, fileCount = fileCount + :one, uploads = uploads + :less, updatedAt = :at',
+          ConditionExpression: '#s = :licensed',
+          ExpressionAttributeNames: { '#s': 'status' },
+          ExpressionAttributeValues: { ':freed': -unused, ':size': size, ':released': -u.bytes, ':one': 1, ':less': -1, ':at': iso, ':licensed': 'licensed' },
+        },
+      },
+      { Put: { TableName: deps.tables.responses, Item: plain(file) as unknown as Raw, ConditionExpression: 'attribute_not_exists(pk)' } },
+      { Delete: { TableName: deps.tables.responses, Key: { pk: u.pk, sk: u.sk }, ConditionExpression: 'attribute_exists(pk)' } },
+    ]);
+  } catch (err) {
+    if (!isCancelled(err)) throw err;
+    // Completed meanwhile (a retry), or the response changed (removed by moderation): say so; nothing is counted twice.
+    const done = await getItem(deps, deps.tables.responses, { pk: r.pk, sk: file.sk });
+    if (done) return json(200, { file: fileView(done as unknown as StoredFile, undefined, r) });
+    throw conflict();
+  }
+  count('event', 'responses.upload-completed', u.kind);
+  return json(201, { file: fileView(file, undefined, r) });
+}
+
+/** Cancels an upload: S3 forgets it and the reservation is released. */
+async function abortUpload(deps: ResponsesDeps, principal: Principal, id: string | undefined, uploadId: string | undefined): Promise<Result> {
+  const r = await loadOwn(deps, principal, id);
+  const u = await loadUpload(deps, r, uploadId);
+  await releaseUpload(purgeDeps(deps), targetOf(r), u as unknown as Raw, { quota: true, response: true });
+  count('event', 'responses.upload-aborted');
+  return json(200, { aborted: true });
+}
+
+/** Deletes one completed file before submit. The item and counters change first, conditional on not submitted. */
+async function deleteOneFile(deps: ResponsesDeps, principal: Principal, id: string | undefined, fileId: string | undefined): Promise<Result> {
+  const r = await loadOwn(deps, principal, id);
+  assertEditable(r);
+  if (!fileId || !UUID.test(fileId)) throw new HttpError(404, 'not_found', 'No such file.');
+  const f = (await getItem(deps, deps.tables.responses, { pk: r.pk, sk: fileSk(r.id, fileId) })) as StoredFile | undefined;
+  if (!f) throw new HttpError(404, 'not_found', 'No such file.');
+  try {
+    // Frozen at submit: the response must still be licensed when the file goes.
+    await transact(deps, [
+      { Delete: { TableName: deps.tables.responses, Key: { pk: f.pk, sk: f.sk }, ConditionExpression: 'attribute_exists(pk)' } },
+      {
+        Update: {
+          TableName: deps.tables.responses,
+          Key: { pk: r.pk, sk: r.sk },
+          UpdateExpression: 'SET usedBytes = usedBytes + :less, bytes = bytes + :less, fileCount = fileCount + :minus, updatedAt = :at',
+          ConditionExpression: '#s = :licensed',
+          ExpressionAttributeNames: { '#s': 'status' },
+          ExpressionAttributeValues: { ':less': -f.bytes, ':minus': -1, ':at': now(deps), ':licensed': 'licensed' },
+        },
+      },
+      {
+        Update: {
+          TableName: deps.tables.responses,
+          Key: { pk: obsPk(r.observerSub), sk: QUOTA_SK },
+          UpdateExpression: 'SET usedBytes = usedBytes + :less, storedBytes = storedBytes + :less',
+          ConditionExpression: 'attribute_exists(pk)',
+          ExpressionAttributeValues: { ':less': -f.bytes },
+        },
+      },
+    ]);
+  } catch (err) {
+    if (!isCancelled(err)) throw err;
+    const fresh = await getResponse(deps, r.requestId, r.id);
+    if (fresh && !isEditable(fresh.status)) throw frozen();
+    throw conflict();
+  }
+  await deps.s3.send(new DeleteObjectCommand({ Bucket: deps.bucket, Key: f.s3Key }));
+  count('event', 'responses.file-deleted');
+  return json(200, { deleted: true });
+}
+
+// ------------------------------------------------------------ submit (§4)
+
+function canSubmitNow(r: StoredResponse, files: StoredFile[]): { ok: boolean; reasons: string[] } {
+  const check = canSubmit(files);
+  const reasons = [...check.reasons];
+  if (r.status === 'draft') reasons.unshift('Accept the Observation License first.');
+  if (r.uploads > 0) reasons.push('Wait for the uploads in progress to finish, or cancel them.');
+  return { ok: reasons.length === 0, reasons };
+}
+
+/**
+ * Submits (§4): refused without the license, while uploads are in progress, with no files, or while a zip holds
+ * executables or extreme compression (canSubmit, on the stored inspection). Sets `submitted` (T-082 starts the
+ * analysis) and counts it on the commitment, in one transaction; files are frozen from then on.
+ */
+async function submit(deps: ResponsesDeps, principal: Principal, id: string | undefined): Promise<Result> {
+  const r = await loadOwn(deps, principal, id);
+  if (!isEditable(r.status)) throw new HttpError(409, 'already_submitted', 'This response has already been submitted.');
+  const files = await filesOf(deps, r);
+  const check = canSubmitNow(r, files);
+  if (!check.ok) throw new DetailedError(409, 'cannot_submit', 'This response cannot be submitted yet.', { reasons: check.reasons });
+  if (!canTransition(r.status, 'submitted')) throw conflict();
+
+  const iso = now(deps);
+  const commitKey = { pk: reqPk(r.requestId), sk: COMMIT_PREFIX + r.observerSub };
+  const commitment = await getItem(deps, deps.tables.requests, commitKey);
+  const items: TransactItem[] = [
+    {
+      Update: {
+        TableName: deps.tables.responses,
+        Key: { pk: r.pk, sk: r.sk },
+        UpdateExpression: 'SET #s = :submitted, submittedAt = :at, updatedAt = :at',
+        ConditionExpression: '#s = :licensed AND uploads = :zero AND fileCount = :n',
+        ExpressionAttributeNames: { '#s': 'status' },
+        ExpressionAttributeValues: { ':submitted': 'submitted', ':licensed': 'licensed', ':at': iso, ':zero': 0, ':n': files.length },
+      },
+    },
+  ];
+  if (commitment) {
+    items.push({
+      Update: {
+        TableName: deps.tables.requests,
+        Key: commitKey,
+        UpdateExpression: 'SET responses = if_not_exists(responses, :zero) + :one',
+        ConditionExpression: 'attribute_exists(sk)',
+        ExpressionAttributeValues: { ':zero': 0, ':one': 1 },
+      },
+    });
+  }
+  try {
+    await transact(deps, items);
+  } catch (err) {
+    if (isCancelled(err)) throw conflict();
+    throw err;
+  }
+  count('event', 'responses.submitted');
+  return json(200, { response: ownerView({ ...r, status: 'submitted', submittedAt: iso, updatedAt: iso }) });
+}
+
+// ------------------------------------------------------------ researcher: received
+
+async function markReceived(deps: ResponsesDeps, principal: Principal, id: string | undefined): Promise<Result> {
+  const { requestId, key } = parseResponseId(id);
+  const r = await getResponse(deps, requestId, key);
+  const request = r && visibleToResearcher(r) ? await getRequest(deps, requestId) : undefined;
+  if (!r || !request || request.ownerSub !== principal.sub) throw notFound();
+  if (r.receivedAt) return json(200, { response: researcherView(r) });
+  const iso = now(deps);
+  try {
+    await deps.db.send(
+      new UpdateCommand({
+        TableName: deps.tables.responses,
+        Key: { pk: r.pk, sk: r.sk },
+        UpdateExpression: 'SET receivedAt = :at',
+        ConditionExpression: 'attribute_exists(submittedAt) AND attribute_not_exists(receivedAt)',
+        ExpressionAttributeValues: { ':at': iso },
+      }),
+    );
+  } catch (err) {
+    if (!isCancelled(err)) throw err;
+    return json(200, { response: researcherView((await getResponse(deps, requestId, key)) ?? r) });
+  }
+  count('event', 'responses.received');
+  return json(200, { response: researcherView({ ...r, receivedAt: iso }) });
+}
+
+// ------------------------------------------------------------ moderation (§5)
+
+function readReason(body: Raw): string {
+  const raw = body.reason;
+  const reason = typeof raw === 'string' ? raw.trim() : '';
+  if (!reason) throw invalid({ reason: 'required' });
+  if (reason.length > MAX_REASON) throw invalid({ reason: 'too_long' });
+  if (/[\u0000-\u0008\u000b-\u001f\u007f]/.test(reason)) throw invalid({ reason: 'invalid' });
+  return reason;
+}
+
+/**
+ * Removes a response's files for abuse (requests:moderate): the status becomes `removed` with the reason, in one
+ * transaction with the audit entry; then the files and reservations are deleted and released. The record stays.
+ * Running it again on a removed response only finishes deleting (no second entry).
+ */
+async function moderate(deps: ResponsesDeps, principal: Principal, id: string | undefined, body: Raw): Promise<Result> {
+  const reason = readReason(body);
+  const { requestId, key } = parseResponseId(id);
+  const r = await getResponse(deps, requestId, key);
+  if (!r) throw notFound();
+  const iso = now(deps);
+  let next = r;
+  if (r.status !== 'removed') {
+    if (!canTransition(r.status, 'removed')) throw new HttpError(409, 'wrong_status', `A ${r.status} response cannot be removed.`);
+    const removal = { reason, at: iso };
+    try {
+      await transact(deps, [
+        {
+          Update: {
+            TableName: deps.tables.responses,
+            Key: { pk: r.pk, sk: r.sk },
+            UpdateExpression: 'SET #s = :removed, removal = :removal, updatedAt = :at',
+            ConditionExpression: '#s = :was',
+            ExpressionAttributeNames: { '#s': 'status' },
+            ExpressionAttributeValues: { ':removed': 'removed', ':removal': removal, ':at': iso, ':was': r.status },
+          },
+        },
+        auditPut(
+          deps.tables.authz,
+          {
+            actorSub: principal.sub,
+            action: 'response.remove',
+            target: `${reqPk(r.requestId)}#${respSk(r.id)}`,
+            targetSub: r.observerSub,
+            before: { status: r.status, files: r.fileCount, bytes: r.bytes },
+            after: { status: 'removed', reason },
+          },
+          deps.clock(),
+        ),
+      ]);
+    } catch (err) {
+      if (isCancelled(err)) throw conflict();
+      throw err;
+    }
+    next = { ...r, status: 'removed', removal, updatedAt: iso };
+    count('event', 'responses.removed');
+  }
+  const purged = await purgeFiles(purgeDeps(deps), targetOf(r), { quota: true, response: true });
+  const fresh = (await getResponse(deps, requestId, key)) ?? next;
+  return json(200, { response: sharedView(fresh), deletedFiles: purged.files, releasedUploads: purged.uploads });
+}
+
+// ------------------------------------------------------------ routes
+
+type RouteBody = Omit<AuthedRoute, 'auth' | 'flag' | 'require'>;
+const observer = (r: RouteBody): AuthedRoute => ({ auth: OBSERVER, flag: 'responses', ...r });
+const researcher = (r: RouteBody): AuthedRoute => ({ auth: REQUESTS_CREATE, flag: 'responses', ...r });
+const moderator = (r: RouteBody): AuthedRoute => ({ auth: REQUESTS_MODERATE, flag: 'responses', ...r });
+
+const pathParam = (event: APIGatewayProxyEventV2, name: string) => event.pathParameters?.[name];
+
+export function responsesRoutes(deps: () => ResponsesDeps): Routes {
+  const d = deps;
+  return {
+    'POST /api/requests/{id}/responses': observer({ handle: ({ principal, event, body }) => detailed(() => create(d(), principal, pathParam(event, 'id'), body)) }),
+    'GET /api/requests/{id}/responses': researcher({ handle: ({ principal, event }) => listForRequest(d(), principal, pathParam(event, 'id')) }),
+    'GET /api/responses/mine': observer({ handle: ({ principal }) => listMine(d(), principal) }),
+    // Both parties; who sees what is decided in getOne.
+    'GET /api/responses/{id}': { auth: 'authenticated', flag: 'responses', handle: ({ principal, event }) => getOne(d(), principal, pathParam(event, 'id')) },
+    'PUT /api/responses/{id}': observer({ handle: ({ principal, event, body }) => detailed(() => update(d(), principal, pathParam(event, 'id'), body)) }),
+    'DELETE /api/responses/{id}': observer({ body: false, handle: ({ principal, event }) => remove(d(), principal, pathParam(event, 'id')) }),
+    'POST /api/responses/{id}/license': observer({ handle: ({ principal, event, body }) => detailed(() => acceptLicense(d(), principal, pathParam(event, 'id'), body)) }),
+    'POST /api/responses/{id}/uploads': observer({ handle: ({ principal, event, body }) => detailed(() => startUpload(d(), principal, pathParam(event, 'id'), body)) }),
+    'POST /api/responses/{id}/uploads/{uid}/parts': observer({
+      handle: ({ principal, event, body }) => detailed(() => partUrls(d(), principal, pathParam(event, 'id'), pathParam(event, 'uid'), body)),
+    }),
+    'GET /api/responses/{id}/uploads/{uid}/parts': observer({ handle: ({ principal, event }) => listParts(d(), principal, pathParam(event, 'id'), pathParam(event, 'uid')) }),
+    'POST /api/responses/{id}/uploads/{uid}/complete': observer({
+      // 10 000 parts' ETags are well above the default 8 KiB.
+      maxBodyBytes: 1024 * 1024,
+      handle: ({ principal, event, body }) => detailed(() => completeUpload(d(), principal, pathParam(event, 'id'), pathParam(event, 'uid'), body)),
+    }),
+    'DELETE /api/responses/{id}/uploads/{uid}': observer({ body: false, handle: ({ principal, event }) => abortUpload(d(), principal, pathParam(event, 'id'), pathParam(event, 'uid')) }),
+    'DELETE /api/responses/{id}/files/{fid}': observer({ body: false, handle: ({ principal, event }) => deleteOneFile(d(), principal, pathParam(event, 'id'), pathParam(event, 'fid')) }),
+    'POST /api/responses/{id}/submit': observer({ body: false, handle: ({ principal, event }) => detailed(() => submit(d(), principal, pathParam(event, 'id'))) }),
+    'POST /api/responses/{id}/received': researcher({ body: false, handle: ({ principal, event }) => markReceived(d(), principal, pathParam(event, 'id')) }),
+    'POST /api/responses/{id}/remove': moderator({ handle: ({ principal, event, body }) => detailed(() => moderate(d(), principal, pathParam(event, 'id'), body)) }),
+  };
+}
+
+// ------------------------------------------------------------ wiring
+
+/** Uploads carry no checksum the browser would have to compute: S3 checksums only when an operation requires one. */
+export function s3Client(): S3Client {
+  return new S3Client({ requestChecksumCalculation: 'WHEN_REQUIRED', responseChecksumValidation: 'WHEN_REQUIRED' });
+}
+
+let production: ResponsesDeps | undefined;
+
+function productionDeps(): ResponsesDeps {
+  if (!production) {
+    const s3 = s3Client();
+    production = {
+      db: ddb,
+      tables: {
+        responses: config.responsesTable,
+        requests: config.requestsTable,
+        profile: config.profileTable,
+        applications: config.applicationsTable,
+        authz: config.authzTable,
+      },
+      s3,
+      // Two calls so each command keeps its own input type.
+      presign: (command, options) =>
+        command instanceof PutObjectCommand ? getSignedUrl(s3, command, options) : getSignedUrl(s3, command, options),
+      bucket: config.observationsBucket,
+      clock: Date.now,
+      newId: randomUUID,
+    };
+  }
+  return production;
+}
+
+export const routes = responsesRoutes(productionDeps);
 export const handler = api(routes);

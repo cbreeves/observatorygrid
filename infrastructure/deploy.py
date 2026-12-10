@@ -19,6 +19,7 @@ Steps (run in the order given):
     api           test, build, package, and deploy the API
     authz-bootstrap  make --admin-email the first admin (idempotent; lockout recovery)
     authz-uses    recount each permission's uses (idempotent back-fill; authz-bootstrap runs it too)
+    costs-fetch   invoke the platform costs fetch now (normally daily at 07:00 UTC)
     analysis      frame-analysis stack: private VPC, endpoints, ECR, ECS, state machine
     analysis-image  build the analysis image (analysis/) and push it to ECR, tagged with the git SHA
     foundation    certificate hosting site
@@ -97,7 +98,7 @@ API_REVIEW_CHECKS = [
     "-observations-key-arn, -responses-table-arn, -responses-table-name, -data-key-arn) are Adds",
 ]
 
-# What the human checks in the analysis step's change set (README "8. Frame analysis").
+# What the human checks in the analysis step's change set (README "9. Frame analysis").
 # Printed by `analysis --review` and `analysis --dry-run`.
 ANALYSIS_REVIEW_CHECKS = [
     "Vpc has no InternetGateway, NatGateway, EgressOnlyInternetGateway or Route resource: the route table "
@@ -152,9 +153,40 @@ BOOTSTRAP_EQUIPMENT_ROUTES = ["GET /api/equipment",
 # to the researcher role. The moderation routes are under /api/admin, so they require `admin` like
 # every admin route (found in api.yaml); the requests function also requires requests:moderate.
 BOOTSTRAP_REQUESTS_ROUTES = ["GET /api/requests/mine", "POST /api/requests",
-                             "GET /api/requests/{id}", "PUT /api/requests/{id}", "DELETE /api/requests/{id}",
+                             "PUT /api/requests/{id}", "DELETE /api/requests/{id}",
                              "POST /api/requests/{id}/publish", "POST /api/requests/{id}/close",
-                             "POST /api/requests/{id}/cancel"]
+                             "POST /api/requests/{id}/cancel", "GET /api/requests/{id}/commitments"]
+# Science requests, observer routes (same design, §6, §7): search, commitments and researcher
+# details need the observer permission (a default grant; admins are excluded from it).
+BOOTSTRAP_REQUESTS_OBSERVER_ROUTES = ["GET /api/requests/search", "GET /api/requests/committed",
+                                      "POST /api/requests/{id}/commitments",
+                                      "PUT /api/requests/{id}/commitments",
+                                      "POST /api/requests/{id}/commitments/withdraw",
+                                      "GET /api/requests/{id}/researcher"]
+# GET /api/requests/{id} serves the owner (requests:create) and observers alike, so the route map
+# requires only `authenticated`; the requests function decides (and answers 403 to anyone else).
+BOOTSTRAP_REQUESTS_SHARED_ROUTES = ["GET /api/requests/{id}"]
+# Platform costs (docs/design/platform-costs.md §5): any signed-in user (behind the `costs` flag).
+BOOTSTRAP_COSTS_ROUTES = ["GET /api/costs"]
+# Responses to science requests (docs/design/request-responses.md §10), behind the `responses`
+# flag. Observer routes: the observer permission (the caller's own commitment and response are
+# checked in code).
+BOOTSTRAP_RESPONSES_OBSERVER_ROUTES = ["POST /api/requests/{id}/responses", "GET /api/responses/mine",
+                                       "PUT /api/responses/{id}", "DELETE /api/responses/{id}",
+                                       "POST /api/responses/{id}/license", "POST /api/responses/{id}/uploads",
+                                       "POST /api/responses/{id}/uploads/{uid}/parts",
+                                       "GET /api/responses/{id}/uploads/{uid}/parts",
+                                       "POST /api/responses/{id}/uploads/{uid}/complete",
+                                       "DELETE /api/responses/{id}/uploads/{uid}",
+                                       "DELETE /api/responses/{id}/files/{fid}",
+                                       "POST /api/responses/{id}/submit"]
+# The request owner's routes: requests:create (ownership of the request is checked in code).
+BOOTSTRAP_RESPONSES_RESEARCHER_ROUTES = ["GET /api/requests/{id}/responses", "POST /api/responses/{id}/received"]
+# GET /api/responses/{id} serves the observer and the request owner alike: `authenticated` in the
+# route map; the responses function decides.
+BOOTSTRAP_RESPONSES_SHARED_ROUTES = ["GET /api/responses/{id}"]
+# Removing a response's files (§5): requests:moderate (granted to admin).
+BOOTSTRAP_RESPONSES_MODERATION_ROUTES = ["POST /api/responses/{id}/remove"]
 # Cognito groups (roles) the bootstrap creates, with their descriptions.
 BOOTSTRAP_GROUPS = {
     "admin": "Administrators (full access to the admin API)",
@@ -208,7 +240,14 @@ def bootstrap_route_requirements(admin_routes: list[str]) -> dict[str, str]:
     requirements.update({r: "researchers:review" for r in BOOTSTRAP_REVIEW_ROUTES})
     requirements.update({r: "observer" for r in BOOTSTRAP_EQUIPMENT_ROUTES})
     requirements.update({r: "requests:create" for r in BOOTSTRAP_REQUESTS_ROUTES})
+    requirements.update({r: "observer" for r in BOOTSTRAP_REQUESTS_OBSERVER_ROUTES})
+    requirements.update({r: "authenticated" for r in BOOTSTRAP_REQUESTS_SHARED_ROUTES})
     requirements.update({r: "authenticated" for r in BOOTSTRAP_CONTACT_ROUTES})
+    requirements.update({r: "authenticated" for r in BOOTSTRAP_COSTS_ROUTES})
+    requirements.update({r: "observer" for r in BOOTSTRAP_RESPONSES_OBSERVER_ROUTES})
+    requirements.update({r: "requests:create" for r in BOOTSTRAP_RESPONSES_RESEARCHER_ROUTES})
+    requirements.update({r: "authenticated" for r in BOOTSTRAP_RESPONSES_SHARED_ROUTES})
+    requirements.update({r: "requests:moderate" for r in BOOTSTRAP_RESPONSES_MODERATION_ROUTES})
     # After the admin routes: the Inbox routes require inbox:manage instead of admin (the floor adds admin).
     requirements.update({r: "inbox:manage" for r in BOOTSTRAP_INBOX_ROUTES})
     return requirements
@@ -828,6 +867,28 @@ class Deployer:
             raise DeployError("authz-uses has no change sets; use --dry-run to preview it")
         self.backfill_uses(self.output("api", "AuthzTableName"))
 
+    # -- costs-fetch -----------------------------------------------------
+
+    def step_costs_fetch(self) -> None:
+        """Invoke the costs fetch once (docs/design/platform-costs.md §3), e.g. right after the
+        api deploy instead of waiting for 07:00 UTC. It prints only counts; the snapshot is in
+        CostsTable."""
+        self.heading("Platform costs fetch")
+        if self.args.review:
+            raise DeployError("costs-fetch has no change sets; use --dry-run to preview it")
+        function = self.output("api", "CostsFetchFunctionName")
+        out = ROOT / "build" / "costs-fetch.json"
+        if not self.args.dry_run:
+            out.parent.mkdir(parents=True, exist_ok=True)
+        self.run(["aws", "lambda", "invoke", "--region", REGION, "--function-name", function,
+                  "--cli-binary-format", "raw-in-base64-out", "--payload", "{}", str(out.relative_to(ROOT))])
+        if not self.args.dry_run:
+            result = out.read_text()
+            print(f"  result: {result}")
+            if '"ok":true' not in result.replace(" ", ""):
+                raise DeployError("the fetch failed; see /observatorygrid/api/costs-fetch in CloudWatch Logs "
+                                  "(Cost Explorer must be enabled on the account first)")
+
 
 ANALYSIS_REPOSITORY = "observatorygrid-analysis"
 
@@ -862,7 +923,7 @@ def git_sha(value: str) -> str:
 
 
 STEP_NAMES = ["lint", "certificate", "hosting", "site", "email", "email-status",
-              "identity", "artifacts", "api", "authz-bootstrap", "authz-uses", "analysis", "analysis-image"]
+              "identity", "artifacts", "api", "authz-bootstrap", "authz-uses", "costs-fetch", "analysis", "analysis-image"]
 
 
 def parse_args(argv: list[str]) -> argparse.Namespace:

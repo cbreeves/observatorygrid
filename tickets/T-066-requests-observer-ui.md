@@ -2,7 +2,7 @@
 id: T-066
 title: Observer UI: Find requests, match checklist, commit, My commitments
 milestone: M9 Science requests
-status: todo
+status: done
 depends: [T-064, T-058]
 size: L
 model: sonnet
@@ -28,8 +28,8 @@ Design: `docs/design/science-requests.md` §2 (decisions), §5 (outcomes, reason
 - Researcher UI (T-065).
 
 ## Acceptance criteria
-- [ ] Scope 1–5 work with the tests in Scope 6; `lint:css` passes.
-- [ ] `tools/ci.sh` passes.
+- [x] Scope 1–5 work with the tests in Scope 6; `lint:css` passes.
+- [x] `tools/ci.sh` passes.
 
 ## Verify
 ```bash
@@ -39,6 +39,10 @@ tools/ci.sh
 ```
 
 ## Follow-ups
--
+- The API gives `needs-recheck` commitments only a `changedAt` time, not a diff: the UI shows when the request changed and the current checklist. A "what changed" summary needs the API to store the changed fields.
+- Fix links open the right tab, item, site or profile, but do not scroll to or focus the exact `field`. The equipment forms could take the `field` parameter.
+- The commit dialog's key numbers come from the train's summary as /equipment computes it (for the train's own site); the API stores the summary for the chosen site.
 
 ## Progress log
+- 2026-12-10: Built from scratch (the earlier interrupted run left nothing on the branch). New `site/src/requests/`: Find requests (`RequestsPage`: toolbar filters, groups Matches / Matches if… / Not possible in API rank order, windows in local time and UTC), request detail (`RequestDetailPage`: summary, targets, time, credit, external report, format notes, Observation License line, researcher popup only when matched via `ResearcherDialog` reusing `ObserverPreview`), per-pair `Checklist` with icons, reasons and fix links, `CommitDialog` (train, site, window; shows display name, key numbers, location rounded to 1°, credit, no data licensed; refusal reasons from the 409; change via PUT; withdraw with confirmation), My commitments (`CommitmentsPage`, status, needs-recheck notice, no delivery action). Left-nav items `find-requests` and `my-commitments` (requests flag, observer), routes in `App.tsx`, usage-page allow-lists (site `beacon.ts`, `api/src/lib/usage-pages.ts`). `/equipment` reads `?edit=item|site|train|profile|add&id&kind&field&return` to open the fix target and shows a back link (return path restricted to `/requests…`).
+  Tests: `site/src/requests/requests.test.tsx` (nav access, fix links, grouping/ranking, popup absent unless matched, commit dialog fields and terms, refused commit reasons, withdraw, My commitments) and two in `EquipmentPage.test.tsx`. Verify: `npm --prefix site run lint:css` ok, `npm --prefix site test` 334 passed, `tools/ci.sh` CI OK. No deviations; nothing needed from the human.
