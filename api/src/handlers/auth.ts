@@ -5,6 +5,7 @@
 import { createHash } from 'node:crypto';
 import type { APIGatewayProxyEventV2 } from 'aws-lambda';
 import { SESv2Client } from '@aws-sdk/client-sesv2';
+import { S3Client } from '@aws-sdk/client-s3';
 import {
   AdminGetUserCommand,
   AdminInitiateAuthCommand,
@@ -274,14 +275,18 @@ async function stepUp(username: string, password: string, code: string | undefin
 }
 
 const ses = new SESv2Client({});
+// Erasure deletes responses' files and aborts their uploads (lib/response-files.ts); it never presigns.
+const s3 = new S3Client({});
 
 function erasureDeps(): ErasureDeps {
   return {
     cognito,
     ses,
+    s3,
     db: ddb,
     userPoolId: config.userPoolId,
     contactList: config.contactList,
+    bucket: config.observationsBucket,
     tables: {
       auth: config.authTable,
       profile: config.profileTable,
@@ -290,6 +295,7 @@ function erasureDeps(): ErasureDeps {
       equipment: config.equipmentTable,
       inbox: config.inboxTable,
       requests: config.requestsTable,
+      responses: config.responsesTable,
     },
   };
 }

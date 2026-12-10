@@ -22,6 +22,7 @@ APPLICATIONS = {"Fn::GetAtt": ["ApplicationsTable", "Arn"]}
 INBOX = {"Fn::GetAtt": ["InboxTable", "Arn"]}
 EQUIPMENT = {"Fn::GetAtt": ["EquipmentTable", "Arn"]}
 REQUESTS = {"Fn::GetAtt": ["RequestsTable", "Arn"]}
+RESPONSES = {"Fn::GetAtt": ["ResponsesTable", "Arn"]}
 DATA_KEY = {"Fn::GetAtt": ["DataKey", "Arn"]}
 
 
@@ -53,6 +54,42 @@ def condition(statement, operator, key):
     return statement.get("Condition", {}).get(operator, {}).get(key)
 
 
+class AuthRoleResponsesErasure(unittest.TestCase):
+    """Account erasure and responses (docs/design/request-responses.md §8, T-072): delete responses and
+    their items under REQ#* and the quota item under OBS#*, pseudonymize two attributes of a submitted
+    response (PartiQL UPDATE), release other observers' quota counters, and delete or abort objects under
+    responses/. No PutItem, no Scan, no object reads."""
+
+    def test_dynamodb_rights_on_responses(self):
+        statements = {s["Sid"]: s for s in auth_statements() if RESPONSES in as_list(s["Resource"])}
+        self.assertEqual(sorted(statements), ["ErasureResponseQuotas", "ErasureResponses", "ErasureResponsesRewrite"])
+        delete = statements["ErasureResponses"]
+        self.assertEqual(sorted(as_list(delete["Action"])), ["dynamodb:DeleteItem", "dynamodb:Query"])
+        self.assertEqual(condition(delete, "ForAllValues:StringLike", "dynamodb:LeadingKeys"), ["REQ#*", "OBS#*"])
+        rewrite = statements["ErasureResponsesRewrite"]
+        self.assertEqual(as_list(rewrite["Action"]), ["dynamodb:PartiQLUpdate"])
+        self.assertEqual(condition(rewrite, "ForAllValues:StringLike", "dynamodb:LeadingKeys"), ["REQ#*"])
+        self.assertEqual(condition(rewrite, "ForAllValues:StringEquals", "dynamodb:Attributes"), ["pk", "sk", "observerSub", "observerName"])
+        self.assertEqual(condition(rewrite, "Null", "dynamodb:Attributes"), "false")
+        quotas = statements["ErasureResponseQuotas"]
+        self.assertEqual(as_list(quotas["Action"]), ["dynamodb:UpdateItem"])
+        self.assertEqual(condition(quotas, "ForAllValues:StringLike", "dynamodb:LeadingKeys"), ["OBS#*"])
+        self.assertEqual(condition(quotas, "ForAllValues:StringEquals", "dynamodb:Attributes"), ["pk", "sk", "usedBytes", "storedBytes", "reservedBytes"])
+        self.assertEqual(condition(quotas, "Null", "dynamodb:Attributes"), "false")
+
+    def test_s3_rights_delete_and_abort_under_responses_only(self):
+        s3 = [s for s in auth_statements() if any(str(a).startswith("s3:") for a in as_list(s["Action"]))]
+        self.assertEqual([s["Sid"] for s in s3], ["ErasureObservations"])
+        self.assertEqual(sorted(as_list(s3[0]["Action"])), ["s3:AbortMultipartUpload", "s3:DeleteObject"])
+        self.assertEqual([r["Fn::Sub"] for r in as_list(s3[0]["Resource"])],
+                         ["arn:${AWS::Partition}:s3:::observatorygrid-observations-${AWS::AccountId}-${AWS::Region}/responses/*"])
+
+    def test_the_eraser_uses_what_the_policy_allows(self):
+        source = ERASURE_TS.read_text()
+        self.assertIn("const RESPONSES_BY_OBSERVER = 'by-observer';", source)
+        self.assertIn('SET "observerSub" = ? SET "observerName" = ?', source)
+
+
 class AuthRoleErasureRights(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -70,13 +107,13 @@ class AuthRoleErasureRights(unittest.TestCase):
     def test_no_scan_put_or_batch_writes_on_any_table(self):
         forbidden = {"dynamodb:Scan", "dynamodb:PutItem", "dynamodb:BatchWriteItem", "dynamodb:PartiQLInsert", "dynamodb:PartiQLDelete"}
         for s in self.statements:
-            for resource in (AUTHZ, APPLICATIONS, EQUIPMENT, INBOX, REQUESTS):
+            for resource in (AUTHZ, APPLICATIONS, EQUIPMENT, INBOX, REQUESTS, RESPONSES):
                 if resource in as_list(s["Resource"]):
                     self.assertFalse(forbidden & set(as_list(s["Action"])), s["Sid"])
 
     def test_every_access_to_the_authz_applications_equipment_inbox_and_requests_tables_is_limited_by_leading_keys(self):
         for s in self.statements:
-            for resource in (AUTHZ, APPLICATIONS, EQUIPMENT, INBOX, REQUESTS):
+            for resource in (AUTHZ, APPLICATIONS, EQUIPMENT, INBOX, REQUESTS, RESPONSES):
                 if resource in as_list(s["Resource"]):
                     keys = condition(s, "ForAllValues:StringLike", "dynamodb:LeadingKeys")
                     self.assertTrue(keys, f"{s['Sid']} has no LeadingKeys condition")
@@ -137,6 +174,7 @@ class AuthRoleErasureRights(unittest.TestCase):
             "${RequestsTable.Arn}/index/by-owner",
             "${RequestsTable.Arn}/index/by-observer",
             "${InboxTable.Arn}/index/by-sender",
+            "${ResponsesTable.Arn}/index/by-observer",
         })
 
     def test_inbox_erasure_deletes_and_rewrites_only_messages(self):
