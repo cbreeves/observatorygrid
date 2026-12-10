@@ -898,6 +898,12 @@ Resources:
       LogGroupName: /observatorygrid/api/responses
       RetentionInDays: !Ref LogRetentionDays
 
+  AnalysisReadyLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: /observatorygrid/api/analysis-ready
+      RetentionInDays: !Ref LogRetentionDays
+
   ObservationInspectLogGroup:
     Type: AWS::Logs::LogGroup
     Properties:
@@ -1982,6 +1988,68 @@ Resources:
                   StringEquals:
                     kms:ViaService: !Sub dynamodb.${AWS::Region}.amazonaws.com
 
+  # The analysis-ready email (docs/design/frame-analysis.md section 7; T-082): invoked by the
+  # analysis stack's state machine once a response's analysis has finished. Reads the response and
+  # claims its one email (analysisNotifiedAt), reads the request's owner and their address, sends.
+  AnalysisReadyRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: { Service: lambda.amazonaws.com }
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals:
+                aws:SourceAccount: !Ref AWS::AccountId
+      Policies:
+        - PolicyName: analysis-ready
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Sid: Logs
+                Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                Resource: !Sub ${AnalysisReadyLogGroup.Arn}:*
+              # The response item (REQ#<id>): read it, set or remove analysisNotifiedAt. Nothing else.
+              - Sid: Responses
+                Effect: Allow
+                Action: [dynamodb:GetItem, dynamodb:UpdateItem]
+                Resource: !GetAtt ResponsesTable.Arn
+                Condition:
+                  ForAllValues:StringLike:
+                    dynamodb:LeadingKeys: ['REQ#*']
+              # The request, for its owner (read-only).
+              - Sid: RequestsRead
+                Effect: Allow
+                Action: dynamodb:GetItem
+                Resource: !GetAtt RequestsTable.Arn
+                Condition:
+                  ForAllValues:StringLike:
+                    dynamodb:LeadingKeys: ['REQ#*']
+              # The owner's address (one GetItem by sub).
+              - Sid: ProfileRead
+                Effect: Allow
+                Action: dynamodb:GetItem
+                Resource: !GetAtt ProfileTable.Arn
+              - Sid: ResponsesEmail
+                Effect: Allow
+                Action: ses:SendEmail
+                Resource:
+                  - !ImportValue observatorygrid-email-identity-arn
+                  - !Sub
+                    - arn:${AWS::Partition}:ses:${AWS::Region}:${AWS::AccountId}:configuration-set/${Set}
+                    - Set: !ImportValue observatorygrid-email-configuration-set
+              - Sid: TableEncryptionViaDynamoDB
+                Effect: Allow
+                # The tables use the data key; DynamoDB uses it on the caller's behalf.
+                Action: [kms:Decrypt, kms:Encrypt, kms:GenerateDataKey, kms:DescribeKey]
+                Resource: !GetAtt DataKey.Arn
+                Condition:
+                  StringEquals:
+                    kms:ViaService: !Sub dynamodb.${AWS::Region}.amazonaws.com
+
   # ObservationsKey for the two functions that read or write objects, through S3 and only for
   # this bucket (the key policy says the same). Separate from the roles: see above.
   ResponsesKeyAccess:
@@ -2004,8 +2072,10 @@ Resources:
                   - !Sub arn:${AWS::Partition}:s3:::observatorygrid-observations-${AWS::AccountId}-${AWS::Region}
                   - !Sub arn:${AWS::Partition}:s3:::observatorygrid-observations-${AWS::AccountId}-${AWS::Region}/responses/*
 
-  # Submitting a response starts its analysis (docs/design/frame-analysis.md section 6): this one
-  # state machine only. A separate policy so it exists only once the analysis stack does.
+  # Submitting a response starts its analysis (docs/design/frame-analysis.md section 6), and an
+  # admin's re-run starts another: this one state machine only. Moderation removal stops a running
+  # execution of it first (section 8): its executions only (the state machine's name is fixed by
+  # the parameter's pattern). A separate policy so it exists only once the analysis stack does.
   ResponsesStartAnalysis:
     Type: AWS::IAM::Policy
     Condition: HasAnalysisStateMachine
@@ -2019,6 +2089,10 @@ Resources:
             Effect: Allow
             Action: states:StartExecution
             Resource: !Ref AnalysisStateMachineArn
+          - Sid: StopAnalysis
+            Effect: Allow
+            Action: states:StopExecution
+            Resource: !Sub arn:${AWS::Partition}:states:${AWS::Region}:${AWS::AccountId}:execution:observatorygrid-analysis:*
 
   ObservationInspectKeyAccess:
     Type: AWS::IAM::Policy
@@ -2566,6 +2640,31 @@ Resources:
           EMAIL_FROM: !ImportValue observatorygrid-email-from
           EMAIL_CONFIGURATION_SET: !ImportValue observatorygrid-email-configuration-set
 
+  # The analysis-ready email (docs/design/frame-analysis.md section 7): invoked only by the analysis
+  # stack's state machine (its role's lambda:InvokeFunction on this function's exported ARN).
+  AnalysisReadyFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      Description: Emails the request's owner once a response's frame analysis is ready (link only)
+      Runtime: nodejs24.x
+      Architectures: [arm64]
+      Handler: index.handler
+      Code: ../api/dist/analysis-ready
+      MemorySize: 256
+      Timeout: 30
+      Role: !GetAtt AnalysisReadyRole.Arn
+      LoggingConfig:
+        LogGroup: !Ref AnalysisReadyLogGroup
+        LogFormat: JSON
+      Environment:
+        Variables:
+          RESPONSES_TABLE: !Ref ResponsesTable
+          REQUESTS_TABLE: !Ref RequestsTable
+          PROFILE_TABLE: !Ref ProfileTable
+          SITE_ORIGIN: !Sub https://${DomainName}
+          EMAIL_FROM: !ImportValue observatorygrid-email-from
+          EMAIL_CONFIGURATION_SET: !ImportValue observatorygrid-email-configuration-set
+
   # Retention (§8): once a day, after the requests expiry sweep (00:15) has set requests' end.
   ResponsesSweepSchedule:
     Type: AWS::Events::Rule
@@ -2648,7 +2747,8 @@ Resources:
             "inbox":"${InboxFunction}",
             "requests":"${RequestsFunction}","responses":"${ResponsesFunction}",
             "observation-inspect":"${ObservationInspectFunction}",
-            "responses-sweep":"${ResponsesSweepFunction}","usage-collect":"${UsageCollectFunction}"}
+            "responses-sweep":"${ResponsesSweepFunction}","analysis-ready":"${AnalysisReadyFunction}",
+            "usage-collect":"${UsageCollectFunction}"}
 
   CostsFunction:
     Type: AWS::Lambda::Function
@@ -3744,6 +3844,24 @@ Resources:
       AuthorizationType: CUSTOM
       AuthorizerId: !Ref JweAuthorizer
       Target: !Sub integrations/${ResponsesIntegration}
+  # Frame analysis (docs/design/frame-analysis.md section 7): the results table for both parties, and an
+  # admin's re-run of a failed analysis (section 8). Behind the responses flag in code.
+  ResponsesAnalysisRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: GET /api/responses/{id}/analysis
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${ResponsesIntegration}
+  ResponsesAnalysisRerunRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: POST /api/responses/{id}/analysis/rerun
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${ResponsesIntegration}
 
   # Platform costs (docs/design/platform-costs.md section 5): any signed-in user, behind the costs flag.
   CostsRoute:
@@ -3951,3 +4069,8 @@ Outputs:
     Value: !GetAtt DataKey.Arn
     Export:
       Name: observatorygrid-data-key-arn
+  # The analysis stack's state machine invokes it (NotifyReady) and its role names it.
+  AnalysisReadyFunctionArn:
+    Value: !GetAtt AnalysisReadyFunction.Arn
+    Export:
+      Name: observatorygrid-analysis-ready-function-arn

@@ -2,12 +2,13 @@
 
 Design: `docs/design/frame-analysis.md`. Third-party programs, data, versions, checksums, licenses and
 credits: [`THIRD-PARTY.md`](THIRD-PARTY.md). This directory holds the image definition (T-079), the
-analysis package `frame_analysis/` (T-080) and their tests.
+analysis package `frame_analysis/` (T-080), the analyze task that runs it in the pipeline (T-082) and their tests.
 
 ```
-Dockerfile          the image: ASTAP CLI + D50 star database (WITH_D50=0 omits it), siril-cli, ffmpeg
+Dockerfile          the image: ASTAP CLI + D50 star database (WITH_D50=0 omits it), siril-cli, ffmpeg, Python with
+                    requirements.txt and frame_analysis/, and the task commands `analyze` and `archive` on PATH
 THIRD-PARTY.md      versions, sources, checksums, licenses as found, credits
-bootstrap.sh        analysis/.venv with requirements.txt (pinned; license-checked by tools/ci.sh)
+bootstrap.sh        analysis/.venv with requirements.txt (pinned; license-checked by tools/ci.sh; also in the image)
 frame_analysis/     the analysis package (below)
 test/test_*.py      unit tests (tools/ci.sh "analysis tests", tools/check.sh --area analysis)
 test/synth/         synthetic test files: XISF, DNG, AVI, SER and ADV writers, star-field renderer, frames of
@@ -33,7 +34,12 @@ test/smoke.sh       container smoke test (tools/check.sh --area analysis; not in
 | `zipstream` | `S3RangeReader` (ranged GETs through an injected client) so `zipfile` reads one entry at a time; the T-070 limits (constants checked against `shared/responses/zip.ts`) |
 | `analyze` | file or zip → rows of the results table; a bad file becomes a `failed`/`skipped` row, never a crash |
 | `summary`, `writers` | the response summary; `analysis.json` and `analysis.csv` |
+| `task` | the Fargate tasks' entry point (`analyze`, `archive`, `check`): reads the response and its file items from ResponsesTable, streams each file from S3 (a zip entry by entry) to the scratch directory, writes the rows as each file or entry finishes (`ANALYSIS#<key>#<fileId>#<unit>#<n>`, the last marked `final`, so a retried task skips what is done), progress on the response, then the summary and status `analyzed`. Stops between units on SIGTERM (exit 3: Step Functions retries). Logs counts and error class names only. `archive` is T-083's placeholder |
 | `schema` | `analysis.schema.json`, the copy of `shared/responses/analysis.ts`'s JSON Schema (regenerate with `UPDATE_ANALYSIS_SCHEMA=1 npm --prefix api test`), and a small validator every row and summary passes |
+
+In the pipeline (T-082) the state machine runs the image's `analyze` command with `REQUEST_ID` and
+`RESPONSE_ID`; `OBSERVATIONS_BUCKET` and `RESPONSES_TABLE` come from the task definition. The request's targets
+(solver hints) and the train's image scale are read from the response item, where the API put them at submit.
 
 photutils is not used: it requires scipy, whose wheels bundle libquadmath (LGPL-2.1-or-later), outside the
 allow-list (CLAUDE.md rule 1). The star measurement is written with numpy instead; see the T-080 log.

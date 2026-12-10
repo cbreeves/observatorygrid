@@ -8,7 +8,7 @@ import { readFileSync } from 'node:fs';
 import type { APIGatewayProxyEventV2 } from 'aws-lambda';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import { PutObjectCommand } from '@aws-sdk/client-s3';
-import { BUCKET, FakeDb, FakeS3, signer, type Item } from './responses-fakes.ts';
+import { awsError, BUCKET, FakeDb, FakeS3, signer, type Item } from './responses-fakes.ts';
 import { setUsageWriter } from '../src/lib/usage.ts';
 import { api } from '../src/lib/middleware.ts';
 import { partLength, responsesRoutes, UNNAMED_RESEARCHER, type ResponsesDeps } from '../src/handlers/responses.ts';
@@ -37,6 +37,12 @@ let logs: string[];
 let clockNow: number;
 let sent: { to: string; subject: string; text: string }[];
 let mailFails = false;
+/** The fake Step Functions (T-082): executions started, stopped, and failures to inject. */
+let executions: { name: string; input: Item }[];
+let stopped: string[];
+let analysisConfigured = true;
+let startFails: string | undefined;
+let stopFails: string | undefined;
 const original = { log: console.log, error: console.error };
 
 beforeEach(() => {
@@ -48,6 +54,11 @@ beforeEach(() => {
   clockNow = NOW;
   sent = [];
   mailFails = false;
+  executions = [];
+  stopped = [];
+  analysisConfigured = true;
+  startFails = undefined;
+  stopFails = undefined;
   process.env.USAGE_TABLE = 'usage';
   setUsageWriter(async () => {});
   console.log = (...args: unknown[]) => void logs.push(args.map((a) => (typeof a === 'string' ? a : JSON.stringify(a))).join(' '));
@@ -81,6 +92,20 @@ function deps(): ResponsesDeps {
       from: 'ObservatoryGrid <no-reply@example.test>',
       configurationSet: 'cfg',
       siteOrigin: 'https://example.test',
+    },
+    analysis: {
+      get configured() { return analysisConfigured; },
+      start: async (name, input) => {
+        if (!analysisConfigured) return 'unconfigured';
+        if (startFails) throw awsError(startFails);
+        if (executions.some((e) => e.name === name)) return 'exists';
+        executions.push({ name, input: { ...input } });
+        return 'started';
+      },
+      stop: async (name) => {
+        if (stopFails) throw awsError(stopFails);
+        stopped.push(name);
+      },
     },
     clock: () => clockNow,
     newId: () => `00000000-0000-4000-8000-${String(++ids).padStart(12, '0')}`,
@@ -154,6 +179,16 @@ async function call(routeKey: string, params: Record<string, string> | undefined
   return { status: result.statusCode, body: JSON.parse(String(result.body)) as Item };
 }
 
+/** `call` with a query string. */
+async function callQ(routeKey: string, params: Record<string, string>, query: Record<string, string>, who: Caller) {
+  const event = {
+    routeKey, headers: {}, pathParameters: params, queryStringParameters: query, isBase64Encoded: false,
+    requestContext: { authorizer: { lambda: { sub: who.sub, username: 'u', permissions: (who.permissions ?? []).join(' '), features: who.features ?? 'responses requests' } } },
+  } as unknown as APIGatewayProxyEventV2;
+  const result = await handler(event);
+  return { status: result.statusCode, body: JSON.parse(String(result.body)) as Item };
+}
+
 async function createResponse(who = asObs, body: Item = { night: { kind: 'window', index: 0 }, mode: 'frames' }, rid = REQ): Promise<string> {
   const r = await call('POST /api/requests/{id}/responses', { id: rid }, body, who);
   assert.equal(r.status, 201, JSON.stringify(r.body));
@@ -224,7 +259,7 @@ function bodyFor(route: string): Item | undefined {
   if (route.endsWith('/license')) return { version: OBSERVATION_LICENSE.version };
   if (route.endsWith('/uploads')) return FRAME;
   if (route.endsWith('/parts') && route.startsWith('POST')) return { partNumbers: [1] };
-  if (route.endsWith('/remove')) return { reason: 'abuse' };
+  if (route.endsWith('/remove') || route.endsWith('/rerun')) return { reason: 'abuse' };
   if (route === 'POST /api/responses/{id}/comments') return { text: 'hello' };
   if (route === 'POST /api/requests/{id}/responses') return { night: { kind: 'window', index: 0 }, mode: 'frames' };
   if (route === 'PUT /api/responses/{id}') return { note: 'x' };
@@ -242,9 +277,11 @@ test('the routes are the design\'s §10 routes, all behind the responses flag', 
     'GET /api/requests/{id}/responses',
     'GET /api/responses/mine',
     'GET /api/responses/{id}',
+    'GET /api/responses/{id}/analysis',
     'GET /api/responses/{id}/comments',
     'GET /api/responses/{id}/uploads/{uid}/parts',
     'POST /api/requests/{id}/responses',
+    'POST /api/responses/{id}/analysis/rerun',
     'POST /api/responses/{id}/comments',
     'POST /api/responses/{id}/license',
     'POST /api/responses/{id}/received',
@@ -312,8 +349,8 @@ test('another observer, another researcher and an admin without the route\'s per
     for (const route of ALL_ROUTES) {
       if (route === 'GET /api/responses/mine') continue; // the caller's own list: below
       for (const [label, who] of callers) {
-        // The moderator route is the admin's own; another observer creating their own response is not a refusal.
-        if (route === 'POST /api/responses/{id}/remove' && who === asAdmin) continue;
+        // The moderator routes are the admin's own; another observer creating their own response is not a refusal.
+        if ((route === 'POST /api/responses/{id}/remove' || route === 'POST /api/responses/{id}/analysis/rerun') && who === asAdmin) continue;
         if (route === 'POST /api/requests/{id}/responses' && who === asOtherObs) continue;
         const r = await call(route, paramsFor(route, id, { uid: up.id, fid }), bodyFor(route), who);
         assert.ok(r.status === 403 || r.status === 404, `${label} ${route}: ${r.status} ${JSON.stringify(r.body)}`);
@@ -708,7 +745,9 @@ test('submit: refused without files, while uploading, or with an unsafe zip; the
 
   const r = await call('POST /api/responses/{id}/submit', { id }, undefined, asObs);
   assert.equal(r.status, 200);
-  assert.equal((r.body.response as Item).status, 'submitted');
+  // Submitted, and its analysis started (T-082): the status moves on to analyzing.
+  assert.equal((r.body.response as Item).status, 'analyzing');
+  assert.equal(responseItem(id)!.status, 'analyzing');
   assert.equal(responseItem(id)!.submittedAt, new Date(NOW).toISOString());
   assert.equal(db.find('requests', { pk: `REQ#${REQ}`, sk: `COMMIT#${OBS}` })!.responses, 1);
 
@@ -920,7 +959,7 @@ test('submitting emails the request owner a link only (no file names, no names)'
 test('a failing email never fails the submission or the comment, and logs only the error name', async () => {
   mailFails = true;
   const id = await submitted();
-  assert.equal(responseItem(id)!.status, 'submitted');
+  assert.equal(responseItem(id)!.status, 'analyzing');
   assert.equal((await post(id, SECRET_TEXT, asOwner)).status, 201);
   assert.equal(commentRows().length, 1);
   assert.ok(logs.some((l) => l.includes('MessageRejected')));
@@ -1097,4 +1136,202 @@ test('the thread is capped', async () => {
   const r = await post(id, 'one more', asObs);
   assert.equal(r.status, 409);
   assert.equal(r.body.error, 'thread_full');
+});
+
+// ------------------------------------------------------------ frame analysis (T-082, frame-analysis.md §6–§8)
+
+const ANALYSIS = 'GET /api/responses/{id}/analysis';
+const RERUN = 'POST /api/responses/{id}/analysis/rerun';
+
+/** A row as the analyze task writes it (frame_analysis/task.py DynamoStore.put_rows). */
+function analysisRow(id: string, fileId: string, unit: number, n: number, row: Item, final = true) {
+  db.tables.responses.push({
+    pk: `REQ#${id.split('.')[0]}`, sk: `ANALYSIS#${keyPart(id)}#${fileId}#${String(unit).padStart(6, '0')}#${String(n).padStart(4, '0')}`,
+    responseId: keyPart(id), fileId, rowStatus: row.status, final, ...(row.frameType ? { frameType: row.frameType } : {}), row: JSON.stringify(row),
+  });
+}
+
+const rowOf = (fileId: string, i: number, frameType: string | null): Item => ({
+  schemaVersion: 2, fileId, name: `light_${i}.fits`, frameType, status: frameType ? 'analyzed' : 'failed', index: null,
+});
+
+test('submit starts one execution named after the response id, with the request\'s positioned targets as hints', async () => {
+  const req = db.find('requests', { pk: `REQ#${REQ}`, sk: 'META' })!;
+  (req.data as Item).targets = [{ name: 'WASP-12', raDeg: 97.6, decDeg: 29.67 }, { name: 'No position' }, { name: 'Bad', raDeg: 1, decDeg: 91 }];
+  const id = await submitted();
+  assert.deepEqual(executions, [{ name: id, input: { requestId: REQ, responseId: keyPart(id) } }]);
+  const item = responseItem(id)!;
+  assert.equal(item.status, 'analyzing');
+  assert.deepEqual(item.analysisTargets, [{ name: 'WASP-12', raDeg: 97.6, decDeg: 29.67 }]);
+  assert.deepEqual([item.analysisRuns, item.analysisExecution], [1, id]);
+  // A second submit is refused and starts nothing.
+  assert.equal((await call('POST /api/responses/{id}/submit', { id }, undefined, asObs)).body.error, 'already_submitted');
+  assert.equal(executions.length, 1);
+});
+
+test('a start that fails leaves the response submitted; submitting again starts it once, without a second email or count', async () => {
+  startFails = 'ServiceUnavailable';
+  const id = await licensed();
+  await uploaded(id);
+  const first = await call('POST /api/responses/{id}/submit', { id }, undefined, asObs);
+  assert.equal(first.status, 200);
+  assert.equal(first.body.analysisStarted, false);
+  assert.equal(responseItem(id)!.status, 'submitted');
+  assert.ok(logs.some((l) => l.includes('ServiceUnavailable')));
+  startFails = undefined;
+  const again = await call('POST /api/responses/{id}/submit', { id }, undefined, asObs);
+  assert.equal(again.status, 200);
+  assert.equal(again.body.analysisStarted, true);
+  assert.equal((again.body.response as Item).status, 'analyzing');
+  assert.deepEqual(executions.map((e) => e.name), [id]);
+  assert.equal(sent.length, 1);
+  assert.equal(db.find('requests', { pk: `REQ#${REQ}`, sk: `COMMIT#${OBS}` })!.responses, 1);
+  // Only the observer who owns it can do that.
+  assert.equal((await call('POST /api/responses/{id}/submit', { id }, undefined, asOtherObs)).status, 404);
+});
+
+test('a duplicate start (the execution already exists) is a no-op and the response is analyzing', async () => {
+  const id = await licensed();
+  await uploaded(id);
+  executions.push({ name: id, input: {} });
+  const r = await call('POST /api/responses/{id}/submit', { id }, undefined, asObs);
+  assert.equal((r.body.response as Item).status, 'analyzing');
+  assert.equal(executions.length, 1);
+});
+
+test('without a state machine (analysis stack not deployed) a submitted response stays submitted', async () => {
+  analysisConfigured = false;
+  const id = await submitted();
+  assert.equal(responseItem(id)!.status, 'submitted');
+  assert.deepEqual(executions, []);
+});
+
+test('analysis rows: both parties read them, paged in order and by type; progress and summary are on the response', async () => {
+  db.pageSize = 1000;
+  const id = await submitted();
+  const [fa, fb] = ['00000000-0000-4000-8000-0000000000a1', '00000000-0000-4000-8000-0000000000b2'];
+  for (let i = 0; i < 120; i++) analysisRow(id, fa, 0, i, rowOf(fa, i, 'science'), i === 119);
+  for (let i = 0; i < 25; i++) analysisRow(id, fb, i + 1, 0, rowOf(fb, i, 'bias'));
+  analysisRow(id, fb, 99, 0, rowOf(fb, 99, null));
+  Object.assign(responseItem(id)!, {
+    analysisProgress: { files: 2, filesDone: 1, rows: 146 }, analysisStartedAt: '2026-12-21T12:00:01.000Z',
+  });
+  for (const who of [asObs, asOwner]) {
+    const one = await call(ANALYSIS, { id }, undefined, who);
+    assert.equal(one.status, 200, JSON.stringify(one.body));
+    const rows = one.body.rows as Item[];
+    assert.equal(rows.length, 100);
+    assert.deepEqual([rows[0].name, rows[99].name], ['light_0.fits', 'light_99.fits']);
+    assert.equal(one.body.status, 'analyzing');
+    assert.deepEqual(one.body.progress, { files: 2, filesDone: 1, rows: 146 });
+    const two = await callQ(ANALYSIS, { id }, { cursor: String(one.body.cursor) }, who);
+    assert.equal((two.body.rows as Item[]).length, 46);
+    assert.equal(two.body.cursor, null);
+    const bias = await callQ(ANALYSIS, { id }, { type: 'bias' }, who);
+    assert.equal((bias.body.rows as Item[]).length, 25);
+    assert.ok((bias.body.rows as Item[]).every((r) => r.frameType === 'bias'));
+    const unknown = await callQ(ANALYSIS, { id }, { type: 'unknown' }, who);
+    assert.deepEqual((unknown.body.rows as Item[]).map((r) => r.name), ['light_99.fits']);
+  }
+  // The analysis on the response itself, for both parties.
+  const summary = { schemaVersion: 2, rows: 146, analyzed: 145, failed: 1, skipped: 0 };
+  Object.assign(responseItem(id)!, { status: 'analyzed', analyzedAt: '2026-12-21T13:00:00.000Z', analysisSummary: JSON.stringify(summary) });
+  for (const who of [asObs, asOwner]) {
+    const r = await call('GET /api/responses/{id}', { id }, undefined, who);
+    assert.deepEqual((r.body.response as Item).analysis, {
+      startedAt: '2026-12-21T12:00:01.000Z', analyzedAt: '2026-12-21T13:00:00.000Z', progress: { files: 2, filesDone: 1, rows: 146 }, summary, runs: 1,
+    });
+  }
+  // Refusals: bad type, cursor or parameter; a cursor of another response.
+  assert.equal((await callQ(ANALYSIS, { id }, { type: 'lights' }, asObs)).status, 400);
+  assert.equal((await callQ(ANALYSIS, { id }, { cursor: 'not!base64' }, asObs)).status, 400);
+  assert.equal((await callQ(ANALYSIS, { id }, { sort: 'name' }, asObs)).status, 400);
+  const foreign = Buffer.from(`ANALYSIS#${'0'.repeat(8)}-0000-4000-8000-000000000999#${fa}#000000#0000`).toString('base64url');
+  assert.equal((await callQ(ANALYSIS, { id }, { cursor: foreign }, asObs)).status, 400);
+});
+
+test('analysis rows: third parties get 404 (or 403 without the permissions); the researcher sees nothing before submit', async () => {
+  const id = await submitted();
+  analysisRow(id, '00000000-0000-4000-8000-0000000000a1', 0, 0, rowOf('a', 0, 'science'));
+  for (const [who, status] of [[asOtherObs, 404], [asRival, 404], [asPlain, 403], [asAdmin, 403]] as const) {
+    const r = await call(ANALYSIS, { id }, undefined, who);
+    assert.equal(r.status, status, JSON.stringify(who));
+    assert.ok(!JSON.stringify(r.body).includes('light_0'));
+  }
+  const draft = await licensed();
+  analysisRow(draft, '00000000-0000-4000-8000-0000000000a1', 0, 0, rowOf('a', 0, 'science'));
+  assert.equal((await call(ANALYSIS, { id: draft }, undefined, asOwner)).status, 404);
+  assert.equal((await call(ANALYSIS, { id: draft }, undefined, asObs)).status, 200);
+});
+
+test('re-run: requests:moderate, from analysis-failed (or never started) only, audited with the change, in a new execution', async () => {
+  const id = await submitted();
+  assert.equal((await call(RERUN, { id }, { reason: 'Retry' }, asAdmin)).body.error, 'wrong_status'); // analyzing
+  responseItem(id)!.status = 'analysis-failed';
+  assert.equal((await call(RERUN, { id }, { reason: 'Retry' }, asOwner)).status, 403);
+  assert.equal((await call(RERUN, { id }, { reason: 'Retry' }, asObs)).status, 403);
+  assert.equal((await call(RERUN, { id }, { reason: '' }, asAdmin)).status, 400);
+  assert.equal((await call(RERUN, { id }, { reason: 'Retry', extra: 1 }, asAdmin)).status, 400);
+  assert.equal(db.tables.authz.length, 0);
+
+  const r = await call(RERUN, { id }, { reason: 'Spot capacity' }, asAdmin);
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  assert.equal((r.body.response as Item).status, 'analyzing');
+  assert.deepEqual(executions.map((e) => e.name), [id, `${id}.r2`]);
+  assert.deepEqual(executions[1].input, { requestId: REQ, responseId: keyPart(id) });
+  const item = responseItem(id)!;
+  assert.deepEqual([item.status, item.analysisRuns, item.analysisExecution], ['analyzing', 2, `${id}.r2`]);
+  assert.equal(db.tables.authz.length, 1);
+  const entry = db.tables.authz[0];
+  assert.equal(entry.action, 'response.analysis.rerun');
+  assert.equal(entry.actorSub, ADMIN);
+  assert.equal(entry.targetSub, OBS);
+  assert.deepEqual(entry.before, { status: 'analysis-failed', runs: 1 });
+  assert.deepEqual(entry.after, { status: 'analyzing', runs: 2, reason: 'Spot capacity' });
+  const tx = db.calls.filter((c) => c.name === 'TransactWriteCommand').at(-1)!;
+  assert.deepEqual((tx.input.TransactItems as Item[]).map((op) => (Object.values(op)[0] as Item).TableName), ['responses', 'authz']);
+  // Not again while it runs, nor from analyzed or removed.
+  assert.equal((await call(RERUN, { id }, { reason: 'Again' }, asAdmin)).body.error, 'wrong_status');
+  for (const status of ['analyzed', 'removed', 'licensed']) {
+    responseItem(id)!.status = status;
+    assert.equal((await call(RERUN, { id }, { reason: 'Again' }, asAdmin)).body.error, 'wrong_status', status);
+  }
+  assert.equal(db.tables.authz.length, 1);
+  // A response whose first start failed (still submitted) can be started by an admin too.
+  responseItem(id)!.status = 'submitted';
+  assert.equal((await call(RERUN, { id }, { reason: 'Never started' }, asAdmin)).status, 200);
+  assert.equal(executions.at(-1)!.name, `${id}.r3`);
+});
+
+test('re-run: an execution that cannot start puts the status back and fails; without a state machine it is refused', async () => {
+  const id = await submitted();
+  responseItem(id)!.status = 'analysis-failed';
+  startFails = 'ServiceUnavailable';
+  const r = await call(RERUN, { id }, { reason: 'Retry' }, asAdmin);
+  assert.equal(r.status, 503);
+  assert.equal(responseItem(id)!.status, 'analysis-failed');
+  assert.ok(logs.some((l) => l.includes('ServiceUnavailable')));
+  startFails = undefined;
+  analysisConfigured = false;
+  assert.equal((await call(RERUN, { id }, { reason: 'Retry' }, asAdmin)).body.error, 'analysis_unavailable');
+});
+
+test('moderation stops the running execution first; if it cannot be stopped nothing is removed', async () => {
+  const id = await submitted();
+  stopFails = 'ServiceUnavailable';
+  const refused = await call('POST /api/responses/{id}/remove', { id }, { reason: 'Spam' }, asAdmin);
+  assert.equal(refused.status, 503);
+  assert.equal(responseItem(id)!.status, 'analyzing');
+  assert.equal(s3.objects.size, 1);
+  assert.equal(db.tables.authz.length, 0);
+  stopFails = undefined;
+  const r = await call('POST /api/responses/{id}/remove', { id }, { reason: 'Spam' }, asAdmin);
+  assert.equal(r.status, 200);
+  assert.deepEqual(stopped, [id]);
+  assert.equal(responseItem(id)!.status, 'removed');
+  // A licensed response never had an execution: nothing to stop.
+  stopped = [];
+  const open = await licensed();
+  assert.equal((await call('POST /api/responses/{id}/remove', { id: open }, { reason: 'Spam' }, asAdmin)).status, 200);
+  assert.deepEqual(stopped, []);
 });

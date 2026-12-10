@@ -10,13 +10,16 @@ unprivileged user:
      lz4hc, zstd, with and without byte shuffling; a multi-image file) to FITS, pixel-exact;
   3. siril-cli converts a DSLR raw (a synthetic DNG) to a CFA FITS, pixel-exact, with its Bayer
      pattern;
-  4. ffmpeg decodes AVI (8-bit Y800 and 24-bit BGR) to raw frames on a pipe, pixel-exact.
+  4. ffmpeg decodes AVI (8-bit Y800 and 24-bit BGR) to raw frames on a pipe, pixel-exact;
+  5. the task commands (T-082): frame_analysis and its dependencies import in the image's venv, `analyze`
+     refuses to start without its environment, `archive` is T-083's placeholder.
 
-Usage: smoke.py [--image IMAGE] [--keep] [--only solve|xisf|raw|avi]...
+Usage: smoke.py [--image IMAGE] [--keep] [--only solve|xisf|raw|avi|task]...
 """
 from __future__ import annotations
 
 import argparse
+import json
 import math
 import os
 import shutil
@@ -288,7 +291,26 @@ def check_avi(c: Container) -> str:
     return "AVI → raw frames on a pipe, pixel-exact: " + ", ".join(results)
 
 
-CHECKS = {"solve": check_solve, "xisf": check_xisf, "raw": check_raw, "avi": check_avi}
+# ---------------------------------------------------------------------------------------------------
+# 5. The task commands (T-082): the package and its dependencies import in the image, `analyze` refuses to run
+# without its environment (it never reaches AWS here: --network none), `archive` is T-083's placeholder.
+
+
+def check_task(c: Container) -> str:
+    proc = c.run("/opt/venv/bin/python", "-I", "-B", "-m", "frame_analysis.task", "check", timeout=120)
+    if proc.returncode != 0 or '"check": "ok"' not in proc.stdout:
+        raise _fail("frame_analysis.task check failed", proc)
+    versions = json.loads(proc.stdout.strip().splitlines()[-1])
+    proc = c.run("analyze", timeout=120)
+    if proc.returncode == 0 or "REQUEST_ID is missing" not in proc.stderr:
+        raise _fail("analyze without REQUEST_ID should refuse to start", proc)
+    proc = c.run("archive", timeout=120)
+    if proc.returncode != 0 or "not-implemented" not in proc.stdout:
+        raise _fail("archive should be the T-083 placeholder", proc)
+    return f"python {versions['python']}, numpy {versions['numpy']}, astropy {versions['astropy']}, boto3 {versions['boto3']}"
+
+
+CHECKS = {"solve": check_solve, "xisf": check_xisf, "raw": check_raw, "avi": check_avi, "task": check_task}
 
 
 def main(argv: list[str] | None = None) -> int:

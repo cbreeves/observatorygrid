@@ -169,7 +169,10 @@ class AnalysisTemplate(unittest.TestCase):
     def test_state_machine_role_runs_only_this_clusters_two_task_families(self):
         sts = role_statements(self.resources, "StateMachineRole")
         self.assertEqual(set(sts), {"RunAnalysisTasks", "WatchAnalysisTasks", "PassTaskRoles", "SyncTaskEvents",
-                                    "MarkAnalysisFailed", "TableEncryptionViaDynamoDB"})
+                                    "NotifyAnalysisReady", "MarkAnalysisFailed", "TableEncryptionViaDynamoDB"})
+        notify = sts["NotifyAnalysisReady"]
+        self.assertEqual((notify["Action"], notify["Resource"]),
+                         ("lambda:InvokeFunction", {"Fn::ImportValue": "observatorygrid-analysis-ready-function-arn"}))
         run = sts["RunAnalysisTasks"]
         self.assertEqual(run["Action"], "ecs:RunTask")
         families = [r["Fn::Sub"].rsplit("/", 1)[1] for r in run["Resource"]]
@@ -354,14 +357,27 @@ class AnalysisTemplate(unittest.TestCase):
         # Archive is reached on every analysis outcome, and an analysis failure fails the execution.
         for start in ("Analyze", "AnalyzeOnDemand", "AnalysisFailed"):
             self.assertIn("Archive", self.reachable(start), start)
-        self.assertEqual(states["Analyze"]["Next"], "Archive")
-        self.assertEqual(states["AnalyzeOnDemand"]["Next"], "Archive")
+        self.assertEqual(states["Analyze"]["Next"], "NotifyReady")
+        self.assertEqual(states["AnalyzeOnDemand"]["Next"], "NotifyReady")
         outcome = states["Outcome"]
         self.assertEqual(outcome["Choices"], [{"Variable": "$.analysisFailed", "IsPresent": True,
                                                "Next": "AnalysisFailedEnd"}])
         self.assertEqual(states["AnalysisFailedEnd"]["Type"], "Fail")
         self.assertEqual(states["ArchiveFailed"]["Type"], "Fail")
         self.assertEqual(states["ArchiveOnDemand"]["Catch"][0]["Next"], "ArchiveFailed")
+
+    def test_a_finished_analysis_notifies_the_researcher_and_always_goes_on_to_archive(self):
+        notify = self.states()["NotifyReady"]
+        self.assertEqual(notify["Resource"], "arn:aws:states:::lambda:invoke")
+        self.assertEqual(notify["Parameters"], {"FunctionName": "${AnalysisReadyFunction}",
+                                                "Payload": {"requestId.$": "$.requestId", "responseId.$": "$.responseId"}})
+        self.assertEqual(self.resources["StateMachine"]["Properties"]["DefinitionSubstitutions"]["AnalysisReadyFunction"],
+                         {"Fn::ImportValue": "observatorygrid-analysis-ready-function-arn"})
+        self.assertIsNone(notify["ResultPath"])
+        self.assertEqual(notify["Next"], "Archive")
+        self.assertEqual([(c["ErrorEquals"], c["Next"]) for c in notify["Catch"]], [(["States.ALL"], "Archive")])
+        # Only a finished analysis reaches it: never the failure path.
+        self.assertNotIn("NotifyReady", self.reachable("AnalysisFailed"))
 
     def test_tasks_get_the_response_ids_and_nothing_else_from_the_input(self):
         for name in ("Analyze", "AnalyzeOnDemand", "Archive", "ArchiveOnDemand"):
@@ -394,18 +410,45 @@ class ApiStartsTheAnalysis(unittest.TestCase):
         cls.template = load(API_TEMPLATE)
         cls.resources = cls.template["Resources"]
 
-    def test_responses_function_may_start_this_state_machine_only(self):
+    def test_responses_function_may_start_this_state_machine_and_stop_its_executions_only(self):
         policy = self.resources["ResponsesStartAnalysis"]
         self.assertEqual(policy["Condition"], "HasAnalysisStateMachine")
         self.assertEqual(policy["Properties"]["Roles"], [{"Ref": "ResponsesRole"}])
-        (statement,) = policy["Properties"]["PolicyDocument"]["Statement"]
-        self.assertEqual(statement["Action"], "states:StartExecution")
-        self.assertEqual(statement["Resource"], {"Ref": "AnalysisStateMachineArn"})
+        (start, stop) = policy["Properties"]["PolicyDocument"]["Statement"]
+        self.assertEqual(start["Action"], "states:StartExecution")
+        self.assertEqual(start["Resource"], {"Ref": "AnalysisStateMachineArn"})
+        # Moderation stops a running execution first (frame-analysis.md section 8; T-082).
+        self.assertEqual(stop["Action"], "states:StopExecution")
+        self.assertEqual(stop["Resource"], {"Fn::Sub": "arn:${AWS::Partition}:states:${AWS::Region}:${AWS::AccountId}"
+                                                       ":execution:observatorygrid-analysis:*"})
         pattern = self.template["Parameters"]["AnalysisStateMachineArn"]["AllowedPattern"]
         self.assertTrue(pattern.endswith(":stateMachine:observatorygrid-analysis$"))
-        # Nobody else may touch Step Functions.
+        # Nobody else may touch Step Functions: the parameter's pattern, the two actions, the executions' ARN.
         text = API_TEMPLATE.read_text()
-        self.assertEqual(text.count("states:"), 2)  # the statement and the parameter's pattern
+        self.assertEqual(text.count("states:"), 4)
+
+    def test_the_analysis_ready_function_reads_the_response_and_emails_only(self):
+        role = self.resources["AnalysisReadyRole"]["Properties"]
+        sts = {s["Sid"]: s for p in role["Policies"] for s in p["PolicyDocument"]["Statement"]}
+        self.assertEqual(set(sts), {"Logs", "Responses", "RequestsRead", "ProfileRead", "ResponsesEmail",
+                                    "TableEncryptionViaDynamoDB"})
+        self.assertEqual(sts["Responses"]["Action"], ["dynamodb:GetItem", "dynamodb:UpdateItem"])
+        self.assertEqual(sts["Responses"]["Resource"], {"Fn::GetAtt": ["ResponsesTable", "Arn"]})
+        for sid in ("Responses", "RequestsRead"):
+            self.assertEqual(sts[sid]["Condition"], {"ForAllValues:StringLike": {"dynamodb:LeadingKeys": ["REQ#*"]}})
+        self.assertEqual(sts["RequestsRead"]["Action"], "dynamodb:GetItem")
+        self.assertEqual(sts["ProfileRead"]["Action"], "dynamodb:GetItem")
+        self.assertEqual(sts["ResponsesEmail"]["Action"], "ses:SendEmail")
+        fn = self.resources["AnalysisReadyFunction"]["Properties"]
+        self.assertEqual(fn["Role"], {"Fn::GetAtt": ["AnalysisReadyRole", "Arn"]})
+        self.assertEqual(fn["Code"], "../api/dist/analysis-ready")
+        self.assertEqual(self.template["Outputs"]["AnalysisReadyFunctionArn"]["Export"]["Name"],
+                         "observatorygrid-analysis-ready-function-arn")
+        # No resource policy: only identities in the account with lambda:InvokeFunction on it (the state machine).
+        permissions = [r for r in self.resources.values() if r["Type"] == "AWS::Lambda::Permission"
+                       and r["Properties"]["FunctionName"] in ({"Ref": "AnalysisReadyFunction"},
+                                                               {"Fn::GetAtt": ["AnalysisReadyFunction", "Arn"]})]
+        self.assertEqual(permissions, [])
 
     def test_the_api_exports_what_the_analysis_stack_imports(self):
         exports = {o["Export"]["Name"] for o in self.template["Outputs"].values() if "Export" in o}
@@ -424,7 +467,7 @@ class ApiStartsTheAnalysis(unittest.TestCase):
         walk(load()["Resources"])
         self.assertEqual(imports, {"observatorygrid-observations-bucket", "observatorygrid-observations-key-arn",
                                    "observatorygrid-responses-table-arn", "observatorygrid-responses-table-name",
-                                   "observatorygrid-data-key-arn"})
+                                   "observatorygrid-data-key-arn", "observatorygrid-analysis-ready-function-arn"})
         self.assertLessEqual(imports, exports)
 
 

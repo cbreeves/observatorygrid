@@ -4,7 +4,10 @@
 // presigned URLs within their quotas, and submit; the request's owner lists submitted responses and marks them
 // received (no downloads: frame-analysis.md §2 decision 6); admins with requests:moderate remove a response's files
 // (audited). Every route is behind the `responses` flag. Comments (§7): both parties post and read a thread on a
-// submitted response; emails carry a link only (lib/response-email.ts).
+// submitted response; emails carry a link only (lib/response-email.ts). Frame analysis (frame-analysis.md §6–§8;
+// T-082): submitting starts the response's Step Functions execution (named after its id; a second start is a no-op)
+// and the response becomes `analyzing`; both parties read the rows the analyze task writes (paged, by type) and the
+// summary on the response; an admin re-runs a failed analysis (audited); moderation stops a running execution first.
 //
 // Item layout: lib/response-files.ts. A response's id in the API is `<requestId>.<key>`, so every route finds its
 // item (pk REQ#<requestId>) without an index; `key` is the response's own id in its sk and S3 prefix.
@@ -21,7 +24,7 @@ import {
   PutObjectCommand, S3Client, UploadPartCommand,
 } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
-import { DeleteCommand, GetCommand, PutCommand, TransactWriteCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb';
+import { DeleteCommand, GetCommand, PutCommand, QueryCommand, TransactWriteCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb';
 import type { APIGatewayProxyEventV2 } from 'aws-lambda';
 import { isCancelled, loadUser } from '../lib/applications.ts';
 import { auditPut, type DocClient, type TransactItem } from '../lib/authz.ts';
@@ -29,7 +32,7 @@ import { config } from '../lib/config.ts';
 import { HttpError, json, type Result } from '../lib/http.ts';
 import { api, type AuthedRoute, type Principal, type Routes } from '../lib/middleware.ts';
 import {
-  commentPrefix, filePrefix, fileSk, itemsWithPrefix, obsPk, purgeFiles, QUOTA_SK, queryAll, releaseUpload, reqPk, RESP_PREFIX,
+  analysisPrefix, commentPrefix, filePrefix, fileSk, itemsWithPrefix, obsPk, purgeFiles, QUOTA_SK, queryAll, releaseUpload, reqPk, RESP_PREFIX,
   respSk, uploadPrefix, uploadSk, type PurgeDeps, type PurgeTarget, type Raw, type Sender,
 } from '../lib/response-files.ts';
 import { sendEmail, type Mailer } from '../lib/researcher-email.ts';
@@ -38,8 +41,10 @@ import { DetailedError, detailed, ID as REQUEST_ID, invalid, type StoredRequest 
 import { ddb } from '../lib/sessions.ts';
 import { count } from '../lib/usage.ts';
 import { SESv2Client } from '@aws-sdk/client-sesv2';
+import { SFNClient } from '@aws-sdk/client-sfn';
+import { executionName, stepFunctionsRunner, type AnalysisRunner } from '../lib/analysis-runner.ts';
 import {
-  canSubmit, canTransition, checkFile, cleanText, isEditable, MAX_NOTE, MAX_PART_URLS_PER_CALL, OBSERVER_QUOTA_BYTES,
+  FRAME_TYPES, canSubmit, canTransition, checkFile, cleanText, isEditable, MAX_NOTE, MAX_PART_URLS_PER_CALL, OBSERVER_QUOTA_BYTES,
   PRESIGN_SECONDS, RESPONSE_MODES, RESPONSE_QUOTA_BYTES, responseKey, uploadPlan, validateLinks, validateUpload,
   type FileCategory, type Inspection, type ResponseMode, type ResponseNight, type ResponseStatus,
 } from '../../../shared/responses/index.ts';
@@ -66,6 +71,8 @@ export interface ResponsesDeps {
   bucket: string;
   /** Notification emails (SES): link only, never comment text or file names. */
   mailer: Mailer;
+  /** Frame-analysis executions (Step Functions). */
+  analysis: AnalysisRunner;
   /** Milliseconds; Date.now in production. */
   clock: () => number;
   newId: () => string;
@@ -111,6 +118,18 @@ export interface StoredResponse {
   createdAt: string;
   updatedAt: string;
   submittedAt?: string;
+  // Frame analysis (T-082): set on submit and re-run by the API, the rest by the analyze task.
+  /** The request's targets at submit: the solver's position hints (frame-analysis.md §3). */
+  analysisTargets?: { name: string; raDeg: number; decDeg: number }[];
+  /** Analyses started (1 at submit, + 1 per re-run) and the latest execution's name. */
+  analysisRuns?: number;
+  analysisExecution?: string;
+  analysisStartedAt?: string;
+  analysisProgress?: { files: number; filesDone: number; rows: number };
+  /** The summary as JSON (shared/responses/analysis.ts AnalysisSummary). */
+  analysisSummary?: string;
+  analyzedAt?: string;
+  analysisNotifiedAt?: string;
 }
 
 interface StoredFile {
@@ -225,6 +244,28 @@ function fileView(f: StoredFile, request: StoredRequest | undefined, r: StoredRe
   });
 }
 
+/** The stored summary, or null (none yet, or not readable). */
+function parsedSummary(r: StoredResponse): unknown {
+  if (typeof r.analysisSummary !== 'string') return null;
+  try {
+    return JSON.parse(r.analysisSummary) as unknown;
+  } catch {
+    return null;
+  }
+}
+
+/** The analysis as both parties see it (frame-analysis.md §7): progress while analyzing, then the summary. */
+function analysisView(r: StoredResponse): Raw | undefined {
+  if (!r.analysisRuns && !r.analysisStartedAt && !r.analysisSummary) return undefined;
+  return {
+    startedAt: r.analysisStartedAt ?? null,
+    analyzedAt: r.analyzedAt ?? null,
+    progress: r.analysisProgress ?? null,
+    summary: parsedSummary(r),
+    runs: r.analysisRuns ?? 1,
+  };
+}
+
 /** What both parties see of a response. Never the observer's sub. */
 function sharedView(r: StoredResponse): Raw {
   return plain({
@@ -232,6 +273,7 @@ function sharedView(r: StoredResponse): Raw {
     siteRegion: r.siteRegion, mode: r.mode, license: r.license, note: r.note, externalLinks: r.externalLinks,
     status: r.status, receivedAt: r.receivedAt, removal: r.removal, bytes: r.bytes, fileCount: r.fileCount,
     retainUntil: r.retainUntil, createdAt: r.createdAt, updatedAt: r.updatedAt, submittedAt: r.submittedAt,
+    analysis: analysisView(r),
   });
 }
 
@@ -854,13 +896,63 @@ function canSubmitNow(r: StoredResponse, files: StoredFile[]): { ok: boolean; re
   return { ok: reasons.length === 0, reasons };
 }
 
+/** At most this many request targets are kept as solver hints. */
+const MAX_ANALYSIS_TARGETS = 50;
+
+/** The request's targets with a usable position: the analyze task's solver hints (frame-analysis.md §3). */
+function analysisTargets(request: StoredRequest | undefined): { name: string; raDeg: number; decDeg: number }[] {
+  const targets = (request?.data.targets ?? []) as { name?: unknown; raDeg?: unknown; decDeg?: unknown }[];
+  return targets
+    .filter((t) => typeof t.raDeg === 'number' && Number.isFinite(t.raDeg) && typeof t.decDeg === 'number' && Number.isFinite(t.decDeg) && Math.abs(t.decDeg) <= 90)
+    .slice(0, MAX_ANALYSIS_TARGETS)
+    .map((t) => ({ name: typeof t.name === 'string' ? t.name : '', raDeg: t.raDeg as number, decDeg: t.decDeg as number }));
+}
+
+/**
+ * Starts the response's analysis (frame-analysis.md §6): the execution named after the response id (a duplicate
+ * start is a no-op), then `submitted → analyzing` (the task does the same; whichever comes first). Never throws:
+ * a failure leaves the response `submitted`, and submitting again (or an admin's re-run) starts it.
+ */
+async function startAnalysis(deps: ResponsesDeps, r: StoredResponse): Promise<ResponseStatus> {
+  const name = r.analysisExecution ?? executionName(r.requestId, r.id, 1);
+  try {
+    const outcome = await deps.analysis.start(name, { requestId: r.requestId, responseId: r.id });
+    if (outcome === 'unconfigured') return 'submitted';
+    count('event', 'responses.analysis-started', outcome);
+  } catch (err) {
+    console.error('responses: submitted; analysis not started', { error: err instanceof Error ? err.name : 'Error' });
+    return 'submitted';
+  }
+  try {
+    await deps.db.send(
+      new UpdateCommand({
+        TableName: deps.tables.responses,
+        Key: { pk: r.pk, sk: r.sk },
+        UpdateExpression: 'SET #s = :analyzing, updatedAt = :at',
+        ConditionExpression: '#s = :submitted',
+        ExpressionAttributeNames: { '#s': 'status' },
+        ExpressionAttributeValues: { ':analyzing': 'analyzing', ':submitted': 'submitted', ':at': now(deps) },
+      }),
+    );
+  } catch (err) {
+    if (!isCancelled(err)) throw err;
+  }
+  return ((await getResponse(deps, r.requestId, r.id)) ?? r).status;
+}
+
 /**
  * Submits (§4): refused without the license, while uploads are in progress, with no files, or while a zip holds
- * executables or extreme compression (canSubmit, on the stored inspection). Sets `submitted` (T-082 starts the
- * analysis) and counts it on the commitment, in one transaction; files are frozen from then on.
+ * executables or extreme compression (canSubmit, on the stored inspection). Sets `submitted` and counts it on the
+ * commitment, in one transaction; files are frozen from then on. Then the researcher is emailed and the analysis
+ * starts (frame-analysis.md §6). Submitting a `submitted` response again only starts its analysis (a start that
+ * failed); no second email, no second count.
  */
 async function submit(deps: ResponsesDeps, principal: Principal, id: string | undefined): Promise<Result> {
   const r = await loadOwn(deps, principal, id);
+  if (r.status === 'submitted') {
+    const status = await startAnalysis(deps, r);
+    return json(200, { response: ownerView({ ...r, status }), analysisStarted: status !== 'submitted' });
+  }
   if (!isEditable(r.status)) throw new HttpError(409, 'already_submitted', 'This response has already been submitted.');
   const files = await filesOf(deps, r);
   const check = canSubmitNow(r, files);
@@ -870,15 +962,21 @@ async function submit(deps: ResponsesDeps, principal: Principal, id: string | un
   const iso = now(deps);
   const commitKey = { pk: reqPk(r.requestId), sk: COMMIT_PREFIX + r.observerSub };
   const commitment = await getItem(deps, deps.tables.requests, commitKey);
+  const targets = analysisTargets(await getRequest(deps, r.requestId));
+  const execution = executionName(r.requestId, r.id, 1);
   const items: TransactItem[] = [
     {
       Update: {
         TableName: deps.tables.responses,
         Key: { pk: r.pk, sk: r.sk },
-        UpdateExpression: 'SET #s = :submitted, submittedAt = :at, updatedAt = :at',
+        UpdateExpression:
+          'SET #s = :submitted, submittedAt = :at, updatedAt = :at, analysisTargets = :targets, analysisRuns = :one, analysisExecution = :execution',
         ConditionExpression: '#s = :licensed AND uploads = :zero AND fileCount = :n',
         ExpressionAttributeNames: { '#s': 'status' },
-        ExpressionAttributeValues: { ':submitted': 'submitted', ':licensed': 'licensed', ':at': iso, ':zero': 0, ':n': files.length },
+        ExpressionAttributeValues: {
+          ':submitted': 'submitted', ':licensed': 'licensed', ':at': iso, ':zero': 0, ':n': files.length, ':targets': targets, ':one': 1,
+          ':execution': execution,
+        },
       },
     },
   ];
@@ -901,7 +999,9 @@ async function submit(deps: ResponsesDeps, principal: Principal, id: string | un
   }
   count('event', 'responses.submitted');
   await notify(deps, 'researcher', r, submittedEmail({ siteOrigin: deps.mailer.siteOrigin, responseId: responseIdOf(r) }), false);
-  return json(200, { response: ownerView({ ...r, status: 'submitted', submittedAt: iso, updatedAt: iso }) });
+  const fresh: StoredResponse = { ...r, status: 'submitted', submittedAt: iso, updatedAt: iso, analysisTargets: targets, analysisRuns: 1, analysisExecution: execution };
+  const status = await startAnalysis(deps, fresh);
+  return json(200, { response: ownerView({ ...fresh, status }), analysisStarted: status !== 'submitted' });
 }
 
 // ------------------------------------------------------------ researcher: received
@@ -931,6 +1031,163 @@ async function markReceived(deps: ResponsesDeps, principal: Principal, id: strin
   return json(200, { response: researcherView({ ...r, receivedAt: iso }) });
 }
 
+// ------------------------------------------------------------ analysis (frame-analysis.md §3, §7, §8)
+
+/** Rows per page of GET /api/responses/{id}/analysis. */
+export const ANALYSIS_PAGE = 100;
+/** DynamoDB reads per call of GET /api/responses/{id}/analysis. */
+const MAX_ANALYSIS_READS = 10;
+/** `type=`: a frame type, or `unknown` (rows whose type was not decided, e.g. files that could not be read). */
+const ANALYSIS_TYPES: readonly string[] = [...FRAME_TYPES, 'unknown'];
+const ANALYSIS_SK = /^ANALYSIS#[0-9a-f-]{36}#[0-9a-f-]{36}#\d{6}#\d{4}$/;
+
+const badCursor = () => invalid({ cursor: 'invalid' });
+
+function encodeCursor(sk: string): string {
+  return Buffer.from(sk, 'utf8').toString('base64url');
+}
+
+/** A cursor is the last row's sort key, which must belong to this response. */
+function decodeCursor(raw: string, key: string): string {
+  if (raw.length > 200 || !/^[A-Za-z0-9_-]+$/.test(raw)) throw badCursor();
+  const sk = Buffer.from(raw, 'base64url').toString('utf8');
+  if (!sk.startsWith(analysisPrefix(key)) || !ANALYSIS_SK.test(sk)) throw badCursor();
+  return sk;
+}
+
+/** The row as the analyze task wrote it; a row that cannot be parsed is left out (never happens in practice). */
+function parsedRow(item: Raw): unknown {
+  try {
+    return typeof item.row === 'string' ? (JSON.parse(item.row) as unknown) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * GET /api/responses/{id}/analysis?type=&cursor= (frame-analysis.md §7): the rows of the results table, for the
+ * observer who owns the response and the request's owner once it is submitted; anyone else 404 (403 without
+ * either permission). Paged in sort-key order (file, then unit and row), `ANALYSIS_PAGE` rows at most, optionally
+ * one frame type; with the response's status and progress so a page can poll while it is analyzing.
+ */
+async function listAnalysis(deps: ResponsesDeps, principal: Principal, id: string | undefined, query: Record<string, string | undefined>): Promise<Result> {
+  if (!principal.has(OBSERVER) && !principal.has(REQUESTS_CREATE)) throw forbidden();
+  const { r } = await partyOf(deps, principal, id);
+  for (const k of Object.keys(query)) if (!['type', 'cursor'].includes(k)) throw invalid({ [k]: 'unknown' });
+  const type = query.type || undefined;
+  if (type !== undefined && !ANALYSIS_TYPES.includes(type)) throw invalid({ type: 'invalid' });
+  const after = query.cursor ? decodeCursor(query.cursor, r.id) : undefined;
+  const rows: unknown[] = [];
+  let start: Raw | undefined = after ? { pk: r.pk, sk: after } : undefined;
+  let last: string | undefined;
+  // A type filter applies after DynamoDB's page limit, so read on until a page is full or the rows end, within a
+  // few reads per call (the cursor carries on from where the last read stopped).
+  let reads = 0;
+  do {
+    reads += 1;
+    const out = (await deps.db.send(
+      new QueryCommand({
+        TableName: deps.tables.responses,
+        KeyConditionExpression: 'pk = :pk AND begins_with(sk, :p)',
+        ExpressionAttributeValues: { ':pk': r.pk, ':p': analysisPrefix(r.id), ...(type && type !== 'unknown' ? { ':t': type } : {}) },
+        ...(type ? { FilterExpression: type === 'unknown' ? 'attribute_not_exists(#t)' : '#t = :t', ExpressionAttributeNames: { '#t': 'frameType' } } : {}),
+        ExclusiveStartKey: start,
+        Limit: ANALYSIS_PAGE - rows.length,
+        ConsistentRead: true,
+      }),
+    )) as { Items?: Raw[]; LastEvaluatedKey?: Raw };
+    for (const item of out.Items ?? []) {
+      const row = parsedRow(item);
+      if (row !== undefined) rows.push(row);
+      last = String(item.sk);
+    }
+    start = out.LastEvaluatedKey;
+    if (start && typeof start.sk === 'string') last = start.sk;
+  } while (start && rows.length < ANALYSIS_PAGE && reads < MAX_ANALYSIS_READS);
+  return json(200, {
+    rows,
+    cursor: start && last ? encodeCursor(last) : null,
+    status: r.status,
+    progress: r.analysisProgress ?? null,
+  });
+}
+
+/** An admin re-runs this many analyses of one response at most (the execution name's suffix). */
+const MAX_ANALYSIS_RUNS = 20;
+/** Statuses an admin may re-run the analysis from: it failed, or it never started. */
+const RERUNNABLE: readonly ResponseStatus[] = ['analysis-failed', 'submitted'];
+
+/**
+ * POST /api/responses/{id}/analysis/rerun (requests:moderate; frame-analysis.md §8): a failed analysis (or one that
+ * never started) runs again in a new execution, `<id>.r<n>`. The response becomes `analyzing` in one transaction
+ * with the audit entry; then the execution starts. If it cannot start, the status goes back and the call fails.
+ * The task skips files that already have rows, so only the missing ones are analyzed.
+ */
+async function rerunAnalysis(deps: ResponsesDeps, principal: Principal, id: string | undefined, body: Raw): Promise<Result> {
+  const reason = readReason(body);
+  for (const k of Object.keys(body)) if (k !== 'reason') throw invalid({ [k]: 'unknown' });
+  const { requestId, key } = parseResponseId(id);
+  const r = await getResponse(deps, requestId, key);
+  if (!r) throw notFound();
+  if (!RERUNNABLE.includes(r.status)) throw new HttpError(409, 'wrong_status', `A ${r.status} response's analysis cannot be re-run.`);
+  if (!deps.analysis.configured) throw new HttpError(409, 'analysis_unavailable', 'Frame analysis is not set up.');
+  const run = (r.analysisRuns ?? 1) + 1;
+  if (run > MAX_ANALYSIS_RUNS) throw new HttpError(409, 'too_many_runs', 'This response\'s analysis has been re-run too many times.');
+  const execution = executionName(r.requestId, r.id, run);
+  const iso = now(deps);
+  try {
+    await transact(deps, [
+      {
+        Update: {
+          TableName: deps.tables.responses,
+          Key: { pk: r.pk, sk: r.sk },
+          UpdateExpression: 'SET #s = :analyzing, analysisRuns = :run, analysisExecution = :execution, analysisStartedAt = :at, updatedAt = :at',
+          ConditionExpression: '#s = :was',
+          ExpressionAttributeNames: { '#s': 'status' },
+          ExpressionAttributeValues: { ':analyzing': 'analyzing', ':run': run, ':execution': execution, ':at': iso, ':was': r.status },
+        },
+      },
+      auditPut(
+        deps.tables.authz,
+        {
+          actorSub: principal.sub,
+          action: 'response.analysis.rerun',
+          target: `${reqPk(r.requestId)}#${respSk(r.id)}`,
+          targetSub: r.observerSub,
+          before: { status: r.status, runs: r.analysisRuns ?? 1 },
+          after: { status: 'analyzing', runs: run, reason },
+        },
+        deps.clock(),
+      ),
+    ]);
+  } catch (err) {
+    if (isCancelled(err)) throw conflict();
+    throw err;
+  }
+  try {
+    await deps.analysis.start(execution, { requestId: r.requestId, responseId: r.id });
+  } catch (err) {
+    console.error('responses: analysis re-run not started', { error: err instanceof Error ? err.name : 'Error' });
+    try {
+      await deps.db.send(
+        new UpdateCommand({
+          TableName: deps.tables.responses,
+          Key: { pk: r.pk, sk: r.sk },
+          UpdateExpression: 'SET #s = :was, updatedAt = :at',
+          ConditionExpression: '#s = :analyzing AND analysisExecution = :execution',
+          ExpressionAttributeNames: { '#s': 'status' },
+          ExpressionAttributeValues: { ':was': r.status, ':analyzing': 'analyzing', ':execution': execution, ':at': now(deps) },
+        }),
+      );
+    } catch (undo) {
+      if (!isCancelled(undo)) throw undo;
+    }
+    throw new HttpError(503, 'analysis_not_started', 'The analysis could not be started. Try again.');
+  }
+  count('event', 'responses.analysis-rerun');
+  return json(200, { response: sharedView((await getResponse(deps, requestId, key)) ?? r) });
+}
+
 // ------------------------------------------------------------ moderation (§5)
 
 function readReason(body: Raw): string {
@@ -956,6 +1213,15 @@ async function moderate(deps: ResponsesDeps, principal: Principal, id: string | 
   let next = r;
   if (r.status !== 'removed') {
     if (!canTransition(r.status, 'removed')) throw new HttpError(409, 'wrong_status', `A ${r.status} response cannot be removed.`);
+    // A running analysis (or archive) stops first (frame-analysis.md §8): nothing reads the files once they go.
+    if (r.analysisExecution) {
+      try {
+        await deps.analysis.stop(r.analysisExecution);
+      } catch (err) {
+        console.error('responses: analysis not stopped; nothing removed', { error: err instanceof Error ? err.name : 'Error' });
+        throw new HttpError(503, 'analysis_running', 'The analysis of this response could not be stopped. Try again.');
+      }
+    }
     const removal = { reason, at: iso };
     try {
       await transact(deps, [
@@ -1207,6 +1473,12 @@ export function responsesRoutes(deps: () => ResponsesDeps): Routes {
       handle: ({ principal, event }) => deleteComment(d(), principal, pathParam(event, 'id'), pathParam(event, 'cid')),
     },
     'POST /api/responses/{id}/remove': moderator({ handle: ({ principal, event, body }) => detailed(() => moderate(d(), principal, pathParam(event, 'id'), body)) }),
+    // Both parties; who may read is decided in code (frame-analysis.md §7).
+    'GET /api/responses/{id}/analysis': {
+      auth: 'authenticated', flag: 'responses',
+      handle: ({ principal, event }) => detailed(() => listAnalysis(d(), principal, pathParam(event, 'id'), event.queryStringParameters ?? {})),
+    },
+    'POST /api/responses/{id}/analysis/rerun': moderator({ handle: ({ principal, event, body }) => detailed(() => rerunAnalysis(d(), principal, pathParam(event, 'id'), body)) }),
   };
 }
 
@@ -1237,6 +1509,7 @@ function productionDeps(): ResponsesDeps {
         command instanceof PutObjectCommand ? getSignedUrl(s3, command, options) : getSignedUrl(s3, command, options),
       bucket: config.observationsBucket,
       mailer: { client: new SESv2Client({}), from: config.emailFrom, configurationSet: config.emailConfigurationSet, siteOrigin: config.siteOrigin },
+      analysis: stepFunctionsRunner(new SFNClient({}), config.analysisStateMachineArn),
       clock: Date.now,
       newId: randomUUID,
     };

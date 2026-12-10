@@ -10,7 +10,7 @@ CloudFormation templates for ObservatoryGrid:
 | `identity.yaml` | `us-east-2` | Cognito user pool (email sign-in, mail through SES), optional Google/Facebook/Apple federation, and a confidential app client whose secret is kept in Secrets Manager. |
 | `artifacts.yaml` | `us-east-2` | Private bucket for packaged Lambda code. |
 | `api.yaml` | `us-east-2` | HTTP API, auth/profile/authorizer/usage-collect/admin/researcher/equipment/inbox/requests/costs/costs-fetch/responses/observation-inspect/responses-sweep Lambdas, KMS keys (RSA for JWE, symmetric for data), and DynamoDB tables for profiles, sessions, authorization data, usage counts, researcher applications, observers' equipment, contact messages, science requests, responses to requests and platform costs snapshots. The admin Lambda serves `/api/admin/*` (permissions, roles, users, route requirements, audit; `docs/design/authorization.md` §9; feature flag states, `docs/design/feature-flags.md` §6, using `ResearcherNoticeVersion` for the `researchers` flag's `everyone` precondition). The researcher Lambda serves `/api/researcher/*` (applications; `docs/design/researcher-applications.md` §5); the parameter `ResearcherNoticeVersion` (default `2026-12-09`, the approved notice) is the Researcher Privacy Notice version applications must have accepted (and, while it ends in `-draft`, the admin API refuses to turn `researchers` on for everyone). The equipment Lambda serves `/api/equipment` (observers' inventory, imaging trains, sites and observer profile in `EquipmentTable`, behind the `observers` flag and the `observer` permission; site locations are encrypted with the data key under the context `purpose: site-location`; `docs/design/equipment.md` §6, §7). The inbox Lambda serves the contact form (`POST /api/contact`, public, and `POST /api/contact/me`) and the admin Inbox (`/api/admin/inbox*`, permission `inbox:manage`), storing messages in `InboxTable` (`docs/design/contact-inbox.md` §4, §5); parameters `InboxNotifyAddress` (operations address told about new messages; empty: none), `InboxReplyTo` (Reply-To of acknowledgements and replies; empty: replies are refused) and `InboxIssueRepository` (default `cbreeves/observatorygrid`, the repository issue links must point to). The requests Lambda serves `/api/requests` (researchers create, edit, publish, close and cancel science requests in `RequestsTable`, behind the `requests` flag and the `requests:create` permission) and `GET /api/admin/requests` and `POST /api/admin/requests/{id}/unpublish` (`admin` and `requests:moderate`; unpublishing is audited); an EventBridge rule (`RequestsExpirySchedule`, daily at 00:15 UTC) invokes it to mark published requests whose time has passed as expired (`docs/design/science-requests.md` §3.6, §9). Observers search published requests (`GET /api/requests/search`), see one with a checklist per train–site pair (`GET /api/requests/{id}`), commit, change and withdraw (`/api/requests/{id}/commitments`), list their commitments (`GET /api/requests/committed`) and, only when they match, see the researcher's details (`GET /api/requests/{id}/researcher`); owners see their requests' commitments (`GET /api/requests/{id}/commitments`) (`docs/design/science-requests.md` §6, §7). For that its role may also read observers' equipment partitions and decrypt site locations (`purpose: site-location` only), read display names from `ProfileTable` (GetItem) and read request owners' partitions of `ApplicationsTable` (Query), all read-only. Platform costs (`docs/design/platform-costs.md` §3–§5): an EventBridge rule (`CostsFetchSchedule`, daily at 07:00 UTC) invokes the costs-fetch Lambda, which reads the bill from Cost Explorer (`us-east-1`), the user pool's estimated user count and the month's visits from `UsageTable`, and writes a snapshot to `CostsTable` (`SNAPSHOT / LATEST` and one dated copy a day, 400-day TTL; nothing account-specific). Its role holds the approved exception `ce:GetCostAndUsage` and `ce:GetCostForecast` on `*` (§4), and nothing else on `*`. The costs Lambda serves `GET /api/costs` (any signed-in user, behind the `costs` flag) and may only read `CostsTable`. Responses to requests (`docs/design/request-responses.md` §8): the private `ObservationsBucket` (`observatorygrid-observations-<account>-<region>`), encrypted with its own key `ObservationsKey` (`alias/observatorygrid-observations`), `ResponsesTable`, and three functions with their own roles: `ResponsesFunction` (the responses API of §10 except comments, behind the `responses` flag: observers create a response to their own commitment, accept the Observation License, upload straight to S3 with presigned URLs within their quotas and submit; request owners list submitted responses and mark them received, with no downloads; `requests:moderate` removes a response's files, audited; T-072), `ObservationInspectFunction` (started by the bucket's event for each object under `responses/`; T-074) and `ResponsesSweepFunction` (daily retention sweep, `ResponsesSweepSchedule` at 00:45 UTC; T-074); see "Observations storage" under step 5. |
-| `analysis.yaml` | `us-east-2` | Frame analysis (`docs/design/frame-analysis.md` §6): a private VPC (two private subnets, no internet or NAT gateway), S3 and DynamoDB gateway endpoints, `ecr.api`, `ecr.dkr` and `logs` interface endpoints in one Availability Zone, the `observatorygrid-analysis` ECR repository, an ECS cluster (Fargate and Fargate Spot) with the `analyze` and `archive` task definitions and their roles, the `observatorygrid-analysis` state machine, the operator alarm topic and an alarm on failed executions. Imports the observations bucket, its key, `ResponsesTable` and the data key from the API stack. See "9. Frame analysis". |
+| `analysis.yaml` | `us-east-2` | Frame analysis (`docs/design/frame-analysis.md` §6): a private VPC (two private subnets, no internet or NAT gateway), S3 and DynamoDB gateway endpoints, `ecr.api`, `ecr.dkr` and `logs` interface endpoints in one Availability Zone, the `observatorygrid-analysis` ECR repository, an ECS cluster (Fargate and Fargate Spot) with the `analyze` and `archive` task definitions and their roles, the `observatorygrid-analysis` state machine, the operator alarm topic and an alarm on failed executions. Imports the observations bucket, its key, `ResponsesTable`, the data key and the analysis-ready function from the API stack. See "9. Frame analysis". |
 | `deploy.py` | | Runs the deployment steps below. |
 
 `deploy.py` runs every deployment step below. It uses only the Python standard
@@ -194,12 +194,23 @@ routes do is behind the `contact` flag.
 
 Once the analysis stack exists (step 9), the step also passes its
 `StateMachineArn` as `AnalysisStateMachineArn`, which gives `ResponsesFunction`
-`states:StartExecution` on that state machine only (`ResponsesStartAnalysis`) and
+`states:StartExecution` on that state machine and `states:StopExecution` on its
+executions only (`ResponsesStartAnalysis`; submit starts a response's analysis,
+an admin's re-run starts another, moderation removal stops a running one) and
 sets its `ANALYSIS_STATE_MACHINE_ARN`. Without the stack the parameter keeps its
-value (empty: no policy). The API stack exports `observatorygrid-observations-bucket`,
+value (empty: no policy, and submitted responses stay `submitted`). The API stack
+exports `observatorygrid-observations-bucket`,
 `observatorygrid-observations-key-arn`, `observatorygrid-responses-table-arn`,
-`observatorygrid-responses-table-name` and `observatorygrid-data-key-arn` for the
-analysis stack, so it must be deployed (once) before that stack.
+`observatorygrid-responses-table-name`, `observatorygrid-data-key-arn` and
+`observatorygrid-analysis-ready-function-arn` for the analysis stack, so it must
+be deployed (once, and again whenever an export is added) before that stack.
+
+`AnalysisReadyFunction` (T-082) sends the request owner's "analysis ready" email
+(a link only, once per response). Only the analysis stack's state machine invokes
+it, through its role's `lambda:InvokeFunction` on the exported ARN; the function
+has no resource policy. Its role reads and updates the response item
+(`ResponsesTable`, `REQ#` partitions), reads the request and the owner's profile,
+and sends through the SES identity and configuration set.
 
 #### Observations storage (responses to science requests)
 
@@ -272,8 +283,14 @@ in the change set:
   so the route map holds the new routes; until then the authorizer refuses
   them, and with the flag off the function answers 404.
 - `ResponsesStartAnalysis` (only once the analysis stack exists) allows
-  `states:StartExecution` on the `observatorygrid-analysis` state machine only,
-  and the five exports for the analysis stack are new.
+  `states:StartExecution` on the `observatorygrid-analysis` state machine and
+  `states:StopExecution` on its executions only, and the exports for the
+  analysis stack are new.
+- With T-082: `ResponsesAnalysisRoute` (`GET /api/responses/{id}/analysis`),
+  `ResponsesAnalysisRerunRoute` (`POST /api/responses/{id}/analysis/rerun`),
+  `AnalysisReadyFunction`, `AnalysisReadyRole`, `AnalysisReadyLogGroup` and the
+  export `observatorygrid-analysis-ready-function-arn` are **Add**. Run
+  `authz-bootstrap` again so the route map holds the two routes.
 
 ### 6. Route `/api/*` through CloudFront
 
@@ -358,11 +375,13 @@ and says what to do. It reads the table name from the API stack's
    `DELETE /api/responses/{id}/uploads/{uid}` and
    `DELETE /api/responses/{id}/files/{fid}` → `observer`;
    `GET /api/requests/{id}/responses` and `POST /api/responses/{id}/received`
-   → `requests:create`; `GET /api/responses/{id}` and the three comment routes
+   → `requests:create`; `GET /api/responses/{id}`, its analysis rows
+   (`GET /api/responses/{id}/analysis`) and the three comment routes
    (`GET`/`POST /api/responses/{id}/comments`, `DELETE …/comments/{cid}`) →
    `authenticated` (they serve the observer, the request owner and, for
    deleting, admins with `requests:moderate`; the responses function decides); and
-   `POST /api/responses/{id}/remove` → `requests:moderate`.
+   `POST /api/responses/{id}/remove` and `POST /api/responses/{id}/analysis/rerun`
+   → `requests:moderate`.
    `POST /api/contact` is public and needs no requirement;
 3. adds the user to `admin`, sets their `tokensValidAfter` to now, writes an
    audit entry (actor `bootstrap`) and increments `CONFIG/VERSION`;
@@ -469,7 +488,7 @@ anything; `--review` is refused.
 ### 9. Frame analysis
 
 ```sh
-python3 infrastructure/deploy.py api                              # once: the exports the analysis stack imports
+python3 infrastructure/deploy.py api                              # first: the exports the analysis stack imports
 python3 infrastructure/deploy.py analysis --operator-email ops@example.com
 python3 infrastructure/deploy.py analysis-image                   # build and push the image of this commit
 python3 infrastructure/deploy.py analysis                         # point the task definitions at it
@@ -531,10 +550,21 @@ What the stack holds:
   still fails, `MarkAnalysisFailed` sets the response's `status` to
   `analysis-failed` (only from `submitted` or `analyzing`). `Archive` runs
   either way, with the same Spot-then-on-demand pattern; an execution whose
-  analysis or archive failed ends failed. `StateMachineRole` may run the two
-  task families in this cluster, watch and stop their tasks, pass the two
-  roles to ECS, use Step Functions' managed ECS event rule, and update
-  `ResponsesTable` items in `REQ#` partitions.
+  analysis or archive failed ends failed. A finished analysis first invokes
+  the API stack's `AnalysisReadyFunction` (`NotifyReady`: the researcher's
+  email, retried twice; a failure goes on to `Archive`). `StateMachineRole` may
+  run the two task families in this cluster, watch and stop their tasks, pass
+  the two roles to ECS, use Step Functions' managed ECS event rule, invoke that
+  one function, and update `ResponsesTable` items in `REQ#` partitions.
+- **Image.** `analysis/Dockerfile` installs Debian's `python3` from the pinned
+  snapshot and a venv (`/opt/venv`) with `analysis/requirements.txt` (binary
+  wheels only), copies `frame_analysis/`, and puts the task commands `analyze`
+  and `archive` on `PATH` (no entrypoint). `analyze` (T-082) reads the
+  response's file items, streams each file (a zip entry by entry) to the task's
+  disk, writes `ANALYSIS#…` rows to `ResponsesTable` as each finishes (skipping
+  files that already have rows, so a retried task resumes), keeps progress on
+  the response and ends with the summary and status `analyzed`. `archive` does
+  nothing until T-083.
 
 **The one `*` resource (approved exception, CLAUDE.md rule 3):** pulling from
 a private ECR repository needs `ecr:GetAuthorizationToken`, which has no
@@ -562,6 +592,8 @@ change set:
 - the task definitions are X86_64, 2 vCPU, 8 GB, 50 GiB, with the image tag you
   pushed (`:unset` before the first push);
 - the state machine's Spot/on-demand retries, 6-hour timeouts and failure path;
+  `NotifyReady` invokes only the analysis-ready function and always goes on to
+  `Archive`;
 - the alarm notifies `OperatorTopic`; confirm the email subscription.
 
 ## Design notes
