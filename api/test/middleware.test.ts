@@ -41,6 +41,7 @@ const routes: Routes = {
   'GET /req': { auth: 'authenticated', require: 'special', handle: () => json(200, { ok: true }) },
   'POST /echo': { csrf: true, handle: ({ body }) => json(200, body) },
   'POST /nobody': { body: false, handle: ({ body }) => json(200, body) },
+  'POST /large': { maxBodyBytes: 20_000, handle: ({ body }) => json(200, { size: JSON.stringify(body).length }) },
   'POST /http': { handle: () => { throw new HttpError(409, 'conflict', 'nope'); } },
   'POST /boom': { handle: () => { throw new Error('secret detail'); } },
 };
@@ -121,6 +122,14 @@ test('bad and oversized bodies are rejected with an error field', async () => {
   assert.equal(bad.statusCode, 400);
   assert.equal(parse(bad).error, 'bad_json');
   const big = await handler(event('POST /echo', { body: JSON.stringify({ a: 'x'.repeat(9000) }), headers: csrfHeaders }));
+  assert.equal(big.statusCode, 413);
+  assert.equal(parse(big).error, 'too_large');
+});
+
+test('a route may accept a larger body, up to its own limit', async () => {
+  const mid = await handler(event('POST /large', { body: JSON.stringify({ a: 'x'.repeat(9000) }) }));
+  assert.equal(mid.statusCode, 200);
+  const big = await handler(event('POST /large', { body: JSON.stringify({ a: 'x'.repeat(20_001) }) }));
   assert.equal(big.statusCode, 413);
   assert.equal(parse(big).error, 'too_large');
 });

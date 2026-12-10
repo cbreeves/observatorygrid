@@ -2,7 +2,7 @@
 import { build, context } from 'esbuild';
 import { rmSync } from 'node:fs';
 
-const handlers = ['admin', 'auth', 'authorizer', 'equipment', 'inbox', 'profile', 'researcher', 'usage-collect', 'usage-read'];
+const handlers = ['admin', 'auth', 'authorizer', 'equipment', 'inbox', 'profile', 'requests', 'researcher', 'usage-collect', 'usage-read'];
 // --watch: rebuild on every change (local-infra/up.sh); stays running until interrupted.
 const watch = process.argv.includes('--watch');
 rmSync('dist', { recursive: true, force: true });

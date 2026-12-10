@@ -96,3 +96,24 @@
 .count {
   align-self: flex-end;
 }
+
+/* ------------------------------------------------------------ Contact form (T-110) */
+
+/* The honeypot field: off-screen, so people and assistive technology never meet it; bots fill it in. */
+.hp-field {
+  position: absolute;
+  left: -10000px;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+}
+
+.contact-preview {
+  margin: 0;
+  padding: var(--space-3);
+  border: 1px solid var(--border);
+  background: var(--code-bg);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: var(--font-sm);
+}

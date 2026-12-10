@@ -4,7 +4,7 @@
 import { posts } from '../posts';
 import { canSee, type Access, type AccessState } from './access';
 
-export type NavPlace = 'top' | 'left' | 'admin' | 'profile' | 'header';
+export type NavPlace = 'top' | 'left' | 'admin' | 'profile' | 'header' | 'footer';
 
 export interface NavItem {
   id: string;
@@ -21,6 +21,8 @@ export const NAV: NavItem[] = [
   { id: 'blog', place: 'top', to: `/blog/${posts[0].slug}`, label: 'Blog' },
   // The help center (T-086); hidden with the Help links and tips' "More in Help" until T-092 turns the flag on.
   { id: 'help', place: 'top', to: '/help', label: 'Help', access: { feature: 'help' } },
+  // The contact form (T-110): linked from the footer, help and error pages only while the `contact` flag is on.
+  { id: 'contact', place: 'footer', to: '/contact', label: 'Contact us', access: { feature: 'contact' } },
   { id: 'admin', place: 'top', to: '/admin', label: 'Admin', visibleIfAnyIn: 'admin' },
   // Never satisfied until T-029 sets its access: the flag is off by default.
   { id: 'researcher', place: 'left', to: '/researcher', label: 'Research Application', access: { feature: 'researchers', permission: 'authenticated' } },

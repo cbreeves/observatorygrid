@@ -30,11 +30,13 @@ export function errorResult(err: unknown): Result {
   return json(500, { error: 'internal', message: 'Something went wrong. Please try again.' });
 }
 
-/** The parsed JSON object body; `{}` when there is none. `maxLength` (characters) defaults to 8192. */
-export function readJson(event: APIGatewayProxyEventV2, maxLength = 8192): Record<string, unknown> {
+/** The largest body a route accepts unless it sets its own limit (middleware's `maxBodyBytes`). */
+export const DEFAULT_MAX_BODY = 8192;
+
+export function readJson(event: APIGatewayProxyEventV2, maxBytes: number = DEFAULT_MAX_BODY): Record<string, unknown> {
   if (!event.body) return {};
   const raw = event.isBase64Encoded ? Buffer.from(event.body, 'base64').toString('utf8') : event.body;
-  if (raw.length > maxLength) throw new HttpError(413, 'too_large', 'Request body is too large.');
+  if (raw.length > maxBytes) throw new HttpError(413, 'too_large', 'Request body is too large.');
   try {
     const parsed = JSON.parse(raw);
     if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed;
