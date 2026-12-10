@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Header hints (docs/design/frame-analysis.md decision 1): DATE-OBS, EXPTIME, FILTER, IMAGETYP and a header WCS
-are read only to be shown beside the measurements, to guide the solver and to flag disagreements. Nothing here
+"""Header hints (docs/design/frame-analysis.md decision 1): DATE-OBS, EXPTIME, FILTER, IMAGETYP, a header WCS, the
+sensor temperature (CCD-TEMP, else SET-TEMP) and the binning (XBINNING, YBINNING) are read only to be shown beside the measurements, to guide the solver and to flag disagreements. Nothing here
 is ever written into a measured field. Values are cleaned (printable, bounded) because headers are untrusted.
 Site keywords (SITELAT, SITELONG, OBSGEO-*) are never read (request-responses.md §6)."""
 from __future__ import annotations
@@ -32,6 +32,36 @@ def _number(v: Any) -> float | None:
     return f if math.isfinite(f) and f >= 0 else None
 
 
+def _temperature(header: Mapping[str, Any]) -> float | None:
+    for key in ("CCD-TEMP", "SET-TEMP"):
+        v = header.get(key)
+        if v is None or isinstance(v, bool):
+            continue
+        try:
+            t = float(v)
+        except (TypeError, ValueError):
+            continue
+        if math.isfinite(t) and -100.0 <= t <= 100.0:
+            return t
+    return None
+
+
+def _binning(header: Mapping[str, Any]) -> str | None:
+    def factor(key: str) -> int | None:
+        v = header.get(key)
+        if v is None or isinstance(v, bool):
+            return None
+        try:
+            f = float(v)
+        except (TypeError, ValueError):
+            return None
+        return int(f) if math.isfinite(f) and f == int(f) and 1 <= f <= 16 else None
+
+    x = factor("XBINNING")
+    y = factor("YBINNING") if "YBINNING" in header else x
+    return f"{x}x{y}" if x and y else None
+
+
 def has_celestial_wcs(header: Mapping[str, Any]) -> bool:
     c1, c2 = str(header.get("CTYPE1", "")).upper(), str(header.get("CTYPE2", "")).upper()
     return c1.startswith("RA--") and c2.startswith("DEC-") and "CRVAL1" in header and "CRVAL2" in header
@@ -46,6 +76,8 @@ def header_hints(header: Mapping[str, Any]) -> dict[str, Any]:
         "filter": _text(header.get("FILTER")),
         "imageType": _text(header.get("IMAGETYP")),
         "wcs": has_celestial_wcs(header),
+        "sensorTemperatureC": _temperature(header),
+        "binning": _binning(header),
     }
 
 
