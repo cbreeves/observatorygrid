@@ -1,0 +1,21 @@
+{
+  // Code shared by api/ and site/ (imported by relative path; bundled by esbuild and Vite).
+  // It must run in Node and in the browser: ES2023 plus the DOM lib for web-standard APIs
+  // such as URL, and no Node types. `npm --prefix api run typecheck` checks it with this file;
+  // api/tsconfig.json and site/tsconfig.json include it too. The tests (test/, node:test) are
+  // type-checked by api/tsconfig.json.
+  "compilerOptions": {
+    "target": "ES2023",
+    "lib": ["ES2023", "DOM"],
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "types": [],
+    "strict": true,
+    "noUnusedLocals": true,
+    "noUnusedParameters": true,
+    "allowImportingTsExtensions": true,
+    "noEmit": true,
+    "skipLibCheck": true
+  },
+  "include": ["*.ts", "equipment/*.ts", "requests/*.ts", "responses/*.ts", "legal/*.ts"]
+}

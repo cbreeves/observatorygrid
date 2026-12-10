@@ -1,0 +1,648 @@
+<nav class="toc" aria-label="Contents"><details><summary>Contents</summary><ol><li><a href="#authentication-authorization-and-session-management">Authentication, Authorization, and Session Management</a></li><li><a href="#json-web-tokens">JSON Web Tokens</a></li><li><a href="#json-web-encryption">JSON Web Encryption</a></li><li><a href="#oauth-2-0-and-openid-connect">OAuth 2.0 and OpenID Connect</a></li><li><a href="#what-amazon-cognito-provides-out-of-the-box">What Amazon Cognito Provides Out of the Box</a></li><li><a href="#the-native-cognito-and-api-gateway-architecture">The Native Cognito and API Gateway Architecture</a></li><li><a href="#the-limitations-of-stateless-token-validation">The Limitations of Stateless Token Validation</a></li><li><a href="#conclusion">Conclusion</a></li><li><a href="#references">References</a></li></ol></details></nav>
+<p>As I begin designing the application APIs for ObservatoryGrid, one of the architectural decisions I need to make is how those APIs will be secured. Amazon Cognito, in conjunction with API Gateway, provides a relatively straightforward mechanism for authenticating users and restricting access to APIs, and for many applications, the capabilities provided by these two services are sufficient.</p>
+<p>Determining whether those capabilities are sufficient for a particular application, however, requires an understanding of what is actually happening when a token is issued, what information that token contains, how it is validated, and what security guarantees that validation provides. Validating the signature of a token, for example, establishes that it was signed using a trusted signing key and that its contents have not been modified, but it does not establish that the user is still authorized to access the application, that their permissions have not changed since the token was issued, or even that the party presenting the token is the party to whom it was originally issued.</p>
+<p>Before detailing the security architecture I select for ObservatoryGrid, I want to examine the underlying technologies, what AWS provides out of the box, and the limitations of that implementation. Although the examples in this article will primarily use AWS services, most of the considerations are independent of the cloud provider or identity provider being used.</p>
+<h2 id="authentication-authorization-and-session-management">Authentication, Authorization, and Session Management</h2>
+<p>Before discussing tokens themselves, it is useful to distinguish between several related but independent security concerns. Although these responsibilities are frequently addressed by the same infrastructure, they represent different decisions, and satisfying one does not necessarily satisfy the others.</p>
+<p><strong>Authentication</strong> is the process of establishing the identity of a principal. That principal might be a user interacting with a web application, another application, or an unattended process running on a remote system.</p>
+<p><strong>Credential validation</strong> establishes whether the credential presented with a request is authentic, has not expired, and was issued for an appropriate purpose. Although the issuance of that credential may have followed an authentication event, independently validating the credential does not necessarily establish that the party currently presenting it is the party that originally authenticated.</p>
+<p><strong>Session management</strong> establishes and maintains the relationship between a principal and an application over time. This includes the circumstances under which that relationship should be terminated, whether sessions should expire after a period of inactivity, and whether administrators or users should be able to terminate individual sessions.</p>
+<p><strong>Authorization</strong> determines whether a principal is permitted to perform a particular operation, potentially against a particular resource. This may involve general permissions associated with the principal, relationships between the principal and individual application resources, or information about the current state of those resources.</p>
+<p>Consider an API that exposes the following operations:</p>
+<pre><code class="language-http">GET    /campaigns
+POST   /campaigns
+GET    /campaigns/{id}
+DELETE /campaigns/{id}
+</code></pre>
+<p>A user might be authenticated and permitted to create observation campaigns, but that does not necessarily mean the user should be permitted to delete a campaign created by another researcher. Similarly, an administrator might have disabled the user's account after the user authenticated, and whether the API is aware of that change depends on the architecture used to secure it.</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Security concern</th>
+<th>Decision</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Authentication</td>
+<td>Who is this principal?</td>
+</tr>
+<tr>
+<td>Credential validation</td>
+<td>Is the presented credential valid?</td>
+</tr>
+<tr>
+<td>Session management</td>
+<td>Is the previously established access relationship still active?</td>
+</tr>
+<tr>
+<td>Operation authorization</td>
+<td>May this principal perform this type of operation?</td>
+</tr>
+<tr>
+<td>Resource authorization</td>
+<td>May this principal perform this operation against this resource?</td>
+</tr>
+</tbody>
+</table></div>
+<p>It is possible to implement an architecture that handles authentication and credential validation without providing substantial support for application session management or resource-level authorization. Understanding where each of these responsibilities resides is an important part of evaluating an application's security architecture.</p>
+<h2 id="json-web-tokens">JSON Web Tokens</h2>
+<p>A JSON Web Token (JWT) is a standardized mechanism for representing a collection of claims in a form that can be transferred between systems. A claim is an assertion about something, such as the identity of a user, the identity of the system issuing the token, the time at which the token expires, or permissions associated with the principal.</p>
+<p>JWTs are defined by RFC 7519, while several related specifications define mechanisms for protecting their contents and representing the cryptographic keys used to do so. Although these specifications are frequently discussed together, they serve distinct purposes.</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Specification</th>
+<th>Purpose</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>JWT</td>
+<td>Represents a collection of claims</td>
+</tr>
+<tr>
+<td>JWS</td>
+<td>Protects integrity and authenticity using a signature or message authentication code</td>
+</tr>
+<tr>
+<td>JWE</td>
+<td>Protects confidentiality and integrity using authenticated encryption</td>
+</tr>
+<tr>
+<td>JWK</td>
+<td>Represents cryptographic key material in JSON</td>
+</tr>
+<tr>
+<td>JWKS</td>
+<td>Represents a collection of JSON Web Keys</td>
+</tr>
+</tbody>
+</table></div>
+<p>A JWT can be signed, encrypted, or both. The tokens most developers encounter when working with an identity provider, including those ordinarily issued by Cognito, are signed JWTs represented using the JSON Web Signature (JWS) compact serialization format.</p>
+<h3 id="the-structure-of-a-signed-jwt">The Structure of a Signed JWT</h3>
+<p>A signed JWT consists of three Base64URL-encoded components separated by periods. The first two components represent the protected header and the payload, while the third represents the cryptographic signature generated from those components.</p>
+<pre><code class="language-text">Base64URL(Header).Base64URL(Payload).Base64URL(Signature)
+</code></pre>
+<figure><img alt="JWS and JWE compact serialization formats" src="/images/posts/api-security-foundations/01-token-formats.svg"/><figcaption>Figure 1. Signed JWTs protect the integrity of readable claims. Encrypted JWTs protect the confidentiality and integrity of their content.</figcaption></figure>
+<p>The protected header describes the cryptographic mechanism used to secure the token and identifies the key used to generate its signature. A representative header might contain the following:</p>
+<pre><code class="language-json">{
+  "alg": "RS256",
+  "kid": "signing-key-01",
+  "typ": "JWT"
+}
+</code></pre>
+<p>The <code>alg</code> property identifies the signing algorithm (RS256 specifies an RSA digital signature using SHA-256), while the <code>kid</code> property identifies the key used to sign the token. The key identifier is particularly useful when an issuer maintains multiple signing keys or periodically rotates them.</p>
+<p>The payload contains the claims associated with the token. A simplified Cognito access token might contain the following:</p>
+<pre><code class="language-json">{
+  "iss": "https://cognito-idp.us-east-1.amazonaws.com/us-east-1_example",
+  "sub": "b1385f70-2310-4f96-8946-2a41bc1e7941",
+  "client_id": "example-application",
+  "token_use": "access",
+  "scope": "campaigns/read campaigns/write",
+  "cognito:groups": ["researchers"],
+  "iat": 1796292000,
+  "exp": 1796295600,
+  "jti": "token-identifier-01"
+}
+</code></pre>
+<p>Some of these claims are defined by the JWT specification itself, while others are defined by OAuth or Cognito. Depending on the circumstances under which a token is issued, it may contain additional claims or omit some of those shown here.</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Claim</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>iss</code></td>
+<td>Issuer of the token</td>
+</tr>
+<tr>
+<td><code>sub</code></td>
+<td>Subject of the token</td>
+</tr>
+<tr>
+<td><code>aud</code></td>
+<td>Intended audience, when present</td>
+</tr>
+<tr>
+<td><code>client_id</code></td>
+<td>OAuth client to which the token was issued</td>
+</tr>
+<tr>
+<td><code>token_use</code></td>
+<td>Cognito's classification of the token</td>
+</tr>
+<tr>
+<td><code>scope</code></td>
+<td>Granted OAuth scopes</td>
+</tr>
+<tr>
+<td><code>cognito:groups</code></td>
+<td>Group memberships represented in the token</td>
+</tr>
+<tr>
+<td><code>iat</code></td>
+<td>Time at which the token was issued</td>
+</tr>
+<tr>
+<td><code>exp</code></td>
+<td>Time at which the token expires</td>
+</tr>
+<tr>
+<td><code>nbf</code></td>
+<td>Time before which the token must not be accepted</td>
+</tr>
+<tr>
+<td><code>jti</code></td>
+<td>Unique token identifier</td>
+</tr>
+</tbody>
+</table></div>
+<p>The third component contains the signature generated using the cryptographic mechanism identified in the header. It is this component that allows a recipient to verify that the header and payload have not been modified since the token was signed.</p>
+<h3 id="base64url-is-not-encryption">Base64URL Is Not Encryption</h3>
+<p>One potentially important characteristic of a signed JWT is that both its header and payload are readable by anyone who obtains the token. Base64URL is simply an encoding mechanism that converts binary data into a representation suitable for use in URLs, HTTP headers, and other text-oriented protocols, and decoding it does not require a cryptographic key.</p>
+<p>For example, the following encoded value:</p>
+<pre><code class="language-text">eyJzdWIiOiIxMjMiLCJyb2xlIjoidXNlciJ9
+</code></pre>
+<p>Decodes to:</p>
+<pre><code class="language-json">{"sub":"123","role":"user"}
+</code></pre>
+<p>If a token contains an email address, an internal account identifier, a list of customer organizations, or some other sensitive information, that information is available to anyone possessing the token. Although TLS protects the token while it is being transmitted over an encrypted connection, it does not prevent the recipient (or a system at which TLS terminates) from inspecting its contents.</p>
+<p>It is therefore important to distinguish between the integrity of the claims and their confidentiality. The signature prevents unauthorized modification of the token from going undetected, but it does not prevent someone from reading it.</p>
+<h3 id="how-the-signature-is-generated">How the Signature Is Generated</h3>
+<p>When using an asymmetric signing algorithm such as RS256, the issuer maintains a private key and a corresponding public key. The private key is used to generate signatures, while the public key allows other systems to verify those signatures without acquiring the ability to generate them.</p>
+<p>The issuer first serializes and Base64URL-encodes the header and payload, then concatenates those values, separated by a period, to produce the signing input. Conceptually, the process can be represented as follows:</p>
+<pre><code class="language-text">encodedHeader = Base64URL(header)
+encodedPayload = Base64URL(payload)
+
+signingInput = encodedHeader + "." + encodedPayload
+
+signature = RS256_SIGN(privateKey, signingInput)
+
+token = signingInput + "." + Base64URL(signature)
+</code></pre>
+<figure><img alt="Private key signing and public key verification" src="/images/posts/api-security-foundations/02-signing-verification.svg"/><figcaption>Figure 2. The resource server can verify the signature without possessing the private signing key or contacting the issuer for every request.</figcaption></figure>
+<p>The RS256 operation incorporates hashing the signing input using SHA-256 and generating an RSA signature using the issuer's private key. The resulting signature is associated with the specific sequence of bytes comprising the encoded header and payload, so modifying either component invalidates the signature.</p>
+<p>If a user were to decode a token, modify a claim identifying their role from <code>user</code> to <code>administrator</code>, and re-encode the payload, the resulting token would no longer pass signature validation. Without access to the issuer's private key (assuming the cryptographic algorithms and their implementation remain secure), the user cannot generate a replacement signature that will validate against the issuer's public key.</p>
+<h3 id="symmetric-and-asymmetric-signatures">Symmetric and Asymmetric Signatures</h3>
+<p>JWS also supports symmetric mechanisms such as HS256, which uses HMAC with SHA-256. With a symmetric mechanism, the same secret is used to generate and verify the message authentication code, which has a potentially significant architectural implication.</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Characteristic</th>
+<th>HS256</th>
+<th>RS256</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Key type</td>
+<td>Shared secret</td>
+<td>Public/private key pair</td>
+</tr>
+<tr>
+<td>Signing</td>
+<td>Shared secret</td>
+<td>Private key</td>
+</tr>
+<tr>
+<td>Verification</td>
+<td>Shared secret</td>
+<td>Public key</td>
+</tr>
+<tr>
+<td>Can a verifier generate valid tokens?</td>
+<td>Yes</td>
+<td>Not with the public key alone</td>
+</tr>
+<tr>
+<td>Can the verification key be published?</td>
+<td>No</td>
+<td>Yes</td>
+</tr>
+</tbody>
+</table></div>
+<p>In a distributed application with multiple independently operated services, sharing a symmetric signing secret effectively grants every service possessing that secret the ability to issue tokens that the other services will trust. Asymmetric signatures allow the authority to issue tokens to remain centralized while the ability to validate those tokens is distributed, without requiring the participating services to share a signing secret.</p>
+<p>This distinction is one of the reasons asymmetric signing mechanisms are useful in architectures in which a centralized identity provider issues credentials consumed by multiple resource servers. Compromising the verification key does not grant an attacker the ability to generate new signatures, because that key was never intended to be secret.</p>
+<h3 id="key-distribution-and-jwks">Key Distribution and JWKS</h3>
+<p>Although a resource server does not require the private key, it must obtain the corresponding public key and establish that the key belongs to a trusted issuer. Identity providers commonly expose their public keys through a JSON Web Key Set (JWKS), allowing consumers to obtain the keys necessary to validate their tokens.</p>
+<p>For a Cognito user pool using the conventional AWS commercial-region issuer URL, the JWKS endpoint takes the following form:</p>
+<pre><code class="language-text">https://cognito-idp.{region}.amazonaws.com/{userPoolId}/.well-known/jwks.json
+</code></pre>
+<p>The response contains one or more public keys represented in JSON. A simplified RSA key representation might resemble the following:</p>
+<pre><code class="language-json">{
+  "keys": [
+    {
+      "kid": "signing-key-01",
+      "kty": "RSA",
+      "alg": "RS256",
+      "use": "sig",
+      "n": "&lt;RSA modulus&gt;",
+      "e": "AQAB"
+    }
+  ]
+}
+</code></pre>
+<p>The modulus (<code>n</code>) and exponent (<code>e</code>) describe the RSA public key, and the <code>kid</code> identifies that key within the set. A recipient uses the key identifier in the token's protected header to locate the appropriate public key and subsequently verify the signature.</p>
+<p>This arrangement allows an issuer to introduce new signing keys without requiring every application consuming its tokens to be redeployed. The consumers can maintain a cache of the issuer's keys and refresh that cache periodically or when encountering an unfamiliar key identifier (with appropriate restrictions to prevent arbitrary incoming requests from generating excessive key retrieval operations).</p>
+<p>The trust relationship must, however, be established independently of the token being validated. An application should not retrieve verification keys from arbitrary locations specified by an incoming token, since doing so could allow an attacker to supply both the token and the key against which it should be validated.</p>
+<h3 id="validating-a-jwt">Validating a JWT</h3>
+<p>Validating a token involves more than verifying its cryptographic signature. A correctly signed token may have been issued for another application, may have expired, or may be a different type of credential than the API is intended to accept.</p>
+<p>A representative validation process includes:</p>
+<ol>
+<li>Parsing the token and examining its protected header.</li>
+<li>Confirming that the indicated signing algorithm is permitted.</li>
+<li>Identifying the corresponding key from a trusted issuer's key set.</li>
+<li>Verifying the signature using that key.</li>
+<li>Confirming that the issuer is the expected issuer.</li>
+<li>Evaluating the intended audience or applicable client identifier.</li>
+<li>Evaluating expiration and other applicable temporal claims.</li>
+<li>Confirming that the token is of the expected type.</li>
+<li>Evaluating any scopes required for the requested operation.</li>
+</ol>
+<p>Applications performing their own token validation should use an established JWT library rather than implementing the underlying cryptographic operations themselves. RFC 8725 documents several important implementation considerations, including algorithm restrictions, issuer and audience validation, and the prevention of confusion between different types of JWTs.</p>
+<p>The architectural characteristic of particular interest here is that, once the appropriate public keys have been obtained, none of these operations necessarily requires communication with the issuer. A resource server can validate a token issued several minutes earlier even if the identity provider is temporarily unavailable (assuming it already possesses the appropriate keys).</p>
+<p>This reduces latency, removes a potentially significant scaling dependency, and allows multiple services to independently validate credentials. It also means that the resource server may have no knowledge of anything that has occurred since the token was issued.</p>
+<h2 id="json-web-encryption">JSON Web Encryption</h2>
+<p>The JWS mechanism addresses the authenticity and integrity of a token, but it does not address the confidentiality of its contents. JSON Web Encryption (JWE), defined by RFC 7516, provides a standardized representation for encrypted content and can be used to protect JWT claims from inspection by parties that do not possess the appropriate decryption key.</p>
+<h3 id="the-structure-of-a-jwe">The Structure of a JWE</h3>
+<p>In its compact representation, a JWE consists of five Base64URL-encoded components separated by periods. Unlike a signed JWT, the actual claims are contained within ciphertext rather than a directly readable payload.</p>
+<pre><code class="language-text">ProtectedHeader.EncryptedKey.IV.Ciphertext.AuthenticationTag
+</code></pre>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Component</th>
+<th>Purpose</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Protected header</td>
+<td>Identifies the cryptographic algorithms and applicable key information</td>
+</tr>
+<tr>
+<td>Encrypted key</td>
+<td>Represents the protected content encryption key, when applicable</td>
+</tr>
+<tr>
+<td>IV</td>
+<td>Initialization vector used by the encryption algorithm</td>
+</tr>
+<tr>
+<td>Ciphertext</td>
+<td>Encrypted content</td>
+</tr>
+<tr>
+<td>Authentication tag</td>
+<td>Allows the recipient to verify the integrity of the encrypted content and associated authenticated data</td>
+</tr>
+</tbody>
+</table></div>
+<p>A representative protected header might contain the following:</p>
+<pre><code class="language-json">{
+  "alg": "RSA-OAEP-256",
+  "enc": "A256GCM",
+  "kid": "api-encryption-key-01",
+  "cty": "JWT"
+}
+</code></pre>
+<p>Unlike the JWS example, this header identifies two cryptographic algorithms. The <code>alg</code> property describes the mechanism used to establish or protect the content encryption key, while the <code>enc</code> property identifies the algorithm used to encrypt the actual content.</p>
+<p>In this example, RSA-OAEP-256 is used to protect a randomly generated symmetric encryption key, and AES-256-GCM is used to encrypt the content itself. The <code>cty</code> property indicates that the encrypted content is another JWT, an arrangement that becomes useful when both signing and encryption are required.</p>
+<h3 id="hybrid-encryption">Hybrid Encryption</h3>
+<p>Although asymmetric encryption provides a mechanism for encrypting information intended for a particular recipient, it is generally not used to encrypt the entire contents of a potentially large token. Instead, a hybrid approach combines asymmetric key protection with symmetric content encryption, taking advantage of the different properties of the two mechanisms.</p>
+<p>The issuing system generates a random symmetric content encryption key (CEK), which it uses to encrypt the token's contents using AES-GCM. It then encrypts the CEK using the recipient's RSA public key, allowing both the encrypted content and the protected CEK to be included in the resulting JWE.</p>
+<p>Conceptually, the process looks like this:</p>
+<pre><code class="language-text">CEK = GenerateRandomKey(256 bits)
+
+Ciphertext, Tag =
+    AES_GCM_Encrypt(CEK, IV, Content, AuthenticatedData)
+
+EncryptedKey =
+    RSA_OAEP_Encrypt(RecipientPublicKey, CEK)
+</code></pre>
+<figure><img alt="Hybrid encryption using AES-GCM and RSA-OAEP" src="/images/posts/api-security-foundations/03-hybrid-encryption.svg"/><figcaption>Figure 3. The original signed JWT is encrypted using a symmetric key, which is itself protected using the recipient's public key.</figcaption></figure>
+<p>The recipient performs the reverse operation, using its private key to recover the CEK and subsequently using that CEK to decrypt and authenticate the content. A party possessing the JWE but not the appropriate private key cannot feasibly recover the original claims, assuming the cryptographic algorithms and key management have been correctly implemented.</p>
+<p>JWE also supports other key management mechanisms, including symmetric key wrapping, direct symmetric encryption, and elliptic-curve key agreement. The appropriate mechanism depends on the trust relationships between the systems producing and consuming the encrypted content.</p>
+<h3 id="encryption-and-issuer-authenticity">Encryption and Issuer Authenticity</h3>
+<p>An important distinction between asymmetric signing and asymmetric encryption is the direction in which the keys are used. For signing, the issuer possesses the private key and consumers possess the corresponding public key, while for encryption, the intended recipient possesses the private key and the system encrypting the content uses the recipient's public key.</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Operation</th>
+<th>Key used by the sender</th>
+<th>Key used by the recipient</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Asymmetric signing</td>
+<td>Sender's private key</td>
+<td>Sender's public key</td>
+</tr>
+<tr>
+<td>Asymmetric encryption</td>
+<td>Recipient's public key</td>
+<td>Recipient's private key</td>
+</tr>
+</tbody>
+</table></div>
+<p>Anyone possessing the recipient's public encryption key can create a JWE intended for that recipient. Successful decryption therefore does not, by itself, establish that the token was issued by a trusted identity provider, even though authenticated encryption establishes the integrity of the encrypted message.</p>
+<p>If both confidentiality and issuer authenticity are required, a common approach is to first sign the JWT and then encrypt the resulting JWS, producing what is referred to as a nested JWT. The recipient decrypts the outer JWE and subsequently validates the signature and claims of the inner JWT, establishing both that the content was encrypted for a holder of the decryption key and that it was signed using a trusted signing key.</p>
+<p>The resulting token can provide confidentiality and verifiable issuer authenticity without requiring an online request to the issuer. It does not, however, address token revocation or the unauthorized reuse of a stolen token, since an encrypted bearer credential can still be presented by someone who has obtained it without possessing the ability to decrypt its contents.</p>
+<h2 id="oauth-2-0-and-openid-connect">OAuth 2.0 and OpenID Connect</h2>
+<p>Although JWTs are frequently associated with authentication and authorization, the JWT specification itself does not define how a user authenticates, how tokens are obtained, or how applications establish authenticated sessions. These responsibilities are addressed by other specifications, principally OAuth 2.0 and OpenID Connect (OIDC).</p>
+<p>OAuth 2.0 is an authorization framework that defines mechanisms through which clients obtain credentials permitting access to protected resources. OpenID Connect extends OAuth 2.0 to provide an authentication mechanism and a standardized representation of the authenticated user's identity.</p>
+<h3 id="access-id-and-refresh-tokens">Access, ID, and Refresh Tokens</h3>
+<p>When a user authenticates through Cognito using an appropriate authentication flow, the application can receive three different tokens. Although two of these tokens are represented using signed JWTs, their intended consumers and purposes differ.</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Token</th>
+<th>Intended consumer</th>
+<th>Purpose</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Access token</td>
+<td>Resource server</td>
+<td>Authorizes access to protected resources</td>
+</tr>
+<tr>
+<td>ID token</td>
+<td>Client application</td>
+<td>Communicates information about the authenticated user</td>
+</tr>
+<tr>
+<td>Refresh token</td>
+<td>Authorization server</td>
+<td>Obtains replacement tokens</td>
+</tr>
+</tbody>
+</table></div>
+<p>An ID token might contain information such as the user's name, email address, and other profile attributes, communicating information about an authentication event to the application. An access token describes the access granted to the client, potentially including OAuth scopes identifying the operations that the client is permitted to perform.</p>
+<p>A refresh token allows the application to obtain replacement access and ID tokens without requiring the user to authenticate interactively each time an access token expires. Refresh tokens are generally longer-lived than access tokens and should consequently be treated as particularly sensitive credentials, rather than being presented to application APIs.</p>
+<h3 id="authorization-code-flow-with-pkce">Authorization Code Flow with PKCE</h3>
+<p>For applications through which users authenticate interactively, the authorization code flow with Proof Key for Code Exchange (PKCE) provides a mechanism for obtaining tokens without requiring the application to directly handle the user's credentials. The application redirects the user to the identity provider, which performs authentication and returns an authorization code that can subsequently be exchanged for tokens.</p>
+<p>PKCE introduces a mechanism intended to prevent a party that intercepts the authorization code from successfully exchanging it. Prior to initiating authentication, the application generates a cryptographically random code verifier and derives a code challenge from that value using SHA-256.</p>
+<pre><code class="language-text">code_challenge = Base64URL(SHA256(code_verifier))
+</code></pre>
+<p>The client includes the challenge in the authorization request and retains the original verifier. When the client subsequently exchanges the authorization code, it provides that verifier, allowing the authorization server to independently derive the challenge and confirm that it matches the challenge associated with the authorization code.</p>
+<p>The resulting request sequence is approximately as follows:</p>
+<ol>
+<li>The application generates a code verifier and challenge.</li>
+<li>The browser is redirected to the Cognito authorization endpoint with the challenge.</li>
+<li>Cognito authenticates the user.</li>
+<li>Cognito redirects the browser to the application's registered callback URI with an authorization code.</li>
+<li>The application exchanges the code and original verifier at the token endpoint.</li>
+<li>Cognito returns access, ID, and refresh tokens.</li>
+<li>The application presents the access token when invoking protected APIs.</li>
+</ol>
+<p>The application must also protect the authorization transaction against request forgery and response substitution, including appropriate use and validation of OAuth <code>state</code> and OIDC <code>nonce</code> parameters. Confidential clients additionally authenticate themselves when exchanging authorization codes, while public clients (such as browser-based JavaScript applications) cannot be expected to securely maintain a client secret.</p>
+<p>PKCE protects the authorization code exchange rather than the subsequent use of the resulting access token. Once that access token has been issued, other mechanisms are required to address the potential consequences of its theft.</p>
+<h3 id="client-credentials-flow">Client Credentials Flow</h3>
+<p>Not every API consumer represents a user, and an unattended observatory controller, scheduled data processing service, or integration between two applications may need to authenticate without user intervention. OAuth provides the client credentials grant for confidential clients operating under these circumstances.</p>
+<p>Rather than redirecting a user to an authentication interface, the client authenticates directly to the authorization server using its own credentials. For a Cognito app client configured for client credentials, a token request might resemble the following:</p>
+<pre><code class="language-http">POST /oauth2/token HTTP/1.1
+Host: example.auth.us-east-1.amazoncognito.com
+Authorization: Basic &lt;encoded-client-credentials&gt;
+Content-Type: application/x-www-form-urlencoded
+
+grant_type=client_credentials&amp;scope=observations/submit
+</code></pre>
+<p>The authorization server authenticates the client, evaluates the scopes it is permitted to request, and returns an access token. Because no user has authenticated, Cognito does not return an ID token or a refresh token for this grant.</p>
+<pre><code class="language-json">{
+  "access_token": "&lt;signed-access-token&gt;",
+  "expires_in": 3600,
+  "token_type": "Bearer"
+}
+</code></pre>
+<p>The client obtains a replacement access token by authenticating again, and will generally cache and reuse its access token until it approaches expiration. Client credentials introduce their own identity management considerations, particularly when the client software is deployed to multiple independently operated systems.</p>
+<p>If every deployed observatory controller uses the same client ID and client secret, those controllers effectively share an OAuth identity. If individual devices need to be independently identified, authorized, audited, or disabled, the application needs an additional mechanism for establishing those identities, potentially through individually provisioned credentials, certificates, or a dedicated device identity service.</p>
+<p>Distributing a common client secret in publicly available desktop or mobile software is not an appropriate way to establish a confidential client, since the secret can potentially be extracted from the software. The ability of software to submit a client secret does not necessarily establish its ability to maintain the confidentiality of that secret.</p>
+<h3 id="bearer-tokens">Bearer Tokens</h3>
+<p>The access tokens discussed thus far are bearer tokens, meaning that the credential is accepted on the basis of possession. A typical API request presents the token in the HTTP Authorization header without requiring the client to demonstrate possession of a separate cryptographic key.</p>
+<pre><code class="language-http">GET /campaigns HTTP/1.1
+Host: api.example.com
+Authorization: Bearer &lt;access-token&gt;
+</code></pre>
+<p>If someone obtains a valid access token, they may be able to present it to the API and receive the same access as the legitimate client. This remains true whether the token is signed, encrypted, or represented by an opaque random value, because the cryptographic protections applied to the credential do not independently establish the identity of the party presenting it.</p>
+<p>There are mechanisms for binding tokens to clients, including certificate-bound access tokens using mutual TLS (RFC 8705) and Demonstrating Proof of Possession, or DPoP (RFC 9449). These require corresponding support from the authorization and resource servers and should not be assumed to be properties of an ordinary Cognito bearer token.</p>
+<h2 id="what-amazon-cognito-provides-out-of-the-box">What Amazon Cognito Provides Out of the Box</h2>
+<p>Amazon Cognito User Pools provides a managed identity and authorization service that implements many of the capabilities discussed above. For the purposes of this article, I am focusing on User Pools rather than Identity Pools, since the latter primarily address the issuance of temporary AWS credentials and access to resources through AWS IAM.</p>
+<p>A Cognito user pool can provide user registration, authentication, password management, multifactor authentication, federation with external identity providers, OAuth endpoints, token issuance, and token lifecycle management. Much of the cryptographic infrastructure necessary to issue signed JWTs is consequently handled by Cognito rather than by the application.</p>
+<h3 id="token-signing-and-key-management">Token Signing and Key Management</h3>
+<p>Cognito signs its access and ID tokens using RS256, managing the private signing keys and publishing the corresponding public keys through its JWKS endpoint. Cognito also uses different signing keys for access and ID tokens, which consumers performing their own validation should account for when identifying and caching the appropriate keys.</p>
+<p>An application consuming Cognito tokens does not need to generate signing keys, distribute them to resource servers, or operate its own token issuer. AWS also provides JWT validation libraries for applications that need to perform these operations outside its native service integrations.</p>
+<h3 id="oauth-scopes-and-resource-servers">OAuth Scopes and Resource Servers</h3>
+<p>Cognito allows applications to define resource servers and the OAuth scopes associated with them, providing a relatively straightforward mechanism for describing API capabilities. An observation management API, for example, might define a resource server with an identifier of <code>observations</code> and the following scopes:</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Scope</th>
+<th>Intended capability</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>observations/read</code></td>
+<td>Retrieve observations</td>
+</tr>
+<tr>
+<td><code>observations/submit</code></td>
+<td>Submit new observations</td>
+</tr>
+<tr>
+<td><code>observations/update</code></td>
+<td>Modify existing observations</td>
+</tr>
+<tr>
+<td><code>observations/delete</code></td>
+<td>Delete observations</td>
+</tr>
+</tbody>
+</table></div>
+<p>An app client can be configured to request a subset of these scopes, allowing a machine-to-machine client responsible for uploading observations to be restricted to <code>observations/submit</code>, while another client might be permitted to request several additional scopes. Cognito can include the granted scopes in the resulting access token, allowing a resource server to evaluate them during request processing.</p>
+<p>Scopes provide a relatively coarse-grained mechanism for describing access to an API, rather than necessarily describing the individual resources to which that access applies. Possession of the <code>observations/delete</code> scope, for example, should not automatically imply permission to delete every observation in the system, and the application must establish what that scope means within its authorization model.</p>
+<p>It is also important to distinguish the scopes an app client is permitted to request from the permissions of an individual authenticated user. Configuring a scope on an app client does not, by itself, establish that every user of that client should be permitted to perform the corresponding operation.</p>
+<h3 id="groups-and-custom-claims">Groups and Custom Claims</h3>
+<p>Cognito supports user groups and includes group membership information in applicable tokens, allowing an application to represent general roles such as researchers, observers, or administrators. Cognito also supports pre-token generation Lambda triggers, through which an application can influence token contents before Cognito signs and issues them.</p>
+<p>Depending on the configured Cognito feature plan and trigger version, these triggers can modify access-token claims, scopes, and other token attributes, including customization of machine-to-machine token issuance. An application could, for example, retrieve an organization's identifier from a database during token issuance and include that identifier in the resulting token, allowing subsequent API requests to obtain the information without retrieving it from the database again.</p>
+<p>The limitation is that the information represents the organization's relationship with the user at the time the token was issued. If that relationship subsequently changes, previously issued tokens do not automatically change with it, and an application relying exclusively on the embedded claim will continue evaluating the earlier relationship.</p>
+<h3 id="token-lifetimes-and-refresh">Token Lifetimes and Refresh</h3>
+<p>Cognito allows the access-token lifetime to be configured between five minutes and one day, while refresh-token lifetimes can range from one hour to ten years. Shorter access-token lifetimes reduce the period during which an issued credential can continue to be used after the circumstances under which it was issued have changed, while longer refresh-token lifetimes allow users to maintain sessions without repeatedly authenticating.</p>
+<p>Cognito also supports refresh-token rotation, under which a refresh operation can produce a replacement refresh token and invalidate the previous one (subject to an optional grace period). Rotation reduces some of the risks associated with reusable, long-lived refresh credentials, although it also introduces coordination requirements for applications performing concurrent refresh operations.</p>
+<p>These capabilities provide mechanisms for balancing security, usability, and the frequency with which clients interact with the authorization server. They do not, by themselves, establish a requirement for resource servers to consult Cognito when processing each application API request.</p>
+<h2 id="the-native-cognito-and-api-gateway-architecture">The Native Cognito and API Gateway Architecture</h2>
+<p>One of the more useful characteristics of Cognito is its integration with API Gateway, which can perform token validation before invoking the application's backend. For APIs that only require conventional JWT validation and scope-based authorization at the gateway, this eliminates the need to implement and maintain a custom Lambda authorizer.</p>
+<p>Historically, API Gateway's HTTP APIs supported generic JWT authorizers, while REST APIs provided a Cognito-specific user pool authorizer. AWS expanded REST API support to include generic JWT authorizers on November 17, 2026, so the choice between these two API Gateway implementations no longer imposes that particular distinction.</p>
+<figure><img alt="Native Cognito and API Gateway architecture" src="/images/posts/api-security-foundations/04-native-cognito.svg"/><figcaption>Figure 4. Token issuance and validation are handled by managed AWS services. Application authorization remains a backend responsibility.</figcaption></figure>
+<h3 id="configuring-a-jwt-authorizer">Configuring a JWT Authorizer</h3>
+<p>A native JWT authorizer is configured with information identifying the trusted issuer and acceptable audience values. Individual routes can additionally require OAuth scopes, allowing API Gateway to reject credentials that do not provide access to the requested operation.</p>
+<p>For an HTTP API, a representative Terraform configuration might resemble the following:</p>
+<pre><code class="language-hcl">resource "aws_apigatewayv2_authorizer" "cognito" {
+  api_id          = aws_apigatewayv2_api.application.id
+  authorizer_type = "JWT"
+  name            = "cognito"
+
+  identity_sources = [
+    "$request.header.Authorization"
+  ]
+
+  jwt_configuration {
+    issuer = "https://cognito-idp.${var.region}.amazonaws.com/${aws_cognito_user_pool.application.id}"
+
+    audience = [
+      aws_cognito_user_pool_client.application.id
+    ]
+  }
+}
+
+resource "aws_apigatewayv2_route" "submit_observation" {
+  api_id    = aws_apigatewayv2_api.application.id
+  route_key = "POST /observations"
+
+  authorization_type = "JWT"
+  authorizer_id       = aws_apigatewayv2_authorizer.cognito.id
+
+  authorization_scopes = [
+    "observations/submit"
+  ]
+
+  target = "integrations/${aws_apigatewayv2_integration.application.id}"
+}
+</code></pre>
+<p>This example assumes Cognito access tokens that do not contain a separate resource audience, allowing the authorizer to evaluate the app client's identifier instead. If the token contains an <code>aud</code> claim, the HTTP API authorizer evaluates that claim rather than falling back to <code>client_id</code>, and the configuration must account for the corresponding audience.</p>
+<p>API Gateway evaluates the token's signature, issuer, applicable audience, temporal claims, and required scopes, maintaining a cache of the public signing keys rather than retrieving them for every request. Requiring appropriate API scopes is particularly important because signature, issuer, and audience validation alone may not distinguish between an access token and an ID token issued to the same application.</p>
+<p>Where necessary, the application can additionally enforce Cognito's <code>token_use</code> claim. Another implementation detail worth noting is that when multiple authorization scopes are configured on an HTTP API route, the token needs to contain at least one of those scopes rather than necessarily containing all of them.</p>
+<h3 id="request-processing">Request Processing</h3>
+<p>Following successful authentication, the client obtains an access token from Cognito and presents that token when invoking the application's API. API Gateway validates the token and configured route scopes before invoking the backend Lambda function, which receives the validated claims as part of the request context.</p>
+<p>For an HTTP API using the Lambda proxy integration version 2.0, the claims are available through the following properties:</p>
+<pre><code class="language-javascript">const claims =
+  event.requestContext.authorizer.jwt.claims;
+
+const scopes = claims.scope?.split(" ") ?? [];
+
+if (claims.token_use !== "access") {
+  return unauthorized();
+}
+</code></pre>
+<p>The backend can subsequently use the validated claims to identify the principal and perform any additional authorization required by the application. Machine-to-machine identities should be handled appropriately rather than assuming that every access token represents an authenticated user, and direct invocation paths must not be permitted to bypass the trusted API Gateway authorization boundary.</p>
+<p>For applications whose authorization requirements can be adequately represented through relatively stable claims and scopes, and whose acceptable revocation window is consistent with the configured access-token lifetime, this architecture may be sufficient. There is no additional authorizer Lambda invocation or application session database lookup required solely to validate the incoming credential.</p>
+<h2 id="the-limitations-of-stateless-token-validation">The Limitations of Stateless Token Validation</h2>
+<p>Many of the limitations associated with JWT-based architectures arise from the same characteristic that makes them attractive: the ability to independently validate a credential without consulting the issuing system. Although this removes a potentially significant runtime dependency, it also restricts the information available to the resource server when making an authorization decision.</p>
+<h3 id="credential-revocation">Credential Revocation</h3>
+<p>Consider a user who successfully authenticates at 10:00 and receives an access token that expires at 11:00. At 10:15, an administrator disables the user's account, preventing the user from subsequently authenticating and terminating applicable access within Cognito.</p>
+<p>The access token that was issued at 10:00 still exists, however, and the signature remains valid, the issuer remains correct, the audience and scopes have not changed, and the token has not expired. A resource server performing only stateless token validation has no information indicating that the user's access should now be terminated.</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Event</th>
+<th>Time</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Access token issued</td>
+<td>10:00</td>
+</tr>
+<tr>
+<td>Account disabled</td>
+<td>10:15</td>
+</tr>
+<tr>
+<td>Access token expires</td>
+<td>11:00</td>
+</tr>
+<tr>
+<td>Potential residual access</td>
+<td>45 minutes</td>
+</tr>
+</tbody>
+</table></div>
+<figure><img alt="A sixty minute token remains valid for forty-five minutes following account disablement" src="/images/posts/api-security-foundations/05-revocation-timeline.svg"/><figcaption>Figure 5. Independent signature and expiration validation cannot detect an intervening account disablement.</figcaption></figure>
+<p>AWS explicitly documents that revoked Cognito tokens can continue to pass independent signature and expiration validation. The resource server is successfully establishing precisely what the token was designed to establish, but it cannot evaluate the current status of the application session using information that is not contained within the token.</p>
+<p>Shorter access-token lifetimes can reduce this potential exposure window, and preventing further refresh operations can prevent the issuance of replacement credentials. Neither mechanism makes a resource server immediately aware that an independently valid credential has been revoked.</p>
+<h3 id="changes-to-authorization-information">Changes to Authorization Information</h3>
+<p>The same general limitation applies when authorization information changes. Suppose a token includes a claim identifying a user as a member of the administrators group, and that user is subsequently removed from the group.</p>
+<p>Previously issued tokens still contain the original claim, and an application authorizing requests based solely on that claim may continue granting administrative access until those tokens expire. Moving the claim into an encrypted token would not change this behavior, since encryption addresses the confidentiality of the information rather than its currency.</p>
+<p>For applications in which authorization information changes infrequently, the resulting delay may be entirely acceptable. For applications in which withdrawing a permission must affect subsequent requests immediately, some mechanism for evaluating current authorization information will be necessary.</p>
+<h3 id="application-sessions">Application Sessions</h3>
+<p>Although Cognito manages authentication and token lifecycles, an application's concept of a session may extend beyond those mechanisms. The application might require idle expiration, individual session enumeration, concurrent session limits, or administrative termination of a particular application session without waiting for an access token to expire.</p>
+<p>These requirements generally involve information about the application session that is maintained independently of an individual access token. A signed JWT does not inherently track application activity or represent changes to server-side session state that occurred after the token was issued.</p>
+<h3 id="summary-of-the-limitations">Summary of the Limitations</h3>
+<p>The following table summarizes several requirements that independent validation of an ordinary signed bearer token does not inherently satisfy. These limitations are not specific failures of Cognito, but consequences of the information available to a system independently validating a self-contained credential.</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Requirement</th>
+<th>Limitation of signed JWT validation</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Immediate account termination</td>
+<td>Existing tokens can remain independently valid</td>
+</tr>
+<tr>
+<td>Immediate permission changes</td>
+<td>Embedded claims represent earlier information</td>
+</tr>
+<tr>
+<td>Token confidentiality</td>
+<td>Signed JWT claims are readable</td>
+</tr>
+<tr>
+<td>Stolen-token replay protection</td>
+<td>Ordinary bearer credentials can be reused</td>
+</tr>
+<tr>
+<td>Idle session termination</td>
+<td>Application activity is not tracked by the token</td>
+</tr>
+<tr>
+<td>Concurrent session management</td>
+<td>Independent validation does not track active sessions</td>
+</tr>
+<tr>
+<td>Resource-specific authorization</td>
+<td>May require current information about the resource</td>
+</tr>
+</tbody>
+</table></div>
+<p>Not every application requires these capabilities, and an application whose access tokens expire after five minutes may consider that maximum residual validity entirely acceptable. Whether additional mechanisms are necessary depends on the application's requirements rather than on the availability of technologies that could be used to implement them.</p>
+<h2 id="conclusion">Conclusion</h2>
+<p>Amazon Cognito and API Gateway provide a substantial amount of security infrastructure without requiring an application to implement its own authentication service, token issuance mechanism, cryptographic key management, or token validation infrastructure. For many applications, these capabilities, combined with relatively straightforward application-level authorization, are sufficient.</p>
+<p>There are, however, several security requirements that cannot be satisfied through independent validation of a signed access token, including immediate credential revocation, explicit application session management, confidentiality of token contents, and authorization based on information that changes independently of token issuance. Implementing these capabilities requires additional mechanisms, each of which introduces its own infrastructure, operational dependencies, and, in some cases, changes to the trust relationships between components of the system.</p>
+<p>In the <a href="/blog/api-security-architectures">companion article</a>, I will examine several architectures that address these requirements, including the circumstances under which each is useful and the implications of introducing it into an application. That discussion will subsequently provide the basis for evaluating the specific requirements of ObservatoryGrid and selecting its API security architecture.</p>
+<h2 id="references">References</h2>
+<p><strong>Standards and specifications</strong></p>
+<ul>
+<li><a href="https://www.rfc-editor.org/rfc/rfc6749.html">RFC 6749: The OAuth 2.0 Authorization Framework</a></li>
+<li><a href="https://www.rfc-editor.org/rfc/rfc6750.html">RFC 6750: OAuth 2.0 Bearer Token Usage</a></li>
+<li><a href="https://www.rfc-editor.org/rfc/rfc7515.html">RFC 7515: JSON Web Signature</a></li>
+<li><a href="https://www.rfc-editor.org/rfc/rfc7516.html">RFC 7516: JSON Web Encryption</a></li>
+<li><a href="https://www.rfc-editor.org/rfc/rfc7517.html">RFC 7517: JSON Web Key</a></li>
+<li><a href="https://www.rfc-editor.org/rfc/rfc7518.html">RFC 7518: JSON Web Algorithms</a></li>
+<li><a href="https://www.rfc-editor.org/rfc/rfc7519.html">RFC 7519: JSON Web Token</a></li>
+<li><a href="https://www.rfc-editor.org/rfc/rfc7636.html">RFC 7636: Proof Key for Code Exchange</a></li>
+<li><a href="https://www.rfc-editor.org/rfc/rfc8705.html">RFC 8705: OAuth 2.0 Mutual-TLS Client Authentication and Certificate-Bound Access Tokens</a></li>
+<li><a href="https://www.rfc-editor.org/rfc/rfc8725.html">RFC 8725: JSON Web Token Best Current Practices</a></li>
+<li><a href="https://www.rfc-editor.org/rfc/rfc9449.html">RFC 9449: OAuth 2.0 Demonstrating Proof of Possession</a></li>
+<li><a href="https://www.rfc-editor.org/rfc/rfc9700.html">RFC 9700: Best Current Practice for OAuth 2.0 Security</a></li>
+<li><a href="https://openid.net/specs/openid-connect-core-1_0.html">OpenID Connect Core 1.0</a></li>
+</ul>
+<p><strong>AWS documentation</strong></p>
+<ul>
+<li><a href="https://docs.aws.amazon.com/cognito/latest/developerguide/amazon-cognito-user-pools-using-the-access-token.html">Understanding Cognito access tokens</a></li>
+<li><a href="https://docs.aws.amazon.com/cognito/latest/developerguide/amazon-cognito-user-pools-using-tokens-verifying-a-jwt.html">Verifying Cognito JWTs</a></li>
+<li><a href="https://docs.aws.amazon.com/cognito/latest/developerguide/token-endpoint.html">Cognito token endpoint</a></li>
+<li><a href="https://docs.aws.amazon.com/cognito/latest/developerguide/amazon-cognito-user-pools-using-the-refresh-token.html">Cognito refresh tokens</a></li>
+<li><a href="https://docs.aws.amazon.com/cognito/latest/developerguide/token-revocation.html">Cognito token revocation</a></li>
+<li><a href="https://docs.aws.amazon.com/apigateway/latest/developerguide/http-api-jwt-authorizer.html">API Gateway HTTP API JWT authorizers</a></li>
+<li><a href="https://docs.aws.amazon.com/apigateway/latest/developerguide/rest-api-jwt-authorizer.html">API Gateway REST API JWT authorizers</a></li>
+</ul>

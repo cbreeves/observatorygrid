@@ -1,0 +1,311 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: >-
+  ObservatoryGrid identity: Cognito user pool (email sign-in, SES-delivered
+  email), optional Google, Facebook, and Sign in with Apple federation, and a
+  confidential app client used only by the server-side auth Lambda. The client
+  secret is stored in Secrets Manager. Deploy after email.yaml has verified.
+
+Metadata:
+  AWSToolsMetrics:
+    AWSAgentToolkit: aws-cloudformation@3
+  AWS::CloudFormation::Interface:
+    ParameterGroups:
+      - Label: { default: Site }
+        Parameters: [DomainName, CognitoDomainPrefix]
+      - Label: { default: Google }
+        Parameters: [EnableGoogle, GoogleClientId]
+      - Label: { default: Facebook }
+        Parameters: [EnableFacebook, FacebookAppId]
+      - Label: { default: Sign in with Apple }
+        Parameters: [EnableApple, AppleServicesId, AppleTeamId, AppleKeyId]
+
+Parameters:
+  DomainName:
+    Type: String
+    Default: observatorygrid.space
+  CognitoDomainPrefix:
+    Type: String
+    Default: observatorygrid
+    AllowedPattern: '^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$'
+    Description: >-
+      Prefix for the Cognito domain (<prefix>.auth.<region>.amazoncognito.com).
+      Must be globally unused. Social providers redirect to
+      https://<prefix>.auth.<region>.amazoncognito.com/oauth2/idpresponse.
+
+  EnableGoogle:
+    Type: String
+    AllowedValues: ['true', 'false']
+    Default: 'false'
+  GoogleClientId:
+    Type: String
+    Default: ''
+    Description: OAuth client ID. The secret is read from Secrets Manager observatorygrid/idp/google (key client_secret).
+
+  EnableFacebook:
+    Type: String
+    AllowedValues: ['true', 'false']
+    Default: 'false'
+  FacebookAppId:
+    Type: String
+    Default: ''
+    Description: App ID. The secret is read from Secrets Manager observatorygrid/idp/facebook (key client_secret).
+
+  EnableApple:
+    Type: String
+    AllowedValues: ['true', 'false']
+    Default: 'false'
+  AppleServicesId:
+    Type: String
+    Default: ''
+    Description: Services ID (the client_id). The .p8 key is read from Secrets Manager observatorygrid/idp/apple (key private_key).
+  AppleTeamId:
+    Type: String
+    Default: ''
+  AppleKeyId:
+    Type: String
+    Default: ''
+
+Conditions:
+  HasGoogle: !Equals [!Ref EnableGoogle, 'true']
+  HasFacebook: !Equals [!Ref EnableFacebook, 'true']
+  HasApple: !Equals [!Ref EnableApple, 'true']
+
+Rules:
+  GoogleNeedsClientId:
+    RuleCondition: !Equals [!Ref EnableGoogle, 'true']
+    Assertions:
+      - Assert: !Not [!Equals [!Ref GoogleClientId, '']]
+        AssertDescription: GoogleClientId is required when EnableGoogle is true.
+  FacebookNeedsAppId:
+    RuleCondition: !Equals [!Ref EnableFacebook, 'true']
+    Assertions:
+      - Assert: !Not [!Equals [!Ref FacebookAppId, '']]
+        AssertDescription: FacebookAppId is required when EnableFacebook is true.
+  AppleNeedsIds:
+    RuleCondition: !Equals [!Ref EnableApple, 'true']
+    Assertions:
+      - Assert: !And
+          - !Not [!Equals [!Ref AppleServicesId, '']]
+          - !Not [!Equals [!Ref AppleTeamId, '']]
+          - !Not [!Equals [!Ref AppleKeyId, '']]
+        AssertDescription: AppleServicesId, AppleTeamId, and AppleKeyId are required when EnableApple is true.
+
+Resources:
+  UserPool:
+    Type: AWS::Cognito::UserPool
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: The user directory. Holds credentials and verified email only; display names and preferences live in the profile table.
+        must:
+          - Never be replaced; replacement would delete every account. UsernameAttributes and Schema changes force replacement.
+          - Keep given_name and family_name optional so social sign-ups that omit them do not fail.
+    Properties:
+      UserPoolName: observatorygrid
+      DeletionProtection: ACTIVE
+      UserPoolTier: ESSENTIALS
+      UsernameAttributes: [email]
+      UsernameConfiguration:
+        CaseSensitive: false
+      AutoVerifiedAttributes: [email]
+      UserAttributeUpdateSettings:
+        AttributesRequireVerificationBeforeUpdate: [email]
+      # Optional TOTP (authenticator apps), enrolled from the profile page.
+      # Applies to email/password sign-in; social providers handle their own MFA.
+      MfaConfiguration: OPTIONAL
+      EnabledMfas: [SOFTWARE_TOKEN_MFA]
+      Policies:
+        PasswordPolicy:
+          MinimumLength: 12
+          RequireLowercase: true
+          RequireUppercase: true
+          RequireNumbers: true
+          RequireSymbols: false
+          TemporaryPasswordValidityDays: 3
+          PasswordHistorySize: 0
+      AccountRecoverySetting:
+        RecoveryMechanisms:
+          - Name: verified_email
+            Priority: 1
+      AdminCreateUserConfig:
+        AllowAdminCreateUserOnly: false
+      EmailConfiguration:
+        EmailSendingAccount: DEVELOPER
+        SourceArn: !ImportValue observatorygrid-email-identity-arn
+        From: !ImportValue observatorygrid-email-from
+        ConfigurationSet: !ImportValue observatorygrid-email-configuration-set
+      VerificationMessageTemplate:
+        DefaultEmailOption: CONFIRM_WITH_CODE
+        EmailSubject: Your ObservatoryGrid verification code
+        EmailMessage: >-
+          Your ObservatoryGrid verification code is {####}. It expires in 24
+          hours. If you did not register, you can ignore this email.
+      Schema:
+        - Name: email
+          AttributeDataType: String
+          Required: true
+          Mutable: true
+        - Name: given_name
+          AttributeDataType: String
+          Required: false
+          Mutable: true
+        - Name: family_name
+          AttributeDataType: String
+          Required: false
+          Mutable: true
+
+  UserPoolDomain:
+    Type: AWS::Cognito::UserPoolDomain
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: >-
+          Hosts /oauth2/authorize, /oauth2/token, and the idpresponse endpoint
+          that social providers redirect to. Users only pass through it; the
+          sign-in UI is the site's own.
+    Properties:
+      UserPoolId: !Ref UserPool
+      Domain: !Ref CognitoDomainPrefix
+      ManagedLoginVersion: 1
+
+  GoogleProvider:
+    Type: AWS::Cognito::UserPoolIdentityProvider
+    Condition: HasGoogle
+    Properties:
+      UserPoolId: !Ref UserPool
+      ProviderName: Google
+      ProviderType: Google
+      ProviderDetails:
+        client_id: !Ref GoogleClientId
+        client_secret: '{{resolve:secretsmanager:observatorygrid/idp/google:SecretString:client_secret}}'
+        authorize_scopes: openid email profile
+      AttributeMapping:
+        email: email
+        given_name: given_name
+        family_name: family_name
+
+  FacebookProvider:
+    Type: AWS::Cognito::UserPoolIdentityProvider
+    Condition: HasFacebook
+    Properties:
+      UserPoolId: !Ref UserPool
+      ProviderName: Facebook
+      ProviderType: Facebook
+      ProviderDetails:
+        client_id: !Ref FacebookAppId
+        client_secret: '{{resolve:secretsmanager:observatorygrid/idp/facebook:SecretString:client_secret}}'
+        authorize_scopes: public_profile,email
+      AttributeMapping:
+        email: email
+        given_name: first_name
+        family_name: last_name
+
+  AppleProvider:
+    Type: AWS::Cognito::UserPoolIdentityProvider
+    Condition: HasApple
+    Properties:
+      UserPoolId: !Ref UserPool
+      ProviderName: SignInWithApple
+      ProviderType: SignInWithApple
+      ProviderDetails:
+        client_id: !Ref AppleServicesId
+        team_id: !Ref AppleTeamId
+        key_id: !Ref AppleKeyId
+        private_key: '{{resolve:secretsmanager:observatorygrid/idp/apple:SecretString:private_key}}'
+        authorize_scopes: email name
+      AttributeMapping:
+        email: email
+        given_name: firstName
+        family_name: lastName
+
+  WebClient:
+    Type: AWS::Cognito::UserPoolClient
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: >-
+          Confidential client used only by the auth Lambda (server-side token
+          exchange). Browsers never receive Cognito tokens or this secret.
+        must:
+          - Keep GenerateSecret true; changing it replaces the client and its ID.
+          - Mapped social attributes (email, given_name, family_name) must stay in WriteAttributes or federated sign-in fails.
+          - CallbackURLs must match the auth Lambda's redirect_uri exactly.
+    Properties:
+      UserPoolId: !Ref UserPool
+      ClientName: observatorygrid-web
+      GenerateSecret: true
+      ExplicitAuthFlows:
+        - ALLOW_ADMIN_USER_PASSWORD_AUTH
+        - ALLOW_REFRESH_TOKEN_AUTH
+      PreventUserExistenceErrors: ENABLED
+      EnableTokenRevocation: true
+      # Minutes a sign-in may wait at the MFA step; the auth Lambda's MFA_CHALLENGE_SECONDS matches.
+      AuthSessionValidity: 5
+      AccessTokenValidity: 15
+      IdTokenValidity: 15
+      RefreshTokenValidity: 30
+      TokenValidityUnits:
+        AccessToken: minutes
+        IdToken: minutes
+        RefreshToken: days
+      ReadAttributes: [email, email_verified, given_name, family_name]
+      WriteAttributes: [email, given_name, family_name]
+      AllowedOAuthFlowsUserPoolClient: true
+      AllowedOAuthFlows: [code]
+      AllowedOAuthScopes: [openid, email, profile]
+      CallbackURLs:
+        - !Sub https://${DomainName}/api/auth/callback
+      LogoutURLs:
+        - !Sub https://${DomainName}/
+      # Ref on a provider yields its name and orders creation after it.
+      SupportedIdentityProviders:
+        - COGNITO
+        - !If [HasGoogle, !Ref GoogleProvider, !Ref AWS::NoValue]
+        - !If [HasFacebook, !Ref FacebookProvider, !Ref AWS::NoValue]
+        - !If [HasApple, !Ref AppleProvider, !Ref AWS::NoValue]
+
+  WebClientSecret:
+    Type: AWS::SecretsManager::Secret
+    # checkov:skip=CKV_AWS_149:Encrypted with the AWS-managed aws/secretsmanager key; a customer key adds a key policy for no gain while only AuthFunction's role may read the secret.
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: Gives the auth Lambda the client secret without placing it in environment variables or outputs.
+    Properties:
+      Name: observatorygrid/cognito/web-client-secret
+      Description: Client secret for the observatorygrid-web Cognito app client.
+      SecretString: !GetAtt WebClient.ClientSecret
+
+Outputs:
+  UserPoolId:
+    Value: !Ref UserPool
+    Export:
+      Name: observatorygrid-user-pool-id
+  UserPoolArn:
+    Value: !GetAtt UserPool.Arn
+    Export:
+      Name: observatorygrid-user-pool-arn
+  UserPoolClientId:
+    Value: !Ref WebClient
+    Export:
+      Name: observatorygrid-user-pool-client-id
+  UserPoolClientSecretArn:
+    Value: !Ref WebClientSecret
+    Export:
+      Name: observatorygrid-user-pool-client-secret-arn
+  CognitoDomain:
+    Value: !Sub ${CognitoDomainPrefix}.auth.${AWS::Region}.amazoncognito.com
+    Export:
+      Name: observatorygrid-cognito-domain
+  SocialRedirectUri:
+    Description: Register this redirect URI with Google, Facebook, and Apple.
+    Value: !Sub https://${CognitoDomainPrefix}.auth.${AWS::Region}.amazoncognito.com/oauth2/idpresponse
+  EnabledProviders:
+    Description: >-
+      Sign-in options, for reference only. Not exported: the auth Lambda reads
+      them from the app client at run time, so changing providers needs no API
+      redeploy (an imported export could not change).
+    Value: !Join
+      - ','
+      - - cognito
+        - !If [HasGoogle, google, !Ref AWS::NoValue]
+        - !If [HasFacebook, facebook, !Ref AWS::NoValue]
+        - !If [HasApple, apple, !Ref AWS::NoValue]

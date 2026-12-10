@@ -1,0 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
+# Build context is analysis/: the Dockerfile needs nothing from it (everything is downloaded).
+*
+!Dockerfile

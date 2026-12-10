@@ -1,0 +1,11 @@
+{
+  "name": "observatorygrid-shared",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Plain TypeScript shared by api/ and site/, imported by relative path. Its one dependency (astronomy-engine, MIT) is installed into shared/node_modules by tools/ci.sh and tools/check.sh.",
+  "license": "Apache-2.0",
+  "type": "module",
+  "dependencies": {
+    "astronomy-engine": "2.1.19"
+  }
+}

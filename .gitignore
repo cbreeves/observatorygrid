@@ -158,3 +158,17 @@ vite.config.ts.timestamp-*
 crash.log
 crash.*.log
 .terraform.tfstate.lock.info
+
+# Ticket tooling (tools/tickets, tools/ci.sh)
+/build/
+tickets/runs/
+.worktrees/
+tools/.venv
+tools/bin/
+local-infra/.venv/
+local-infra/.generated/
+analysis/.venv/
+__pycache__/
+
+# macOS Finder metadata
+.DS_Store

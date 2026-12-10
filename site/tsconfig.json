@@ -1,0 +1,19 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "lib": ["ES2022", "DOM", "DOM.Iterable"],
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "jsx": "react-jsx",
+    "types": ["vite/client"],
+    "strict": true,
+    "noUnusedLocals": true,
+    "noUnusedParameters": true,
+    "allowImportingTsExtensions": true, // shared/ imports its own files with .ts (node --experimental-strip-types needs it)
+    "noEmit": true,
+    "skipLibCheck": true
+  },
+  "include": ["src", "vite.config.ts", "vite.local.config.ts", "../shared"],
+  // shared/test runs under node:test (npm --prefix api test) and is type-checked by api/tsconfig.json.
+  "exclude": ["../shared/test"]
+}

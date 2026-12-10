@@ -1,0 +1,149 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: >-
+  ObservatoryGrid email: SES domain identity with Easy DKIM and a custom MAIL
+  FROM subdomain, a configuration set that requires TLS and suppresses bounces
+  and complaints, and a contact list whose "updates" topic is opt-in only.
+  Cognito sends account email (verification codes, password resets) through
+  this identity.
+
+Metadata:
+  AWSToolsMetrics:
+    AWSAgentToolkit: aws-cloudformation@3
+
+Parameters:
+  DomainName:
+    Type: String
+    Default: observatorygrid.space
+  HostedZoneId:
+    Type: AWS::Route53::HostedZone::Id
+    Description: Public hosted zone with authority for DomainName.
+  MailFromSubdomain:
+    Type: String
+    Default: mail
+    Description: >-
+      Subdomain used as the envelope sender (bounce domain). Kept off the apex,
+      whose MX and SPF records belong to Google Workspace.
+
+Resources:
+  ConfigurationSet:
+    Type: AWS::SES::ConfigurationSet
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: Applies TLS-only delivery and account-level suppression to every message, including Cognito's.
+    Properties:
+      Name: observatorygrid
+      DeliveryOptions:
+        TlsPolicy: REQUIRE
+      ReputationOptions:
+        ReputationMetricsEnabled: true
+      SendingOptions:
+        SendingEnabled: true
+      SuppressionOptions:
+        SuppressedReasons: [BOUNCE, COMPLAINT]
+
+  EmailIdentity:
+    Type: AWS::SES::EmailIdentity
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: Domain identity so any address at the domain can send; Cognito's EmailConfiguration references it.
+        must:
+          - Stay in the same region as the Cognito user pool (us-east-2).
+    Properties:
+      EmailIdentity: !Ref DomainName
+      ConfigurationSetAttributes:
+        ConfigurationSetName: !Ref ConfigurationSet
+      DkimAttributes:
+        SigningEnabled: true
+      DkimSigningAttributes:
+        NextSigningKeyLength: RSA_2048_BIT
+      FeedbackAttributes:
+        EmailForwardingEnabled: true
+      MailFromAttributes:
+        MailFromDomain: !Sub ${MailFromSubdomain}.${DomainName}
+        BehaviorOnMxFailure: USE_DEFAULT_VALUE
+
+  DkimRecord1:
+    Type: AWS::Route53::RecordSet
+    Properties:
+      HostedZoneId: !Ref HostedZoneId
+      Name: !GetAtt EmailIdentity.DkimDNSTokenName1
+      Type: CNAME
+      TTL: '1800'
+      ResourceRecords: [!GetAtt EmailIdentity.DkimDNSTokenValue1]
+
+  DkimRecord2:
+    Type: AWS::Route53::RecordSet
+    Properties:
+      HostedZoneId: !Ref HostedZoneId
+      Name: !GetAtt EmailIdentity.DkimDNSTokenName2
+      Type: CNAME
+      TTL: '1800'
+      ResourceRecords: [!GetAtt EmailIdentity.DkimDNSTokenValue2]
+
+  DkimRecord3:
+    Type: AWS::Route53::RecordSet
+    Properties:
+      HostedZoneId: !Ref HostedZoneId
+      Name: !GetAtt EmailIdentity.DkimDNSTokenName3
+      Type: CNAME
+      TTL: '1800'
+      ResourceRecords: [!GetAtt EmailIdentity.DkimDNSTokenValue3]
+
+  MailFromMx:
+    Type: AWS::Route53::RecordSet
+    Properties:
+      HostedZoneId: !Ref HostedZoneId
+      Name: !Sub ${MailFromSubdomain}.${DomainName}
+      Type: MX
+      TTL: '1800'
+      ResourceRecords: [!Sub '10 feedback-smtp.${AWS::Region}.amazonses.com']
+
+  MailFromSpf:
+    Type: AWS::Route53::RecordSet
+    Properties:
+      HostedZoneId: !Ref HostedZoneId
+      Name: !Sub ${MailFromSubdomain}.${DomainName}
+      Type: TXT
+      TTL: '1800'
+      ResourceRecords: ['"v=spf1 include:amazonses.com ~all"']
+
+  ContactList:
+    Type: AWS::SES::ContactList
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: >-
+          Subscription state for product updates. The profile API writes a
+          contact only when a user opts in; the topic defaults to OPT_OUT so
+          nobody receives updates without an explicit choice.
+        must:
+          - Keep DefaultSubscriptionStatus OPT_OUT; registration does not imply consent.
+    Properties:
+      ContactListName: observatorygrid
+      Description: ObservatoryGrid users who have chosen to receive email.
+      Topics:
+        - TopicName: updates
+          DisplayName: ObservatoryGrid updates
+          Description: News about ObservatoryGrid features and articles.
+          DefaultSubscriptionStatus: OPT_OUT
+
+Outputs:
+  EmailIdentityArn:
+    Value: !Sub arn:${AWS::Partition}:ses:${AWS::Region}:${AWS::AccountId}:identity/${DomainName}
+    Export:
+      Name: observatorygrid-email-identity-arn
+  FromAddress:
+    Value: !Sub ObservatoryGrid <no-reply@${DomainName}>
+    Export:
+      Name: observatorygrid-email-from
+  ConfigurationSetName:
+    Value: !Ref ConfigurationSet
+    Export:
+      Name: observatorygrid-email-configuration-set
+  ContactListName:
+    Value: !Ref ContactList
+    Export:
+      Name: observatorygrid-email-contact-list
+  UpdatesTopicName:
+    Value: updates
+    Export:
+      Name: observatorygrid-email-updates-topic

@@ -1,0 +1,22 @@
+<p>A site is a place you observe from. Open <strong>Equipment</strong>, then the <strong>Sites</strong> tab. You can keep up to 10 sites.</p>
+
+<h2 id="privacy">Why your exact location is private</h2>
+<p>You enter exact latitude and longitude, because distances and sky positions need them. We store them <strong>encrypted</strong>, so someone looking at the database or a backup sees only scrambled text. Locations are never written to logs or usage counts and are never shown in error messages. Only you can read your sites, and admins have no page for them.</p>
+<p>When you later commit to a request, the researcher sees your site rounded to about 1° (roughly 100 km), never the exact point. Deleting your account deletes your sites. The <a href="/privacy">Privacy Policy</a> is the binding text.</p>
+
+<h2 id="fields">Fields</h2>
+<ul>
+  <li><strong>Name, location and time zone</strong> are required. North and east are positive.</li>
+  <li><strong>Permanent:</strong> a fixed observatory, as opposed to a temporary or travel site.</li>
+  <li><strong>MPC code:</strong> the Minor Planet Center's three-character observatory code, if you have one.</li>
+  <li><strong>Elevation</strong> in metres.</li>
+</ul>
+
+<h2 id="sky">Sky quality and seeing</h2>
+<p>Give a <strong>Bortle class</strong> (1 darkest to 9 inner-city), an <strong>SQM</strong> reading in magnitudes per square arcsecond (higher is darker), or both. An SQM reading is more precise; with only a Bortle class we convert it. <strong>Typical seeing</strong> is the usual width of a star's image in arcseconds. Seeing and sky brightness drive the sampling and limiting-magnitude estimates in <a data-help="imaging-trains" href="/help/imaging-trains#sampling">Imaging trains</a>. An honest rough value is better than a hopeful one.</p>
+
+<h2 id="horizon">Horizon</h2>
+<p><strong>Minimum altitude</strong> is the lowest angle above the horizon you can observe at, 0 to 60 degrees. If obstacles differ by direction, add a horizon height for each compass point (8 or 16 points).</p>
+
+<h2 id="deleting">Deleting a site</h2>
+<p>A site that an imaging train uses as its default can't be deleted until you change those trains.</p>

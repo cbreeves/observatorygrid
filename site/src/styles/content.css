@@ -1,0 +1,222 @@
+/* Reading pages: blog posts, legal pages, the landing page and not found. Their body text is
+   --font-read/--line-read (base.css). */
+
+/* ------------------------------------------------------------ Shared reading rhythm */
+
+.post,
+.legal,
+.landing {
+  max-width: var(--read-w);
+}
+
+:is(.post, .legal, .landing) :is(p, ul, ol, dl) {
+  margin: 0 0 var(--space-3);
+}
+
+:is(.post, .legal, .landing) :is(ul, ol) {
+  padding-left: var(--space-5);
+}
+
+:is(.post, .legal, .landing) li {
+  margin-bottom: var(--space-1);
+}
+
+:is(.post, .legal, .landing) :is(h1, h2, h3, h4) {
+  margin-bottom: var(--space-2);
+}
+
+/* ------------------------------------------------------------ Blog posts */
+
+.post h1,
+.post h2 {
+  color: var(--heading);
+}
+
+.post h1 {
+  margin: 0 0 var(--space-1);
+  font-size: var(--font-2xl);
+  line-height: 1.2;
+}
+
+.post h2 {
+  margin-top: var(--space-6);
+  font-size: var(--font-xl);
+  line-height: 1.3;
+}
+
+.published {
+  color: var(--text-muted);
+}
+
+.post code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+
+  /* stylelint-disable-next-line declaration-property-value-allowed-list -- relative, so inline code scales with the heading or paragraph around it */
+  font-size: 0.9em;
+}
+
+.post :not(pre) > code {
+  padding: 0 var(--space-1);
+  border-radius: var(--radius);
+  background: var(--code-bg);
+}
+
+.post pre {
+  overflow-x: auto;
+  padding: var(--space-3) var(--space-4);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--code-bg);
+  line-height: 1.5;
+}
+
+.post h3 {
+  margin-top: var(--space-5);
+  font-size: var(--font-lg);
+  color: var(--heading);
+  line-height: 1.35;
+}
+
+.post .toc {
+  margin: var(--space-5) 0 var(--space-6);
+  padding: var(--space-3) var(--space-4);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--code-bg);
+}
+
+.post .toc summary {
+  color: var(--heading);
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.post .toc ol {
+  margin: var(--space-2) 0 0;
+}
+
+.post .table-wrap {
+  overflow-x: auto;
+  margin: var(--space-4) 0 var(--space-5);
+}
+
+.post table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--font-sm);
+  line-height: 1.5;
+}
+
+.post th,
+.post td {
+  padding: var(--space-2) var(--space-3);
+  border-bottom: 1px solid var(--border);
+  text-align: left;
+  vertical-align: top;
+}
+
+.post th {
+  background: var(--code-bg);
+  color: var(--heading);
+  font-weight: 600;
+}
+
+.post figure {
+  margin: var(--space-5) 0 var(--space-6);
+}
+
+/* Diagrams are drawn on a light background; keep them as light cards. */
+.post figure img {
+  display: block;
+  width: 100%;
+  height: auto;
+  border-radius: var(--radius);
+}
+
+.post figcaption {
+  margin-top: var(--space-2);
+  color: var(--text-muted);
+  font-size: var(--font-sm);
+  line-height: 1.5;
+}
+
+.post :is(h2, h3)[id] {
+  scroll-margin-top: var(--space-5);
+}
+
+/* ------------------------------------------------------------ Landing */
+
+.hero {
+  padding: var(--space-5) 0 var(--space-3);
+}
+
+.hero h1 {
+  margin: var(--space-1) 0 var(--space-4);
+  font-size: var(--font-2xl);
+}
+
+.eyebrow {
+  margin: 0;
+  color: var(--accent);
+  font-size: var(--font-xs);
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+}
+
+.lede {
+  font-size: var(--font-lg);
+}
+
+.recent {
+  margin-top: var(--space-6);
+  padding-top: var(--space-5);
+  border-top: 1px solid var(--border);
+}
+
+.post-list {
+  padding: 0;
+  list-style: none;
+}
+
+.post-list li {
+  margin-bottom: var(--space-3);
+}
+
+.post-list p {
+  margin: var(--space-1) 0 0;
+  color: var(--text-muted);
+}
+
+/* ------------------------------------------------------------ Legal pages */
+
+.legal h2 {
+  margin-top: var(--space-6);
+  font-size: var(--font-xl);
+}
+
+.legal :is(h2)[id] {
+  scroll-margin-top: calc(var(--topbar-h) + var(--space-4));
+}
+
+.legal .table-wrap {
+  overflow-x: auto;
+}
+
+.legal table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--font-sm);
+}
+
+.legal th,
+.legal td {
+  padding: var(--space-2) var(--space-3);
+  border-bottom: 1px solid var(--border);
+  text-align: left;
+  vertical-align: top;
+}
+
+.legal th {
+  color: var(--heading);
+}

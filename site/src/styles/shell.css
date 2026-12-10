@@ -1,0 +1,208 @@
+/* App shell: top bar, top nav, left nav, blog sidebar, footer and page layout. */
+
+/* ------------------------------------------------------------ Top bar */
+
+.topbar {
+  position: sticky;
+  top: 0;
+  z-index: 10;
+  flex-wrap: nowrap;
+  height: var(--topbar-h);
+  padding: 0 var(--space-4);
+  background: var(--sidebar-bg);
+  border-bottom: 1px solid var(--border);
+}
+
+.brand {
+  display: inline-flex;
+  gap: var(--space-2);
+  align-items: center;
+  color: var(--heading);
+  font-size: var(--font-xl);
+  font-weight: 700;
+  text-decoration: none;
+}
+
+.topnav a {
+  color: var(--text);
+  text-decoration: none;
+}
+
+.topnav a:hover,
+.topnav a.active {
+  color: var(--heading);
+}
+
+.account {
+  margin-left: auto;
+}
+
+.avatar {
+  display: inline-grid;
+  place-items: center;
+  width: var(--control-h);
+  height: var(--control-h);
+  border-radius: 50%;
+  background: var(--selected-bg);
+  color: #fff;
+  font-weight: 700;
+  font-size: var(--font-sm);
+  letter-spacing: 0.02em;
+  text-decoration: none;
+}
+
+.avatar:hover {
+  background: var(--accent);
+}
+
+.avatar-large {
+  width: 4rem;
+  height: 4rem;
+  font-size: var(--font-2xl);
+  flex: none;
+}
+
+.pending-count {
+  min-width: 1.5rem;
+  padding: 0 var(--space-2);
+  border-radius: 999px;
+  background: var(--accent);
+  color: #000;
+  font-size: var(--font-xs);
+  font-weight: 600;
+  text-align: center;
+  text-decoration: none;
+}
+
+/* ------------------------------------------------------------ Blog layout and sidebar */
+
+.layout {
+  display: grid;
+  grid-template-columns: var(--sidebar-w) minmax(0, 1fr);
+  min-height: calc(100vh - var(--topbar-h));
+}
+
+.sidebar {
+  position: sticky;
+  top: var(--topbar-h);
+  height: calc(100vh - var(--topbar-h));
+  overflow-y: auto;
+  padding: var(--space-3) var(--space-2);
+  background: var(--sidebar-bg);
+  border-right: 1px solid var(--border);
+}
+
+.sidebar-heading {
+  margin: var(--space-2) 0;
+  color: var(--text-muted);
+  font-size: var(--font-xs);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.sidebar ul {
+  display: grid;
+  gap: var(--space-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.sidebar li a {
+  display: flex;
+  align-items: center;
+  min-height: var(--row-h);
+  padding: 0 var(--space-2);
+  border-radius: var(--radius);
+  color: var(--text);
+  line-height: 1.4;
+  text-decoration: none;
+}
+
+.sidebar li a:hover {
+  background: var(--hover-bg);
+}
+
+.sidebar li a.active {
+  background: var(--selected-bg);
+  color: #fff;
+  font-weight: 600;
+}
+
+.content {
+  padding: var(--space-4) var(--space-5) var(--space-5);
+}
+
+/* ------------------------------------------------------------ App layout and left nav */
+
+.app-content {
+  display: flex;
+  justify-content: center;
+}
+
+.app-layout {
+  display: flex;
+  align-items: flex-start;
+}
+
+.app-layout > .app-content {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+.leftnav {
+  flex: 0 0 var(--sidebar-w);
+  position: sticky;
+  top: var(--topbar-h);
+  padding: var(--space-3) var(--space-2);
+  border-right: 1px solid var(--border);
+}
+
+.leftnav ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.leftnav a {
+  display: flex;
+  align-items: center;
+  min-height: var(--row-h);
+  padding: 0 var(--space-3);
+  border-radius: var(--radius);
+  color: var(--text);
+  text-decoration: none;
+}
+
+.leftnav a:hover {
+  background: var(--hover-bg);
+}
+
+.leftnav a.active {
+  background: var(--selected-bg);
+  color: #fff;
+  font-weight: 600;
+}
+
+/* ------------------------------------------------------------ Footer */
+
+.site-footer {
+  justify-content: center;
+  padding: var(--space-3) var(--space-4);
+  border-top: 1px solid var(--border);
+  color: var(--text-muted);
+  font-size: var(--font-xs);
+}
+
+/* ------------------------------------------------------------ App pages */
+
+.page {
+  width: 100%;
+  max-width: var(--page-w);
+}
+
+.page h1,
+.page h2 {
+  color: var(--heading);
+  line-height: 1.25;
+}

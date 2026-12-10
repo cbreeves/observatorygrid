@@ -1,0 +1,321 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: >-
+  ObservatoryGrid website: private KMS-encrypted S3 origin behind CloudFront
+  with Origin Access Control, Route 53 aliases, and (once api.yaml is
+  deployed) the application API under /api/*.
+
+Metadata:
+  AWSToolsMetrics:
+    AWSAgentToolkit: aws-cloudformation@3
+
+Parameters:
+  DomainName:
+    Type: String
+    Default: observatorygrid.space
+  HostedZoneId:
+    Type: AWS::Route53::HostedZone::Id
+    Description: Public hosted zone with authority for DomainName.
+  CertificateArn:
+    Type: String
+    AllowedPattern: '^arn:aws:acm:us-east-1:\d{12}:certificate/.+$'
+    Description: Validated ACM certificate in us-east-1 (the certificate stack's CertificateArn output).
+  ApiOriginDomainName:
+    Type: String
+    Default: ''
+    Description: >-
+      The api stack's ApiOriginDomainName output (<id>.execute-api.<region>.amazonaws.com).
+      Leave empty to serve the static site only.
+
+Conditions:
+  HasApi: !Not [!Equals [!Ref ApiOriginDomainName, '']]
+
+Mappings:
+  # AWS-managed CloudFront policies and the fixed CloudFront alias hosted zone.
+  CloudFront:
+    Managed:
+      CachingOptimized: 658327ea-f89d-4fab-a63d-7e88639e58f6
+      CachingDisabled: 4135ea2d-6df8-44a3-9df3-4b5a84be39ad
+      AllViewerExceptHostHeader: b689b0a8-53d0-40ab-baf2-68738e2966ac
+      HostedZoneId: Z2FDTNDATAQYW2
+
+Resources:
+  SiteKey:
+    Type: AWS::KMS::Key
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      Description: Encrypt ObservatoryGrid website objects
+      EnableKeyRotation: true
+      PendingWindowInDays: 30
+      KeyPolicy:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: EnableAccountIAMPermissions
+            Effect: Allow
+            Principal:
+              AWS: !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:root
+            Action: kms:*
+            Resource: '*'
+          - Sid: CloudFrontDecrypt
+            Effect: Allow
+            Principal:
+              Service: cloudfront.amazonaws.com
+            Action: kms:Decrypt
+            Resource: '*'
+            Condition:
+              StringEquals:
+                AWS:SourceArn: !Sub arn:${AWS::Partition}:cloudfront::${AWS::AccountId}:distribution/${Distribution}
+
+  SiteKeyAlias:
+    Type: AWS::KMS::Alias
+    Properties:
+      AliasName: alias/observatorygrid-site
+      TargetKeyId: !Ref SiteKey
+
+  SiteBucket:
+    Type: AWS::S3::Bucket
+    # checkov:skip=CKV_AWS_18:Private bucket read only by CloudFront (OAC); access logs would need a separate log bucket and are not configured (README). Follow-up in T-053.
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      BucketName: !Sub observatorygrid-site-${AWS::AccountId}
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      OwnershipControls:
+        Rules:
+          - ObjectOwnership: BucketOwnerEnforced
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - BucketKeyEnabled: true
+            ServerSideEncryptionByDefault:
+              SSEAlgorithm: aws:kms
+              KMSMasterKeyID: !GetAtt SiteKey.Arn
+      VersioningConfiguration:
+        Status: Enabled
+
+  SiteBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref SiteBucket
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: CloudFrontReadOnly
+            Effect: Allow
+            Principal:
+              Service: cloudfront.amazonaws.com
+            Action: s3:GetObject
+            Resource: !Sub ${SiteBucket.Arn}/*
+            Condition:
+              StringEquals:
+                AWS:SourceArn: !Sub arn:${AWS::Partition}:cloudfront::${AWS::AccountId}:distribution/${Distribution}
+          - Sid: RequireTLS
+            Effect: Deny
+            Principal: '*'
+            Action: s3:*
+            Resource:
+              - !GetAtt SiteBucket.Arn
+              - !Sub ${SiteBucket.Arn}/*
+            Condition:
+              Bool:
+                aws:SecureTransport: 'false'
+
+  OriginAccessControl:
+    Type: AWS::CloudFront::OriginAccessControl
+    Properties:
+      OriginAccessControlConfig:
+        Name: observatorygrid-site
+        OriginAccessControlOriginType: s3
+        SigningBehavior: always
+        SigningProtocol: sigv4
+
+  # Runs on every viewer request. Redirects www to the apex, so sign-in
+  # cookies (host-only __Host- cookies) always belong to one host, and serves
+  # index.html for client-side routes. It replaces distribution-wide custom
+  # error responses, which would also have rewritten API errors into 200s.
+  ViewerRequestFunction:
+    Type: AWS::CloudFront::Function
+    Properties:
+      Name: observatorygrid-viewer-request
+      AutoPublish: true
+      FunctionConfig:
+        Comment: www to apex redirect and SPA routing
+        Runtime: cloudfront-js-2.0
+      FunctionCode: !Sub |
+        function handler(event) {
+          var request = event.request;
+          var host = request.headers.host ? request.headers.host.value : '';
+          if (host === 'www.${DomainName}') {
+            var qs = Object.keys(request.querystring).map(function (k) {
+              var v = request.querystring[k];
+              return v.multiValue
+                ? v.multiValue.map(function (m) { return k + '=' + m.value; }).join('&')
+                : k + '=' + v.value;
+            }).join('&');
+            return {
+              statusCode: 301,
+              statusDescription: 'Moved Permanently',
+              headers: { location: { value: 'https://${DomainName}' + request.uri + (qs ? '?' + qs : '') } }
+            };
+          }
+          if (request.uri.indexOf('/api/') === 0) return request;
+          var last = request.uri.split('/').pop();
+          if (last.indexOf('.') === -1) request.uri = '/index.html';
+          return request;
+        }
+
+  # Managed SecurityHeaders plus a Content-Security-Policy. The JWE lives in
+  # page memory, so script injection is the main threat: only same-origin
+  # scripts run. Inline styles stay allowed for post table alignment.
+  SecurityHeadersPolicy:
+    Type: AWS::CloudFront::ResponseHeadersPolicy
+    Properties:
+      ResponseHeadersPolicyConfig:
+        Name: observatorygrid-security-headers
+        Comment: HSTS, CSP, and related headers for ObservatoryGrid
+        SecurityHeadersConfig:
+          ContentSecurityPolicy:
+            Override: true
+            ContentSecurityPolicy: >-
+              default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline';
+              img-src 'self' data:; connect-src 'self'; font-src 'self';
+              object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'
+          ContentTypeOptions:
+            Override: true
+          FrameOptions:
+            FrameOption: DENY
+            Override: true
+          ReferrerPolicy:
+            ReferrerPolicy: strict-origin-when-cross-origin
+            Override: true
+          StrictTransportSecurity:
+            AccessControlMaxAgeSec: 31536000
+            IncludeSubdomains: false
+            Override: true
+          XSSProtection:
+            ModeBlock: true
+            Protection: true
+            Override: true
+
+  # The origin domain is built from the deterministic bucket name rather than
+  # referencing SiteBucket. The key policy references the distribution and the
+  # bucket references the key, so a direct reference would form a cycle.
+  Distribution:
+    Type: AWS::CloudFront::Distribution
+    # checkov:skip=CKV_AWS_68:WAF is not configured (README: paid; the API has stage throttling). Adding it is a cost decision for the human. Follow-up in T-053.
+    # checkov:skip=CKV_AWS_86:CloudFront access logs record every visitor's IP, a purpose the privacy policy doesn't list (docs/design/usage-counting.md).
+    Properties:
+      DistributionConfig:
+        Enabled: true
+        IPV6Enabled: true
+        HttpVersion: http2and3
+        Aliases:
+          - !Ref DomainName
+          - !Sub www.${DomainName}
+        DefaultRootObject: index.html
+        Comment: ObservatoryGrid static website
+        PriceClass: PriceClass_100
+        Origins:
+          - Id: site-s3
+            DomainName: !Sub observatorygrid-site-${AWS::AccountId}.s3.${AWS::Region}.${AWS::URLSuffix}
+            OriginAccessControlId: !GetAtt OriginAccessControl.Id
+            S3OriginConfig:
+              OriginAccessIdentity: ''
+          - !If
+            - HasApi
+            - Id: api
+              DomainName: !Ref ApiOriginDomainName
+              CustomOriginConfig:
+                OriginProtocolPolicy: https-only
+                HTTPSPort: 443
+                OriginSSLProtocols: [TLSv1.2]
+            - !Ref AWS::NoValue
+        DefaultCacheBehavior:
+          TargetOriginId: site-s3
+          ViewerProtocolPolicy: redirect-to-https
+          AllowedMethods: [GET, HEAD, OPTIONS]
+          CachedMethods: [GET, HEAD]
+          Compress: true
+          CachePolicyId: !FindInMap [CloudFront, Managed, CachingOptimized]
+          ResponseHeadersPolicyId: !Ref SecurityHeadersPolicy
+          FunctionAssociations:
+            - EventType: viewer-request
+              FunctionARN: !GetAtt ViewerRequestFunction.FunctionMetadata.FunctionARN
+        # The API is never cached; all viewer headers (including Authorization
+        # and cookies) and query strings are forwarded, except Host.
+        CacheBehaviors: !If
+          - HasApi
+          - - PathPattern: /api/*
+              TargetOriginId: api
+              ViewerProtocolPolicy: https-only
+              AllowedMethods: [GET, HEAD, OPTIONS, PUT, PATCH, POST, DELETE]
+              CachedMethods: [GET, HEAD]
+              Compress: true
+              CachePolicyId: !FindInMap [CloudFront, Managed, CachingDisabled]
+              OriginRequestPolicyId: !FindInMap [CloudFront, Managed, AllViewerExceptHostHeader]
+              ResponseHeadersPolicyId: !Ref SecurityHeadersPolicy
+              FunctionAssociations:
+                - EventType: viewer-request
+                  FunctionARN: !GetAtt ViewerRequestFunction.FunctionMetadata.FunctionARN
+          - !Ref AWS::NoValue
+        ViewerCertificate:
+          AcmCertificateArn: !Ref CertificateArn
+          SslSupportMethod: sni-only
+          MinimumProtocolVersion: TLSv1.2_2021
+
+  ApexA:
+    Type: AWS::Route53::RecordSet
+    Properties:
+      HostedZoneId: !Ref HostedZoneId
+      Name: !Ref DomainName
+      Type: A
+      AliasTarget:
+        DNSName: !GetAtt Distribution.DomainName
+        HostedZoneId: !FindInMap [CloudFront, Managed, HostedZoneId]
+        EvaluateTargetHealth: false
+
+  ApexAAAA:
+    Type: AWS::Route53::RecordSet
+    Properties:
+      HostedZoneId: !Ref HostedZoneId
+      Name: !Ref DomainName
+      Type: AAAA
+      AliasTarget:
+        DNSName: !GetAtt Distribution.DomainName
+        HostedZoneId: !FindInMap [CloudFront, Managed, HostedZoneId]
+        EvaluateTargetHealth: false
+
+  WwwA:
+    Type: AWS::Route53::RecordSet
+    Properties:
+      HostedZoneId: !Ref HostedZoneId
+      Name: !Sub www.${DomainName}
+      Type: A
+      AliasTarget:
+        DNSName: !GetAtt Distribution.DomainName
+        HostedZoneId: !FindInMap [CloudFront, Managed, HostedZoneId]
+        EvaluateTargetHealth: false
+
+  WwwAAAA:
+    Type: AWS::Route53::RecordSet
+    Properties:
+      HostedZoneId: !Ref HostedZoneId
+      Name: !Sub www.${DomainName}
+      Type: AAAA
+      AliasTarget:
+        DNSName: !GetAtt Distribution.DomainName
+        HostedZoneId: !FindInMap [CloudFront, Managed, HostedZoneId]
+        EvaluateTargetHealth: false
+
+Outputs:
+  SiteBucketName:
+    Value: !Ref SiteBucket
+  CloudFrontDistributionId:
+    Value: !Ref Distribution
+  CloudFrontDomainName:
+    Value: !GetAtt Distribution.DomainName
+  SiteUrls:
+    Value: !Sub https://${DomainName}, https://www.${DomainName}

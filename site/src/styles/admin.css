@@ -1,0 +1,169 @@
+/* Admin (/admin): the tabs other than Usage, and what they share. */
+
+.admin {
+  width: 100%;
+  max-width: var(--page-w);
+}
+
+.admin h1,
+.admin h2,
+.admin h3,
+.admin h4 {
+  color: var(--heading);
+  line-height: 1.25;
+}
+
+.admin-tabs {
+  margin-bottom: var(--space-4);
+}
+
+.admin .button:disabled {
+  cursor: not-allowed;
+}
+
+.admin :is(h2, h3, h4, p, ul, ol, dl) {
+  margin: 0;
+}
+
+.admin h2:not(.group-title, .dialog-title) {
+  font-size: var(--font-xl);
+}
+
+.admin h3,
+.admin h4 {
+  font-size: var(--font-lg);
+}
+
+.toolbar-field {
+  display: inline-flex;
+  gap: var(--space-2);
+  align-items: center;
+  font-size: var(--font-sm);
+}
+
+/* The Usage tab's tables. */
+.admin-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--font-sm);
+}
+
+.admin-table th,
+.admin-table td {
+  padding: var(--space-1) var(--space-2);
+  border-bottom: 1px solid var(--border);
+  text-align: left;
+  vertical-align: top;
+}
+
+.admin-table caption {
+  color: var(--heading);
+  font-weight: 600;
+  text-align: left;
+  padding-bottom: var(--space-1);
+}
+
+.admin-table .num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.admin-table tfoot th,
+.admin-table tfoot td {
+  border-top: 2px solid var(--border);
+  font-weight: 600;
+}
+
+.admin-cards,
+.admin-results,
+.admin-effective {
+  padding: 0;
+  list-style: none;
+}
+
+.admin-flag {
+  color: var(--danger);
+  font-size: var(--font-xs);
+  text-transform: uppercase;
+}
+
+.guarded {
+  display: inline-flex;
+  gap: var(--space-2);
+  align-items: center;
+  max-width: var(--control-w);
+}
+
+.admin-user-head {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.admin-dl {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: var(--space-1) var(--space-4);
+}
+
+.admin-dl dd {
+  margin: 0;
+}
+
+.admin-audit {
+  padding-left: var(--space-5);
+}
+
+.admin-audit li + li {
+  margin-top: var(--space-2);
+}
+
+.admin-audit pre {
+  overflow-x: auto;
+}
+
+.admin-effects {
+  padding-left: var(--space-5);
+}
+
+/* ------------------------------------------------------------ Researchers tab */
+
+.review-days {
+  width: 5rem;
+}
+
+.review-answers .changed {
+  border-left: 3px solid var(--accent);
+  padding-left: var(--space-2);
+}
+
+.review-email {
+  padding: var(--space-3);
+  border: 1px dashed var(--border);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* The Inbox tab. */
+.tab-badge {
+  display: inline-block;
+  min-width: 1.5rem;
+  margin-left: var(--space-2);
+  padding: 0 var(--space-2);
+  border-radius: 999px;
+  background: var(--accent);
+  color: #000;
+  font-size: var(--font-xs);
+  font-weight: 600;
+  text-align: center;
+}
+
+.admin-replies {
+  display: grid;
+  gap: var(--space-3);
+  padding-left: var(--space-5);
+}
+
+.admin-replies li {
+  overflow-wrap: anywhere;
+}

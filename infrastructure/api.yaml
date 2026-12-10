@@ -1,0 +1,3868 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: >-
+  ObservatoryGrid application API: HTTP API (served through CloudFront under
+  /api/*) with registration, sign-in, and profile routes. The auth Lambda
+  holds Cognito tokens server-side and issues nested JWEs (Cognito access
+  token encrypted with RSA-OAEP-256 + A256GCM under a KMS key); a Lambda
+  authorizer decrypts them with KMS and validates the inner JWT. Profiles and
+  sessions live in DynamoDB, encrypted with a customer-managed key. Package
+  with `aws cloudformation package` (Lambda code paths are local).
+
+Metadata:
+  AWSToolsMetrics:
+    AWSAgentToolkit: aws-cloudformation@3
+
+Parameters:
+  DomainName:
+    Type: String
+    Default: observatorygrid.space
+    Description: Site origin; the API is reached at https://<DomainName>/api/*.
+  AuthorizerCacheSeconds:
+    Type: Number
+    Default: 0
+    MinValue: 0
+    MaxValue: 300
+    Description: >-
+      API Gateway authorizer result cache. 0 decrypts every request (one KMS
+      call each). A higher value saves KMS calls but keeps a token usable for
+      up to that long after its expiry, and delays permission changes. If it is
+      ever above 0, $context.routeKey must be added to the authorizer's
+      identity sources, or a decision for one route is reused for another
+      (docs/design/authorization.md section 4.2).
+  LogRetentionDays:
+    Type: Number
+    Default: 30
+    AllowedValues: [30, 60, 90, 180, 365]
+    Description: >-
+      Days to keep function and access logs (access logs hold IP addresses).
+      The privacy policy promises removal within 30 days of account deletion.
+  ResearcherNoticeVersion:
+    Type: String
+    Default: 2026-12-09
+    AllowedPattern: '^[0-9]{4}-[0-9]{2}[A-Za-z0-9-]*$'
+    Description: >-
+      Version id of the Researcher Privacy Notice in effect (the version in
+      site/src/legal/researcherNotice.ts). Applications that accepted another
+      version are refused (docs/design/researcher-applications.md section 9).
+  InboxNotifyAddress:
+    Type: String
+    Default: ''
+    AllowedPattern: '^$|^[^\s@]+@[^\s@]+\.[^\s@]+$'
+    Description: >-
+      Operations address that is emailed (topic and link only, at most every 10
+      minutes) when a contact message arrives (docs/design/contact-inbox.md
+      section 4). Empty: no notifications.
+  InboxReplyTo:
+    Type: String
+    Default: ''
+    AllowedPattern: '^$|^[^\s@]+@[^\s@]+\.[^\s@]+$'
+    Description: >-
+      Reply-To address of contact acknowledgements and of admin replies; senders'
+      answers arrive there (section 2, decision 3). Empty: admin replies are
+      refused.
+  InboxIssueRepository:
+    Type: String
+    Default: cbreeves/observatorygrid
+    AllowedPattern: '^[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9._-]{1,100}$'
+    Description: >-
+      The public GitHub repository (owner/name) whose issue URLs the Inbox
+      accepts on a message (section 2, decision 2).
+
+Resources:
+  # ---------------------------------------------------------------- KMS keys
+
+  DataKey:
+    Type: AWS::KMS::Key
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: >-
+          Encrypts the profile, auth, authz, applications, equipment, inbox, requests and responses tables at rest, the
+          refresh tokens stored in sessions, and observers' site locations (docs/design/equipment.md §6).
+        must:
+          - Outlive ProfileTable, AuthzTable, ApplicationsTable, EquipmentTable, InboxTable, RequestsTable and ResponsesTable, which are retained and unreadable without this key.
+    Properties:
+      Description: ObservatoryGrid API data (DynamoDB tables and stored refresh tokens)
+      EnableKeyRotation: true
+      PendingWindowInDays: 30
+      KeyPolicy:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: EnableAccountIAMPermissions
+            Effect: Allow
+            Principal:
+              AWS: !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:root
+            Action: kms:*
+            Resource: '*'
+
+  DataKeyAlias:
+    Type: AWS::KMS::Alias
+    Properties:
+      AliasName: alias/observatorygrid-api-data
+      TargetKeyId: !Ref DataKey
+
+  JweKey:
+    Type: AWS::KMS::Key
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: >-
+          RSA key pair for JWE key encryption. The auth Lambda encrypts with the
+          public half locally; only the authorizer may Decrypt, and only with
+          RSAES_OAEP_SHA_256.
+        must:
+          - Stay ENCRYPT_DECRYPT RSA; the JWE alg is RSA-OAEP-256.
+          - Replacing it invalidates outstanding JWEs (at most one access-token lifetime, 15 minutes).
+    Properties:
+      Description: ObservatoryGrid JWE key encryption (RSA-OAEP-256)
+      KeySpec: RSA_2048
+      KeyUsage: ENCRYPT_DECRYPT
+      PendingWindowInDays: 7
+      KeyPolicy:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: EnableAccountIAMPermissions
+            Effect: Allow
+            Principal:
+              AWS: !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:root
+            Action: kms:*
+            Resource: '*'
+
+  JweKeyAlias:
+    Type: AWS::KMS::Alias
+    Properties:
+      AliasName: alias/observatorygrid-jwe
+      TargetKeyId: !Ref JweKey
+
+  # Observations (docs/design/request-responses.md §8): the dedicated key of ObservationsBucket.
+  # The bucket's default encryption uses it with an S3 Bucket Key. The key policy names the two
+  # functions that use it, for exactly the actions §8 gives them, only through S3 and only for
+  # this bucket; the retention sweep deletes objects, which needs no key access.
+  ObservationsKey:
+    Type: AWS::KMS::Key
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: >-
+          Encrypts observers' submitted observations in ObservationsBucket (SSE-KMS,
+          bucket key on). Presigned uploads are signed with ResponsesRole, so S3 uses
+          this key on that role's behalf.
+        must:
+          - Outlive ObservationsBucket, which is retained and unreadable without this key.
+          - Stay symmetric (SYMMETRIC_DEFAULT); S3 SSE-KMS needs it.
+    Properties:
+      Description: ObservatoryGrid observations (SSE-KMS of the observations bucket)
+      EnableKeyRotation: true
+      PendingWindowInDays: 30
+      KeyPolicy:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: EnableAccountIAMPermissions
+            Effect: Allow
+            Principal:
+              AWS: !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:root
+            Action: kms:*
+            Resource: '*'
+          # The responses API: presigned and multipart uploads (GenerateDataKey), completing
+          # multipart uploads and HeadObject/GetObject (Decrypt). In a key policy '*' is this key.
+          - Sid: ResponsesFunctionViaS3
+            Effect: Allow
+            Principal:
+              AWS: !GetAtt ResponsesRole.Arn
+            Action: [kms:GenerateDataKey, kms:Decrypt]
+            Resource: '*'
+            Condition:
+              StringEquals:
+                kms:ViaService: !Sub s3.${AWS::Region}.amazonaws.com
+              StringLike:
+                kms:EncryptionContext:aws:s3:arn:
+                  - !Sub arn:${AWS::Partition}:s3:::observatorygrid-observations-${AWS::AccountId}-${AWS::Region}
+                  - !Sub arn:${AWS::Partition}:s3:::observatorygrid-observations-${AWS::AccountId}-${AWS::Region}/responses/*
+          # Inspection: ranged reads only (Decrypt).
+          - Sid: InspectFunctionViaS3
+            Effect: Allow
+            Principal:
+              AWS: !GetAtt ObservationInspectRole.Arn
+            Action: kms:Decrypt
+            Resource: '*'
+            Condition:
+              StringEquals:
+                kms:ViaService: !Sub s3.${AWS::Region}.amazonaws.com
+              StringLike:
+                kms:EncryptionContext:aws:s3:arn:
+                  - !Sub arn:${AWS::Partition}:s3:::observatorygrid-observations-${AWS::AccountId}-${AWS::Region}
+                  - !Sub arn:${AWS::Partition}:s3:::observatorygrid-observations-${AWS::AccountId}-${AWS::Region}/responses/*
+
+  ObservationsKeyAlias:
+    Type: AWS::KMS::Alias
+    Properties:
+      AliasName: alias/observatorygrid-observations
+      TargetKeyId: !Ref ObservationsKey
+
+  # ---------------------------------------------------------------- Tables
+
+  ProfileTable:
+    Type: AWS::DynamoDB::Table
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: Source of truth for user profiles (names, communication consent), keyed by Cognito sub.
+        must:
+          - Keep the key schema; changing it replaces the table.
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: sub
+          AttributeType: S
+      KeySchema:
+        - AttributeName: sub
+          KeyType: HASH
+      SSESpecification:
+        SSEEnabled: true
+        SSEType: KMS
+        KMSMasterKeyId: !Ref DataKey
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+        # The privacy policy promises deleted accounts leave backups within 30 days.
+        RecoveryPeriodInDays: 30
+      DeletionProtectionEnabled: true
+
+  AuthTable:
+    Type: AWS::DynamoDB::Table
+    # checkov:skip=CKV_AWS_28:Disposable by design (docs/design/authorization.md): losing it only signs everyone out, and backups would keep encrypted refresh tokens past sign-out and erasure.
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: >-
+          Short-lived server-side state: sessions (hashed ID, KMS-encrypted
+          refresh token) and OAuth transactions (PKCE verifiers). Losing it
+          signs everyone out and nothing else.
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: pk
+          AttributeType: S
+        - AttributeName: sub
+          AttributeType: S
+      KeySchema:
+        - AttributeName: pk
+          KeyType: HASH
+      # Session records by user, so account deletion can end every session.
+      GlobalSecondaryIndexes:
+        - IndexName: by-sub
+          KeySchema:
+            - AttributeName: sub
+              KeyType: HASH
+          Projection:
+            ProjectionType: KEYS_ONLY
+      TimeToLiveSpecification:
+        AttributeName: ttl
+        Enabled: true
+      SSESpecification:
+        SSEEnabled: true
+        SSEType: KMS
+        KMSMasterKeyId: !Ref DataKey
+
+  UsageTable:
+    Type: AWS::DynamoDB::Table
+    # checkov:skip=CKV_AWS_119:Holds only aggregate counts, no personal data (docs/design/usage-counting.md), so AWS-owned encryption is the documented choice.
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: >-
+          Daily usage counters (page views, visits, referrer hosts, API calls, feature events).
+          Holds no personal data: only totals such as "/blog/:slug viewed 41 times on a day",
+          never a user ID, IP address, User-Agent or any per-person record, so it uses
+          AWS-owned encryption, has no TTL, and is outside account erasure.
+          See docs/design/usage-counting.md.
+        must:
+          - Keep the key schema (pk DAY#<UTC date>, sk <kind>#<parts>); changing it replaces the table.
+          - Never store anything that identifies a person.
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: pk
+          AttributeType: S
+        - AttributeName: sk
+          AttributeType: S
+      KeySchema:
+        - AttributeName: pk
+          KeyType: HASH
+        - AttributeName: sk
+          KeyType: RANGE
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+      DeletionProtectionEnabled: true
+
+  AuthzTable:
+    Type: AWS::DynamoDB::Table
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: >-
+          Authorization data (docs/design/authorization.md §5): permissions,
+          role grants, direct grants, tokensValidAfter, route requirements,
+          the CONFIG/VERSION counter, and the audit log. Separate from
+          AuthTable, which is disposable and has no backups.
+        must:
+          - Keep the key schema; changing it replaces the table.
+          - Never get a TTL; audit entries are kept forever and only pseudonymized on account erasure.
+          - Stay writable only by the admin function; the authorizer gets read-only access. The one exception is account erasure (§5.1) in the auth function, which may only delete USER# items, rewrite who appears in AUDIT# entries, and rewrite createdBy/grantedBy/updatedBy on existing items through PartiQL UPDATE (which never creates an item), so it can never create a grant.
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: pk
+          AttributeType: S
+        - AttributeName: sk
+          AttributeType: S
+        - AttributeName: actorSub
+          AttributeType: S
+        - AttributeName: targetSub
+          AttributeType: S
+      KeySchema:
+        - AttributeName: pk
+          KeyType: HASH
+        - AttributeName: sk
+          KeyType: RANGE
+      GlobalSecondaryIndexes:
+        # Inverted index: where a permission is used (retiring permissions), and
+        # the route/permission listings the authorizer's cache reloads.
+        - IndexName: by-perm
+          KeySchema:
+            - AttributeName: sk
+              KeyType: HASH
+            - AttributeName: pk
+              KeyType: RANGE
+          Projection:
+            ProjectionType: INCLUDE
+            NonKeyAttributes: [permissions]
+        # Sparse (audit entries only): find a user's entries without a scan, for
+        # pseudonymization on account erasure (§5.1).
+        - IndexName: audit-by-actor
+          KeySchema:
+            - AttributeName: actorSub
+              KeyType: HASH
+            - AttributeName: sk
+              KeyType: RANGE
+          Projection:
+            ProjectionType: KEYS_ONLY
+        - IndexName: audit-by-target
+          KeySchema:
+            - AttributeName: targetSub
+              KeyType: HASH
+            - AttributeName: sk
+              KeyType: RANGE
+          Projection:
+            ProjectionType: KEYS_ONLY
+      SSESpecification:
+        SSEEnabled: true
+        SSEType: KMS
+        KMSMasterKeyId: !Ref DataKey
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+        # The privacy policy promises deleted accounts leave backups within 30 days.
+        RecoveryPeriodInDays: 30
+      DeletionProtectionEnabled: true
+
+  ApplicationsTable:
+    Type: AWS::DynamoDB::Table
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: >-
+          Researcher applications (docs/design/researcher-applications.md §6):
+          under pk USER#<sub>, each application (APP#<createdAt>#<id>), its
+          earlier versions (…#V#<n>), its decisions (…#D#<at>), and an OPEN
+          marker while one is pending. Separate from ProfileTable, which users
+          may edit; an application's status must never be user-editable.
+        must:
+          - Keep the key schema; changing it replaces the table.
+          - Hold nothing outside USER#<sub> items, so account erasure (a Query and DeleteItem per item) removes all of a user's data.
+          - Let account erasure rewrite only reviewerSub on existing decision items (PartiQL UPDATE), to pseudonymize a deleted reviewer.
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: pk
+          AttributeType: S
+        - AttributeName: sk
+          AttributeType: S
+        - AttributeName: statusKey
+          AttributeType: S
+        - AttributeName: submittedAt
+          AttributeType: S
+        - AttributeName: id
+          AttributeType: S
+      KeySchema:
+        - AttributeName: pk
+          KeyType: HASH
+        - AttributeName: sk
+          KeyType: RANGE
+      GlobalSecondaryIndexes:
+        # Reviewers' queue: applications by status, oldest submission first.
+        # Sparse: only application items carry statusKey.
+        - IndexName: queue
+          KeySchema:
+            - AttributeName: statusKey
+              KeyType: HASH
+            - AttributeName: submittedAt
+              KeyType: RANGE
+          Projection:
+            ProjectionType: INCLUDE
+            NonKeyAttributes: [id, name, form, version]
+        # One application by id (review routes). Sparse: only application items carry id.
+        - IndexName: by-id
+          KeySchema:
+            - AttributeName: id
+              KeyType: HASH
+          Projection:
+            ProjectionType: KEYS_ONLY
+      SSESpecification:
+        SSEEnabled: true
+        SSEType: KMS
+        KMSMasterKeyId: !Ref DataKey
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+        # The privacy policy promises deleted accounts leave backups within 30 days.
+        RecoveryPeriodInDays: 30
+      DeletionProtectionEnabled: true
+
+  InboxTable:
+    Type: AWS::DynamoDB::Table
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: >-
+          Contact messages and the admin Inbox (docs/design/contact-inbox.md §5;
+          layout in api/src/lib/inbox.ts): MSG#<ref> items (the message, admin
+          replies), rate counters per account and per HMAC of the source IP,
+          the daily HMAC salt, and the notification debounce. Private: only
+          InboxFunction reads it; the auth function may delete a user's
+          messages and rewrite a deleted admin's authorSub on replies.
+        must:
+          - Keep the key schema; changing it replaces the table.
+          - Never store an IP address; rate counters and salts expire (ttl) within 48 hours.
+          - Keep senderSub and the by-sender index, through which account erasure finds a user's messages.
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: pk
+          AttributeType: S
+        - AttributeName: sk
+          AttributeType: S
+        - AttributeName: status
+          AttributeType: S
+        - AttributeName: createdAt
+          AttributeType: S
+        - AttributeName: senderSub
+          AttributeType: S
+      KeySchema:
+        - AttributeName: pk
+          KeyType: HASH
+        - AttributeName: sk
+          KeyType: RANGE
+      GlobalSecondaryIndexes:
+        # The Inbox list, newest first per status. Sparse: only messages carry status.
+        - IndexName: by-status
+          KeySchema:
+            - AttributeName: status
+              KeyType: HASH
+            - AttributeName: createdAt
+              KeyType: RANGE
+          Projection:
+            ProjectionType: INCLUDE
+            NonKeyAttributes: [id, topic, subject, senderKind, priority]
+        # Account erasure: the messages a user sent signed in. Sparse.
+        - IndexName: by-sender
+          KeySchema:
+            - AttributeName: senderSub
+              KeyType: HASH
+            - AttributeName: createdAt
+              KeyType: RANGE
+          Projection:
+            ProjectionType: KEYS_ONLY
+      # Retention (§5): closed messages a year after closing, spam after 30
+      # days; rate counters and salts after 48 hours.
+      TimeToLiveSpecification:
+        AttributeName: ttl
+        Enabled: true
+      SSESpecification:
+        SSEEnabled: true
+        SSEType: KMS
+        KMSMasterKeyId: !Ref DataKey
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+        # The privacy policy promises deleted accounts leave backups within 30 days.
+        RecoveryPeriodInDays: 30
+      DeletionProtectionEnabled: true
+
+  EquipmentTable:
+    Type: AWS::DynamoDB::Table
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: >-
+          Observers' equipment (docs/design/equipment.md §7): under pk USER#<sub>,
+          inventory items (ITEM#<id>), imaging trains with their capability
+          summaries (TRAIN#<id>), sites (SITE#<id>, the exact location only as
+          KMS ciphertext) and the observer profile with the partition revision
+          (PROFILE). One Query loads an observer's everything.
+        must:
+          - Keep the key schema; changing it replaces the table.
+          - Hold nothing outside USER#<sub> items, so account erasure (a Query and DeleteItem per item) removes all of a user's data.
+          - Never hold a site location in the clear (EquipmentRole's SiteLocations statement).
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: pk
+          AttributeType: S
+        - AttributeName: sk
+          AttributeType: S
+      KeySchema:
+        - AttributeName: pk
+          KeyType: HASH
+        - AttributeName: sk
+          KeyType: RANGE
+      SSESpecification:
+        SSEEnabled: true
+        SSEType: KMS
+        KMSMasterKeyId: !Ref DataKey
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+        # The privacy policy promises deleted accounts leave backups within 30 days.
+        RecoveryPeriodInDays: 30
+      DeletionProtectionEnabled: true
+
+  RequestsTable:
+    Type: AWS::DynamoDB::Table
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: >-
+          Science requests (docs/design/science-requests.md §9): under pk
+          REQ#<id>, the request (META: owner, status, the request, timestamps,
+          moderation) and the commitments observers made to it
+          (COMMIT#<observerSub>, T-064). by-status lists published requests
+          for search and the expiry sweep; by-owner a researcher's requests;
+          by-observer an observer's commitments.
+        must:
+          - Keep the key schema and indexes; changing the key schema replaces the table.
+          - Hold nothing outside REQ#<id> items, so account erasure (by-owner, by-observer, then a Query and DeleteItem per item) removes all of a user's data.
+          - Never hold an exact site location (commitments keep it rounded to 1°).
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: pk
+          AttributeType: S
+        - AttributeName: sk
+          AttributeType: S
+        - AttributeName: status
+          AttributeType: S
+        - AttributeName: publishedAt
+          AttributeType: S
+        - AttributeName: ownerSub
+          AttributeType: S
+        - AttributeName: updatedAt
+          AttributeType: S
+        - AttributeName: observerSub
+          AttributeType: S
+        - AttributeName: committedAt
+          AttributeType: S
+      KeySchema:
+        - AttributeName: pk
+          KeyType: HASH
+        - AttributeName: sk
+          KeyType: RANGE
+      GlobalSecondaryIndexes:
+        # Requests by status, newest publication last: search (published) and the
+        # expiry sweep. Sparse: only requests that have been published carry publishedAt.
+        - IndexName: by-status
+          KeySchema:
+            - AttributeName: status
+              KeyType: HASH
+            - AttributeName: publishedAt
+              KeyType: RANGE
+          Projection:
+            ProjectionType: ALL
+        # A researcher's requests ("My requests"). Sparse: only META items carry ownerSub.
+        - IndexName: by-owner
+          KeySchema:
+            - AttributeName: ownerSub
+              KeyType: HASH
+            - AttributeName: updatedAt
+              KeyType: RANGE
+          Projection:
+            ProjectionType: ALL
+        # An observer's commitments ("My commitments"). Sparse: only commitments carry observerSub.
+        - IndexName: by-observer
+          KeySchema:
+            - AttributeName: observerSub
+              KeyType: HASH
+            - AttributeName: committedAt
+              KeyType: RANGE
+          Projection:
+            ProjectionType: ALL
+      SSESpecification:
+        SSEEnabled: true
+        SSEType: KMS
+        KMSMasterKeyId: !Ref DataKey
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+        # The privacy policy promises deleted accounts leave backups within 30 days.
+        RecoveryPeriodInDays: 30
+      DeletionProtectionEnabled: true
+
+  CostsTable:
+    Type: AWS::DynamoDB::Table
+    # checkov:skip=CKV_AWS_119:Holds only the AWS bill by service and aggregate user and visit counts, no personal data (docs/design/platform-costs.md section 3), so AWS-owned encryption is the documented choice.
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: >-
+          Platform costs snapshots (docs/design/platform-costs.md section 3): pk SNAPSHOT, sk LATEST
+          (read by GET /api/costs) and one sk YYYY-MM-DD per day (expiresAt, 400 days). Holds service
+          names, record types, amounts, the fetch time, Cost Explorer's Estimated flag, and the
+          registered-user and visit counts: no personal data, and nothing account-specific.
+        must:
+          - Never store the account ID, ARNs, resource IDs, usage types or anything account-specific beyond service names.
+          - Hold no personal data.
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: pk
+          AttributeType: S
+        - AttributeName: sk
+          AttributeType: S
+      KeySchema:
+        - AttributeName: pk
+          KeyType: HASH
+        - AttributeName: sk
+          KeyType: RANGE
+      TimeToLiveSpecification:
+        AttributeName: expiresAt
+        Enabled: true
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+      DeletionProtectionEnabled: true
+
+  ResponsesTable:
+    Type: AWS::DynamoDB::Table
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: >-
+          Responses to science requests (docs/design/request-responses.md §8): under
+          pk REQ#<requestId>, the response (RESP#<id>), its files (FILE#<id>#<fileId>),
+          comments (CMT#<id>#<ts>#<cid>) and in-progress upload reservations
+          (UPLOAD#<id>#<uploadId>); under pk OBS#<sub>, the observer's QUOTA item.
+          by-observer lists an observer's responses; by-retention the responses whose
+          files expire in a month (retainBucket), for the sweep.
+        must:
+          - Keep the key schema and indexes; changing the key schema replaces the table.
+          - Hold nothing outside REQ#<id> and OBS#<sub> items, so the erasers can find all of a user's data.
+          - Never store a location or observer name read from a file header, only that one is present (§6).
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: pk
+          AttributeType: S
+        - AttributeName: sk
+          AttributeType: S
+        - AttributeName: observerSub
+          AttributeType: S
+        - AttributeName: createdAt
+          AttributeType: S
+        - AttributeName: retainBucket
+          AttributeType: S
+        - AttributeName: retainUntil
+          AttributeType: S
+      KeySchema:
+        - AttributeName: pk
+          KeyType: HASH
+        - AttributeName: sk
+          KeyType: RANGE
+      GlobalSecondaryIndexes:
+        # An observer's responses ("My responses"). Sparse: only RESP# items carry observerSub.
+        - IndexName: by-observer
+          KeySchema:
+            - AttributeName: observerSub
+              KeyType: HASH
+            - AttributeName: createdAt
+              KeyType: RANGE
+          Projection:
+            ProjectionType: ALL
+        # Retention (§8): responses by the month their files expire, then the date. Sparse:
+        # only responses of requests that left `published` carry retainBucket.
+        - IndexName: by-retention
+          KeySchema:
+            - AttributeName: retainBucket
+              KeyType: HASH
+            - AttributeName: retainUntil
+              KeyType: RANGE
+          Projection:
+            ProjectionType: ALL
+      SSESpecification:
+        SSEEnabled: true
+        SSEType: KMS
+        KMSMasterKeyId: !Ref DataKey
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+        # The privacy policy promises deleted accounts leave backups within 30 days.
+        RecoveryPeriodInDays: 30
+      DeletionProtectionEnabled: true
+
+  # ---------------------------------------------------------------- Observations bucket
+
+  # Submitted observations (docs/design/request-responses.md §4, §8). Browsers upload straight
+  # to it with URLs presigned by ResponsesFunction. Its name is deterministic so the roles, the
+  # invoke permission and the key policy can name it without a reference to the bucket (which
+  # depends on the inspect function through its notification: a reference would be circular).
+  ObservationsBucket:
+    Type: AWS::S3::Bucket
+    # checkov:skip=CKV_AWS_18:Private bucket reached only through presigned URLs and the three response functions; access logs would need a separate log bucket and are not configured (README), as for the other buckets. Follow-up in T-053.
+    # checkov:skip=CKV_AWS_21:Versioning is off by design (docs/design/request-responses.md §8): deleting a response's files (retention, erasure, moderation) must remove them, and submitted files are never overwritten.
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    DependsOn: ObservationInspectInvokePermission
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: >-
+          Holds observers' uploaded and submitted files under
+          responses/<requestId>/<responseId>/..., encrypted with ObservationsKey.
+        must:
+          - Never be public; CORS allows PUT from https://<DomainName> only.
+          - Keep objects in S3 Standard (no Intelligent-Tiering); the archive task (T-083) moves each response to one Glacier IR object.
+    Properties:
+      BucketName: !Sub observatorygrid-observations-${AWS::AccountId}-${AWS::Region}
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      OwnershipControls:
+        Rules:
+          - ObjectOwnership: BucketOwnerEnforced
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - BucketKeyEnabled: true
+            ServerSideEncryptionByDefault:
+              SSEAlgorithm: aws:kms
+              KMSMasterKeyID: !GetAtt ObservationsKey.Arn
+      LifecycleConfiguration:
+        Rules:
+          # Uploads the browser never completed (§4); the sweep releases their reservations.
+          - Id: abort-incomplete-multipart-uploads
+            Status: Enabled
+            Prefix: ''
+            AbortIncompleteMultipartUpload:
+              DaysAfterInitiation: 7
+      CorsConfiguration:
+        CorsRules:
+          # Browser uploads only (§8): PUT from the site's origin, never '*'. ETag is exposed for
+          # completing multipart uploads. Future downloads are top-level navigations (no CORS).
+          - Id: browser-uploads
+            AllowedMethods: [PUT]
+            AllowedOrigins:
+              - !Sub https://${DomainName}
+            AllowedHeaders: [Content-Type, Content-Length]
+            ExposedHeaders: [ETag]
+            MaxAge: 3600
+      NotificationConfiguration:
+        LambdaConfigurations:
+          # Inspection on arrival (§6), for every completed object under responses/.
+          - Event: s3:ObjectCreated:*
+            Function: !GetAtt ObservationInspectFunction.Arn
+            Filter:
+              S3Key:
+                Rules:
+                  - Name: prefix
+                    Value: responses/
+
+  # TLS only. No deny-unencrypted statement: the default SSE-KMS encrypts presigned PUTs, which
+  # would otherwise have to sign the encryption header.
+  ObservationsBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref ObservationsBucket
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: RequireTLS
+            Effect: Deny
+            Principal: '*'
+            Action: s3:*
+            Resource:
+              - !GetAtt ObservationsBucket.Arn
+              - !Sub ${ObservationsBucket.Arn}/*
+            Condition:
+              Bool:
+                aws:SecureTransport: 'false'
+
+  # ---------------------------------------------------------------- Logs
+
+  AuthLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: /observatorygrid/api/auth
+      RetentionInDays: !Ref LogRetentionDays
+
+  AuthorizerLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: /observatorygrid/api/authorizer
+      RetentionInDays: !Ref LogRetentionDays
+
+  ProfileLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: /observatorygrid/api/profile
+      RetentionInDays: !Ref LogRetentionDays
+
+  UsageCollectLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: /observatorygrid/api/usage-collect
+      RetentionInDays: !Ref LogRetentionDays
+
+  AdminLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: /observatorygrid/api/admin
+      RetentionInDays: !Ref LogRetentionDays
+
+  UsageReadLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: /observatorygrid/api/usage-read
+      RetentionInDays: !Ref LogRetentionDays
+
+  ResearcherLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: /observatorygrid/api/researcher
+      RetentionInDays: !Ref LogRetentionDays
+
+  InboxLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: /observatorygrid/api/inbox
+      RetentionInDays: !Ref LogRetentionDays
+
+  EquipmentLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: /observatorygrid/api/equipment
+      RetentionInDays: !Ref LogRetentionDays
+
+  RequestsLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: /observatorygrid/api/requests
+      RetentionInDays: !Ref LogRetentionDays
+
+  CostsLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: /observatorygrid/api/costs
+      RetentionInDays: !Ref LogRetentionDays
+
+  CostsFetchLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: /observatorygrid/api/costs-fetch
+      RetentionInDays: !Ref LogRetentionDays
+
+  ResponsesLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: /observatorygrid/api/responses
+      RetentionInDays: !Ref LogRetentionDays
+
+  ObservationInspectLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: /observatorygrid/api/observation-inspect
+      RetentionInDays: !Ref LogRetentionDays
+
+  ResponsesSweepLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: /observatorygrid/api/responses-sweep
+      RetentionInDays: !Ref LogRetentionDays
+
+  AccessLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: /observatorygrid/api/access
+      RetentionInDays: !Ref LogRetentionDays
+
+  # ---------------------------------------------------------------- Roles
+
+  AuthRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: { Service: lambda.amazonaws.com }
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals:
+                aws:SourceAccount: !Ref AWS::AccountId
+      Policies:
+        - PolicyName: auth
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Sid: Logs
+                Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                Resource: !Sub ${AuthLogGroup.Arn}:*
+              - Sid: CognitoAdminSignIn
+                Effect: Allow
+                Action:
+                  - cognito-idp:AdminInitiateAuth
+                  - cognito-idp:AdminRespondToAuthChallenge
+                  - cognito-idp:AdminGetUser
+                  - cognito-idp:AdminSetUserMFAPreference
+                  # Lists the app client's enabled social providers at run time.
+                  - cognito-idp:DescribeUserPoolClient
+                  # Account deletion.
+                  - cognito-idp:AdminUserGlobalSignOut
+                  - cognito-idp:AdminDeleteUser
+                Resource: !ImportValue observatorygrid-user-pool-arn
+              - Sid: ClientSecret
+                Effect: Allow
+                Action: secretsmanager:GetSecretValue
+                Resource: !ImportValue observatorygrid-user-pool-client-secret-arn
+              - Sid: Sessions
+                Effect: Allow
+                Action: [dynamodb:GetItem, dynamodb:PutItem, dynamodb:UpdateItem, dynamodb:DeleteItem]
+                Resource: !GetAtt AuthTable.Arn
+              - Sid: UsageCounters
+                Effect: Allow
+                Action: dynamodb:UpdateItem
+                Resource: !GetAtt UsageTable.Arn
+              - Sid: SessionsByUser
+                Effect: Allow
+                Action: dynamodb:Query
+                Resource: !Sub ${AuthTable.Arn}/index/by-sub
+              - Sid: ProfileOnSignInAndDeletion
+                Effect: Allow
+                Action: [dynamodb:GetItem, dynamodb:UpdateItem, dynamodb:DeleteItem]
+                Resource: !GetAtt ProfileTable.Arn
+              # Account erasure (docs/design/authorization.md §5.1, api/src/lib/erasure.ts).
+              # DeleteItem only on USER#: the auth function can remove a user's
+              # grants but never create one.
+              - Sid: ErasureUserRecords
+                Effect: Allow
+                Action: [dynamodb:Query, dynamodb:DeleteItem]
+                Resource: !GetAtt AuthzTable.Arn
+                Condition:
+                  ForAllValues:StringLike:
+                    dynamodb:LeadingKeys: ['USER#*']
+              # Reads one audit entry (Query on its exact key) before rewriting it.
+              - Sid: ErasureAuditRead
+                Effect: Allow
+                Action: dynamodb:Query
+                Resource: !GetAtt AuthzTable.Arn
+                Condition:
+                  ForAllValues:StringLike:
+                    dynamodb:LeadingKeys: ['AUDIT#*']
+              # Pseudonymization rewrites only the attributes that can name a
+              # user; action and time cannot be changed.
+              - Sid: ErasureAuditRewrite
+                Effect: Allow
+                Action: dynamodb:UpdateItem
+                Resource: !GetAtt AuthzTable.Arn
+                Condition:
+                  ForAllValues:StringLike:
+                    dynamodb:LeadingKeys: ['AUDIT#*']
+                  ForAllValues:StringEquals:
+                    dynamodb:Attributes: [pk, sk, actorSub, targetSub, target, before, after]
+                  # ForAllValues is true when the key is absent; Null requires it present.
+                  'Null':
+                    dynamodb:Attributes: 'false'
+              # Finds the user's audit entries without a scan (KEYS_ONLY indexes).
+              - Sid: ErasureAuditIndexes
+                Effect: Allow
+                Action: dynamodb:Query
+                Resource:
+                  - !Sub ${AuthzTable.Arn}/index/audit-by-actor
+                  - !Sub ${AuthzTable.Arn}/index/audit-by-target
+              # Metadata a deleted admin wrote (createdBy/grantedBy/updatedBy,
+              # authorization.md §5.1): the partitions named by their audit
+              # entries' targets are read with a Query.
+              - Sid: ErasureMetadataRead
+                Effect: Allow
+                Action: dynamodb:Query
+                Resource: !GetAtt AuthzTable.Arn
+                Condition:
+                  ForAllValues:StringLike:
+                    dynamodb:LeadingKeys: ['PERM#*', 'ROLE#*', 'ROUTE#*', 'FLAG#*']
+              # ...and the admin's sub in them is rewritten. PartiQLUpdate, not
+              # UpdateItem: a PartiQL UPDATE only edits an existing item (a
+              # WHERE that matches nothing fails), so this cannot create a
+              # grant, permission, route requirement or flag.
+              - Sid: ErasureMetadataRewrite
+                Effect: Allow
+                Action: dynamodb:PartiQLUpdate
+                Resource: !GetAtt AuthzTable.Arn
+                Condition:
+                  ForAllValues:StringLike:
+                    dynamodb:LeadingKeys: ['PERM#*', 'ROLE#*', 'USER#*', 'ROUTE#*', 'FLAG#*']
+                  ForAllValues:StringEquals:
+                    dynamodb:Attributes: [pk, sk, createdBy, grantedBy, updatedBy]
+                  # ForAllValues is true when the key is absent; Null requires it present.
+                  'Null':
+                    dynamodb:Attributes: 'false'
+              # Researcher applications (docs/design/researcher-applications.md §6):
+              # every item of the user's partition is deleted.
+              - Sid: ErasureApplications
+                Effect: Allow
+                Action: [dynamodb:Query, dynamodb:DeleteItem]
+                Resource: !GetAtt ApplicationsTable.Arn
+                Condition:
+                  ForAllValues:StringLike:
+                    dynamodb:LeadingKeys: ['USER#*']
+              # Decisions a deleted reviewer made on others' applications: the
+              # application found by id (from the audit entry's target)...
+              - Sid: ErasureApplicationsById
+                Effect: Allow
+                Action: dynamodb:Query
+                Resource: !Sub ${ApplicationsTable.Arn}/index/by-id
+              # ...and reviewerSub on its existing decision items rewritten
+              # (PartiQL UPDATE: never creates an item).
+              - Sid: ErasureReviewerRewrite
+                Effect: Allow
+                Action: dynamodb:PartiQLUpdate
+                Resource: !GetAtt ApplicationsTable.Arn
+                Condition:
+                  ForAllValues:StringLike:
+                    dynamodb:LeadingKeys: ['USER#*']
+                  ForAllValues:StringEquals:
+                    dynamodb:Attributes: [pk, sk, reviewerSub]
+                  # ForAllValues is true when the key is absent; Null requires it present.
+                  'Null':
+                    dynamodb:Attributes: 'false'
+              # Contact messages (docs/design/contact-inbox.md §5): the messages
+              # a user sent signed in, found through the by-sender index, are
+              # deleted with their replies...
+              - Sid: ErasureInboxMessages
+                Effect: Allow
+                Action: [dynamodb:Query, dynamodb:DeleteItem]
+                Resource: !GetAtt InboxTable.Arn
+                Condition:
+                  ForAllValues:StringLike:
+                    dynamodb:LeadingKeys: ['MSG#*']
+              - Sid: ErasureInboxBySender
+                Effect: Allow
+                Action: dynamodb:Query
+                Resource: !Sub ${InboxTable.Arn}/index/by-sender
+              # ...and a deleted admin's authorSub on replies to other people's
+              # messages is rewritten (PartiQL UPDATE: never creates an item).
+              - Sid: ErasureInboxReplyRewrite
+                Effect: Allow
+                Action: dynamodb:PartiQLUpdate
+                Resource: !GetAtt InboxTable.Arn
+                Condition:
+                  ForAllValues:StringLike:
+                    dynamodb:LeadingKeys: ['MSG#*']
+                  ForAllValues:StringEquals:
+                    dynamodb:Attributes: [pk, sk, authorSub]
+                  # ForAllValues is true when the key is absent; Null requires it present.
+                  'Null':
+                    dynamodb:Attributes: 'false'
+              # Observers' equipment (docs/design/equipment.md §6): every item of
+              # the user's partition is deleted. No KMS rights for site locations:
+              # deleting the ciphertext needs none.
+              - Sid: ErasureEquipment
+                Effect: Allow
+                Action: [dynamodb:Query, dynamodb:DeleteItem]
+                Resource: !GetAtt EquipmentTable.Arn
+                Condition:
+                  ForAllValues:StringLike:
+                    dynamodb:LeadingKeys: ['USER#*']
+              # Science requests (docs/design/science-requests.md §8): a researcher's
+              # requests (by-owner) and an observer's commitments (by-observer) are
+              # found through the indexes...
+              - Sid: ErasureRequestIndexes
+                Effect: Allow
+                Action: dynamodb:Query
+                Resource:
+                  - !Sub ${RequestsTable.Arn}/index/by-owner
+                  - !Sub ${RequestsTable.Arn}/index/by-observer
+              # ...and deleted, each request with the commitments under it.
+              - Sid: ErasureRequests
+                Effect: Allow
+                Action: [dynamodb:Query, dynamodb:DeleteItem]
+                Resource: !GetAtt RequestsTable.Arn
+                Condition:
+                  ForAllValues:StringLike:
+                    dynamodb:LeadingKeys: ['REQ#*']
+              # Responses (docs/design/request-responses.md §8, T-072): the responses to a
+              # researcher's requests and an observer's unsubmitted responses are deleted
+              # with their files, comments and reservations, and the observer's quota item...
+              - Sid: ErasureResponses
+                Effect: Allow
+                Action: [dynamodb:Query, dynamodb:DeleteItem]
+                Resource: !GetAtt ResponsesTable.Arn
+                Condition:
+                  ForAllValues:StringLike:
+                    dynamodb:LeadingKeys: ['REQ#*', 'OBS#*']
+              # ...an observer's responses are found through by-observer...
+              - Sid: ErasureResponsesByObserver
+                Effect: Allow
+                Action: dynamodb:Query
+                Resource: !Sub ${ResponsesTable.Arn}/index/by-observer
+              # ...a submitted one stays with observerSub and observerName pseudonymized
+              # (PartiQL UPDATE: never creates an item)...
+              - Sid: ErasureResponsesRewrite
+                Effect: Allow
+                Action: dynamodb:PartiQLUpdate
+                Resource: !GetAtt ResponsesTable.Arn
+                Condition:
+                  ForAllValues:StringLike:
+                    dynamodb:LeadingKeys: ['REQ#*']
+                  ForAllValues:StringEquals:
+                    dynamodb:Attributes: [pk, sk, observerSub, observerName]
+                  # ForAllValues is true when the key is absent; Null requires it present.
+                  'Null':
+                    dynamodb:Attributes: 'false'
+              # ...other observers whose responses to a deleted researcher's request go
+              # get the space back in their quota item (counters only).
+              - Sid: ErasureResponseQuotas
+                Effect: Allow
+                Action: dynamodb:UpdateItem
+                Resource: !GetAtt ResponsesTable.Arn
+                Condition:
+                  ForAllValues:StringLike:
+                    dynamodb:LeadingKeys: ['OBS#*']
+                  ForAllValues:StringEquals:
+                    dynamodb:Attributes: [pk, sk, usedBytes, storedBytes, reservedBytes]
+                  # ForAllValues is true when the key is absent; Null requires it present.
+                  'Null':
+                    dynamodb:Attributes: 'false'
+              # The files of the deleted responses: deleted, and uploads in progress aborted,
+              # under responses/ only. Nothing is read, so no key access is needed.
+              - Sid: ErasureObservations
+                Effect: Allow
+                Action: [s3:DeleteObject, s3:AbortMultipartUpload]
+                Resource: !Sub arn:${AWS::Partition}:s3:::observatorygrid-observations-${AWS::AccountId}-${AWS::Region}/responses/*
+              - Sid: UnsubscribeOnDeletion
+                Effect: Allow
+                Action: ses:DeleteContact
+                Resource: !Sub
+                  - arn:${AWS::Partition}:ses:${AWS::Region}:${AWS::AccountId}:contact-list/${List}
+                  - List: !ImportValue observatorygrid-email-contact-list
+              - Sid: TableEncryptionViaDynamoDB
+                Effect: Allow
+                # The tables use the data key; DynamoDB uses it on the caller's behalf.
+                Action: [kms:Decrypt, kms:Encrypt, kms:GenerateDataKey, kms:DescribeKey]
+                Resource: !GetAtt DataKey.Arn
+                Condition:
+                  StringEquals:
+                    kms:ViaService: !Sub dynamodb.${AWS::Region}.amazonaws.com
+              - Sid: SealRefreshTokens
+                Effect: Allow
+                Action: [kms:Encrypt, kms:Decrypt]
+                Resource: !GetAtt DataKey.Arn
+                Condition:
+                  StringEquals:
+                    kms:EncryptionContext:purpose: refresh-token
+              - Sid: JwePublicKey
+                Effect: Allow
+                Action: kms:GetPublicKey
+                Resource: !GetAtt JweKey.Arn
+
+  AuthorizerRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: { Service: lambda.amazonaws.com }
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals:
+                aws:SourceAccount: !Ref AWS::AccountId
+      Policies:
+        - PolicyName: authorizer
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Sid: Logs
+                Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                Resource: !Sub ${AuthorizerLogGroup.Arn}:*
+              - Sid: UnwrapJweContentKey
+                Effect: Allow
+                Action: kms:Decrypt
+                Resource: !GetAtt JweKey.Arn
+                Condition:
+                  StringEquals:
+                    kms:EncryptionAlgorithm: RSAES_OAEP_SHA_256
+              - Sid: ReadAuthorizationData
+                Effect: Allow
+                # Read-only: route requirements and role grants (by-perm index,
+                # CONFIG/VERSION), and the caller's USER# record.
+                Action: [dynamodb:GetItem, dynamodb:Query]
+                Resource:
+                  - !GetAtt AuthzTable.Arn
+                  - !Sub ${AuthzTable.Arn}/index/by-perm
+              - Sid: ReadMfaStatusOnly
+                Effect: Allow
+                # Admin requires MFA; the authorizer may read only sub and
+                # mfaEnabled from a profile, never the profile data itself.
+                Action: dynamodb:GetItem
+                Resource: !GetAtt ProfileTable.Arn
+                Condition:
+                  ForAllValues:StringEquals:
+                    dynamodb:Attributes: [sub, mfaEnabled]
+                  # ForAllValues is true when the key is absent; Null requires it present.
+                  'Null':
+                    dynamodb:Attributes: 'false'
+                  StringEqualsIfExists:
+                    dynamodb:Select: SPECIFIC_ATTRIBUTES
+              - Sid: TableEncryptionViaDynamoDB
+                Effect: Allow
+                # The tables use the data key; DynamoDB uses it on the caller's behalf.
+                Action: [kms:Decrypt, kms:Encrypt, kms:GenerateDataKey, kms:DescribeKey]
+                Resource: !GetAtt DataKey.Arn
+                Condition:
+                  StringEquals:
+                    kms:ViaService: !Sub dynamodb.${AWS::Region}.amazonaws.com
+
+  ProfileRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: { Service: lambda.amazonaws.com }
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals:
+                aws:SourceAccount: !Ref AWS::AccountId
+      Policies:
+        - PolicyName: profile
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Sid: Logs
+                Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                Resource: !Sub ${ProfileLogGroup.Arn}:*
+              - Sid: Profiles
+                Effect: Allow
+                Action: [dynamodb:GetItem, dynamodb:UpdateItem]
+                Resource: !GetAtt ProfileTable.Arn
+              # Feature flags for the public GET /api/features (docs/design/feature-flags.md §4):
+              # AuthzStore's cache reads only CONFIG/VERSION and the declared
+              # FLAG#<name> items, by key. No other AuthzTable item, no index.
+              - Sid: ReadFeatureFlags
+                Effect: Allow
+                Action: dynamodb:GetItem
+                Resource: !GetAtt AuthzTable.Arn
+                Condition:
+                  ForAllValues:StringLike:
+                    dynamodb:LeadingKeys: [CONFIG, 'FLAG#*']
+              - Sid: UsageCounters
+                Effect: Allow
+                Action: dynamodb:UpdateItem
+                Resource: !GetAtt UsageTable.Arn
+              - Sid: TableEncryptionViaDynamoDB
+                Effect: Allow
+                # The tables use the data key; DynamoDB uses it on the caller's behalf.
+                Action: [kms:Decrypt, kms:Encrypt, kms:GenerateDataKey, kms:DescribeKey]
+                Resource: !GetAtt DataKey.Arn
+                Condition:
+                  StringEquals:
+                    kms:ViaService: !Sub dynamodb.${AWS::Region}.amazonaws.com
+              - Sid: Subscriptions
+                Effect: Allow
+                Action: [ses:CreateContact, ses:UpdateContact]
+                Resource: !Sub
+                  - arn:${AWS::Partition}:ses:${AWS::Region}:${AWS::AccountId}:contact-list/${List}
+                  - List: !ImportValue observatorygrid-email-contact-list
+
+  ResearcherRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: { Service: lambda.amazonaws.com }
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals:
+                aws:SourceAccount: !Ref AWS::AccountId
+      Policies:
+        - PolicyName: researcher
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Sid: Logs
+                Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                Resource: !Sub ${ResearcherLogGroup.Arn}:*
+              # Applications (docs/design/researcher-applications.md §5, §6). The
+              # applicant routes read and write only the caller's own partition, in code.
+              - Sid: Applications
+                Effect: Allow
+                Action:
+                  - dynamodb:GetItem
+                  - dynamodb:Query
+                  - dynamodb:PutItem
+                  - dynamodb:UpdateItem
+                  - dynamodb:DeleteItem
+                  - dynamodb:ConditionCheckItem
+                Resource: !GetAtt ApplicationsTable.Arn
+              - Sid: ApplicationIndexes
+                Effect: Allow
+                Action: dynamodb:Query
+                Resource:
+                  - !Sub ${ApplicationsTable.Arn}/index/queue
+                  - !Sub ${ApplicationsTable.Arn}/index/by-id
+              # The applicant's name and email, shown on the form and kept with the application.
+              - Sid: ProfileRead
+                Effect: Allow
+                Action: dynamodb:GetItem
+                Resource: !GetAtt ProfileTable.Arn
+              # Review routes (§5): approval adds the applicant to the `researcher`
+              # group, and removes it again if the approval cannot be recorded
+              # (authorization.md §12); the detail view reads account facts and
+              # current groups.
+              - Sid: ReviewApplicants
+                Effect: Allow
+                Action:
+                  - cognito-idp:AdminAddUserToGroup
+                  - cognito-idp:AdminRemoveUserFromGroup
+                  - cognito-idp:AdminGetUser
+                  - cognito-idp:AdminListGroupsForUser
+                Resource: !ImportValue observatorygrid-user-pool-arn
+              # Approval sets the applicant's tokensValidAfter (authorization.md §4.1),
+              # and writeWithAudit bumps CONFIG/VERSION. Only these attributes, so
+              # this function can never write a grant.
+              - Sid: AuthzTokensValidAfter
+                Effect: Allow
+                Action: dynamodb:UpdateItem
+                Resource: !GetAtt AuthzTable.Arn
+                Condition:
+                  ForAllValues:StringLike:
+                    dynamodb:LeadingKeys: ['USER#*']
+                  ForAllValues:StringEquals:
+                    dynamodb:Attributes: [pk, sk, tokensValidAfter]
+                  # ForAllValues is true when the key is absent; Null requires it present.
+                  'Null':
+                    dynamodb:Attributes: 'false'
+              - Sid: AuthzVersion
+                Effect: Allow
+                Action: dynamodb:UpdateItem
+                Resource: !GetAtt AuthzTable.Arn
+                Condition:
+                  ForAllValues:StringEquals:
+                    dynamodb:LeadingKeys: [CONFIG]
+                    dynamodb:Attributes: [pk, sk, version]
+                  # ForAllValues is true when the key is absent; Null requires it present.
+                  'Null':
+                    dynamodb:Attributes: 'false'
+              # Approval is refused for an applicant in a role that excludes the
+              # researcher permission (docs/design/equipment.md §2): read-only, by
+              # key, ROLE# items only (ROLE#<group>/EXCL#researcher).
+              - Sid: AuthzRoleExclusions
+                Effect: Allow
+                Action: dynamodb:GetItem
+                Resource: !GetAtt AuthzTable.Arn
+                Condition:
+                  ForAllValues:StringLike:
+                    dynamodb:LeadingKeys: ['ROLE#*']
+              # The audit entry writeWithAudit puts with each decision and terms change.
+              - Sid: AuthzAuditEntries
+                Effect: Allow
+                Action: dynamodb:PutItem
+                Resource: !GetAtt AuthzTable.Arn
+                Condition:
+                  ForAllValues:StringLike:
+                    dynamodb:LeadingKeys: ['AUDIT#*']
+                  ForAllValues:StringEquals:
+                    dynamodb:Attributes: [pk, sk, at, actorSub, action, target, targetSub, before, after]
+                  # ForAllValues is true when the key is absent; Null requires it present.
+                  'Null':
+                    dynamodb:Attributes: 'false'
+              # Decision emails (§7): only the domain identity and the shared
+              # configuration set.
+              - Sid: DecisionEmail
+                Effect: Allow
+                Action: ses:SendEmail
+                Resource:
+                  - !ImportValue observatorygrid-email-identity-arn
+                  - !Sub
+                    - arn:${AWS::Partition}:ses:${AWS::Region}:${AWS::AccountId}:configuration-set/${Set}
+                    - Set: !ImportValue observatorygrid-email-configuration-set
+              - Sid: UsageCounters
+                Effect: Allow
+                Action: dynamodb:UpdateItem
+                Resource: !GetAtt UsageTable.Arn
+              - Sid: TableEncryptionViaDynamoDB
+                Effect: Allow
+                # The tables use the data key; DynamoDB uses it on the caller's behalf.
+                Action: [kms:Decrypt, kms:Encrypt, kms:GenerateDataKey, kms:DescribeKey]
+                Resource: !GetAtt DataKey.Arn
+                Condition:
+                  StringEquals:
+                    kms:ViaService: !Sub dynamodb.${AWS::Region}.amazonaws.com
+
+  InboxRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: { Service: lambda.amazonaws.com }
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals:
+                aws:SourceAccount: !Ref AWS::AccountId
+      Policies:
+        - PolicyName: inbox
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Sid: Logs
+                Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                Resource: !Sub ${InboxLogGroup.Arn}:*
+              # Messages, replies, rate counters, the daily salt and the
+              # notification debounce (docs/design/contact-inbox.md §5). No
+              # DeleteItem: messages leave by retention (TTL) or account erasure.
+              - Sid: Inbox
+                Effect: Allow
+                Action:
+                  - dynamodb:GetItem
+                  - dynamodb:Query
+                  - dynamodb:PutItem
+                  - dynamodb:UpdateItem
+                Resource: !GetAtt InboxTable.Arn
+              - Sid: InboxList
+                Effect: Allow
+                Action: dynamodb:Query
+                Resource: !Sub ${InboxTable.Arn}/index/by-status
+              # Feature flags for the public POST /api/contact (docs/design/feature-flags.md §4):
+              # AuthzStore's cache reads only CONFIG/VERSION and the declared
+              # FLAG#<name> items, by key. No other AuthzTable item, no index.
+              - Sid: ReadFeatureFlags
+                Effect: Allow
+                Action: dynamodb:GetItem
+                Resource: !GetAtt AuthzTable.Arn
+                Condition:
+                  ForAllValues:StringLike:
+                    dynamodb:LeadingKeys: [CONFIG, 'FLAG#*']
+              # The audit entry put with every admin change, in the same
+              # transaction (authorization.md §5). Only AUDIT# items, only these
+              # attributes: this function can never write authorization data.
+              - Sid: AuthzAuditEntries
+                Effect: Allow
+                Action: dynamodb:PutItem
+                Resource: !GetAtt AuthzTable.Arn
+                Condition:
+                  ForAllValues:StringLike:
+                    dynamodb:LeadingKeys: ['AUDIT#*']
+                  ForAllValues:StringEquals:
+                    dynamodb:Attributes: [pk, sk, at, actorSub, action, target, targetSub, before, after]
+                  # ForAllValues is true when the key is absent; Null requires it present.
+                  'Null':
+                    dynamodb:Attributes: 'false'
+              # Acknowledgements, notifications and replies (§2 decision 3):
+              # only the domain identity and the shared configuration set.
+              - Sid: InboxEmail
+                Effect: Allow
+                Action: ses:SendEmail
+                Resource:
+                  - !ImportValue observatorygrid-email-identity-arn
+                  - !Sub
+                    - arn:${AWS::Partition}:ses:${AWS::Region}:${AWS::AccountId}:configuration-set/${Set}
+                    - Set: !ImportValue observatorygrid-email-configuration-set
+              - Sid: UsageCounters
+                Effect: Allow
+                Action: dynamodb:UpdateItem
+                Resource: !GetAtt UsageTable.Arn
+              - Sid: TableEncryptionViaDynamoDB
+                Effect: Allow
+                # The tables use the data key; DynamoDB uses it on the caller's behalf.
+                Action: [kms:Decrypt, kms:Encrypt, kms:GenerateDataKey, kms:DescribeKey]
+                Resource: !GetAtt DataKey.Arn
+                Condition:
+                  StringEquals:
+                    kms:ViaService: !Sub dynamodb.${AWS::Region}.amazonaws.com
+
+  EquipmentRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: { Service: lambda.amazonaws.com }
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals:
+                aws:SourceAccount: !Ref AWS::AccountId
+      Policies:
+        - PolicyName: equipment
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Sid: Logs
+                Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                Resource: !Sub ${EquipmentLogGroup.Arn}:*
+              # Observers' equipment (docs/design/equipment.md §7): USER#<sub>
+              # partitions only; the sub comes from the authorizer, in code. Query
+              # loads a partition; writes are one TransactWriteItems (Put, Update
+              # of the PROFILE revision, Delete). No Scan, no index.
+              - Sid: Equipment
+                Effect: Allow
+                Action:
+                  - dynamodb:Query
+                  - dynamodb:PutItem
+                  - dynamodb:UpdateItem
+                  - dynamodb:DeleteItem
+                Resource: !GetAtt EquipmentTable.Arn
+                Condition:
+                  ForAllValues:StringLike:
+                    dynamodb:LeadingKeys: ['USER#*']
+              - Sid: UsageCounters
+                Effect: Allow
+                Action: dynamodb:UpdateItem
+                Resource: !GetAtt UsageTable.Arn
+              - Sid: TableEncryptionViaDynamoDB
+                Effect: Allow
+                # The tables use the data key; DynamoDB uses it on the caller's behalf.
+                Action: [kms:Decrypt, kms:Encrypt, kms:GenerateDataKey, kms:DescribeKey]
+                Resource: !GetAtt DataKey.Arn
+                Condition:
+                  StringEquals:
+                    kms:ViaService: !Sub dynamodb.${AWS::Region}.amazonaws.com
+              # Exact site locations (§6): encrypted and decrypted with the data key
+              # only under the context { purpose: site-location, sub }, and no other
+              # context keys, so this cannot open refresh tokens.
+              - Sid: SiteLocations
+                Effect: Allow
+                Action: [kms:Encrypt, kms:Decrypt]
+                Resource: !GetAtt DataKey.Arn
+                Condition:
+                  StringEquals:
+                    kms:EncryptionContext:purpose: site-location
+                  ForAllValues:StringEquals:
+                    kms:EncryptionContextKeys: [purpose, sub]
+                  # ForAllValues is true when the key is absent; Null requires it present.
+                  'Null':
+                    kms:EncryptionContextKeys: 'false'
+
+  RequestsRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: { Service: lambda.amazonaws.com }
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals:
+                aws:SourceAccount: !Ref AWS::AccountId
+      Policies:
+        - PolicyName: requests
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Sid: Logs
+                Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                Resource: !Sub ${RequestsLogGroup.Arn}:*
+              # Science requests (docs/design/science-requests.md §9): REQ#<id> items
+              # only (the request and its commitments). The owner is checked in code.
+              # No Scan, no batch writes.
+              - Sid: Requests
+                Effect: Allow
+                Action:
+                  - dynamodb:GetItem
+                  - dynamodb:Query
+                  - dynamodb:PutItem
+                  - dynamodb:UpdateItem
+                  - dynamodb:DeleteItem
+                Resource: !GetAtt RequestsTable.Arn
+                Condition:
+                  ForAllValues:StringLike:
+                    dynamodb:LeadingKeys: ['REQ#*']
+              # Its own indexes, read-only: published requests (search, expiry), a
+              # researcher's requests, an observer's commitments (T-064).
+              - Sid: RequestIndexes
+                Effect: Allow
+                Action: dynamodb:Query
+                Resource:
+                  - !Sub ${RequestsTable.Arn}/index/by-status
+                  - !Sub ${RequestsTable.Arn}/index/by-owner
+                  - !Sub ${RequestsTable.Arn}/index/by-observer
+              # Search and commitments (T-064) evaluate the caller's own trains and
+              # sites: read-only, one USER#<sub> partition at a time (the sub comes
+              # from the authorizer, in code). No index, no writes.
+              - Sid: EquipmentRead
+                Effect: Allow
+                Action: dynamodb:Query
+                Resource: !GetAtt EquipmentTable.Arn
+                Condition:
+                  ForAllValues:StringLike:
+                    dynamodb:LeadingKeys: ['USER#*']
+              # Display names (T-064): the observer's on their commitment, and a matched
+              # request's researcher. One GetItem by sub; no writes.
+              - Sid: ProfileRead
+                Effect: Allow
+                Action: dynamodb:GetItem
+                Resource: !GetAtt ProfileTable.Arn
+              # Researcher details (T-064, science-requests.md §7): the request owner's
+              # applications, to return the observer-visible fields of the approved one to a matching
+              # observer. Read-only, one USER#<sub> partition (the owner, from the request).
+              - Sid: ApplicationsRead
+                Effect: Allow
+                Action: dynamodb:Query
+                Resource: !GetAtt ApplicationsTable.Arn
+                Condition:
+                  ForAllValues:StringLike:
+                    dynamodb:LeadingKeys: ['USER#*']
+              # Unpublishing is audited (authorization.md §5): writeWithAudit puts the
+              # entry and bumps CONFIG/VERSION. Only these items and attributes, so
+              # this function can never write a grant.
+              - Sid: AuthzAuditEntries
+                Effect: Allow
+                Action: dynamodb:PutItem
+                Resource: !GetAtt AuthzTable.Arn
+                Condition:
+                  ForAllValues:StringLike:
+                    dynamodb:LeadingKeys: ['AUDIT#*']
+                  ForAllValues:StringEquals:
+                    dynamodb:Attributes: [pk, sk, at, actorSub, action, target, targetSub, before, after]
+                  # ForAllValues is true when the key is absent; Null requires it present.
+                  'Null':
+                    dynamodb:Attributes: 'false'
+              - Sid: AuthzVersion
+                Effect: Allow
+                Action: dynamodb:UpdateItem
+                Resource: !GetAtt AuthzTable.Arn
+                Condition:
+                  ForAllValues:StringEquals:
+                    dynamodb:LeadingKeys: [CONFIG]
+                    dynamodb:Attributes: [pk, sk, version]
+                  # ForAllValues is true when the key is absent; Null requires it present.
+                  'Null':
+                    dynamodb:Attributes: 'false'
+              - Sid: UsageCounters
+                Effect: Allow
+                Action: dynamodb:UpdateItem
+                Resource: !GetAtt UsageTable.Arn
+              - Sid: TableEncryptionViaDynamoDB
+                Effect: Allow
+                # The tables use the data key; DynamoDB uses it on the caller's behalf.
+                Action: [kms:Decrypt, kms:Encrypt, kms:GenerateDataKey, kms:DescribeKey]
+                Resource: !GetAtt DataKey.Arn
+                Condition:
+                  StringEquals:
+                    kms:ViaService: !Sub dynamodb.${AWS::Region}.amazonaws.com
+              # Search (T-064) decrypts the caller's own site locations in memory
+              # (docs/design/science-requests.md §6). Decrypt only (it never seals
+              # one), only under { purpose: site-location, sub } and no other context
+              # keys, so it cannot open refresh tokens.
+              - Sid: SiteLocationsDecrypt
+                Effect: Allow
+                Action: kms:Decrypt
+                Resource: !GetAtt DataKey.Arn
+                Condition:
+                  StringEquals:
+                    kms:EncryptionContext:purpose: site-location
+                  ForAllValues:StringEquals:
+                    kms:EncryptionContextKeys: [purpose, sub]
+                  # ForAllValues is true when the key is absent; Null requires it present.
+                  'Null':
+                    kms:EncryptionContextKeys: 'false'
+
+  # The three response functions (docs/design/request-responses.md §8). Their S3 access is
+  # limited to objects under responses/ of the observations bucket (named, not referenced: see
+  # ObservationsBucket). Their use of ObservationsKey is in separate policies (below), because
+  # the key policy names these roles and a role referencing the key would be circular.
+  ResponsesRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: { Service: lambda.amazonaws.com }
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals:
+                aws:SourceAccount: !Ref AWS::AccountId
+      Policies:
+        - PolicyName: responses
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Sid: Logs
+                Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                Resource: !Sub ${ResponsesLogGroup.Arn}:*
+              # Responses, files, comments and upload reservations (REQ#<id>) and observers'
+              # quota items (OBS#<sub>). Ownership is checked in code. No Scan, no batch writes.
+              - Sid: Responses
+                Effect: Allow
+                Action:
+                  - dynamodb:GetItem
+                  - dynamodb:Query
+                  - dynamodb:PutItem
+                  - dynamodb:UpdateItem
+                  - dynamodb:DeleteItem
+                Resource: !GetAtt ResponsesTable.Arn
+                Condition:
+                  ForAllValues:StringLike:
+                    dynamodb:LeadingKeys: ['REQ#*', 'OBS#*']
+              - Sid: ResponseIndexes
+                Effect: Allow
+                Action: dynamodb:Query
+                Resource: !Sub ${ResponsesTable.Arn}/index/by-observer
+              # The request and the caller's commitment (§8: RequestsTable read).
+              - Sid: RequestsRead
+                Effect: Allow
+                Action: dynamodb:GetItem
+                Resource: !GetAtt RequestsTable.Arn
+                Condition:
+                  ForAllValues:StringLike:
+                    dynamodb:LeadingKeys: ['REQ#*']
+              # Submitting counts the response on the observer's commitment (§10, T-072):
+              # the `responses` counter only, of an existing commitment (condition on sk).
+              - Sid: CommitmentResponsesCount
+                Effect: Allow
+                Action: dynamodb:UpdateItem
+                Resource: !GetAtt RequestsTable.Arn
+                Condition:
+                  ForAllValues:StringLike:
+                    dynamodb:LeadingKeys: ['REQ#*']
+                  ForAllValues:StringEquals:
+                    dynamodb:Attributes: [pk, sk, responses]
+                  # ForAllValues is true when the key is absent; Null requires it present.
+                  'Null':
+                    dynamodb:Attributes: 'false'
+              # The license records its grantees (§3, §9): the researcher's display name
+              # (one GetItem by sub)...
+              - Sid: ProfileRead
+                Effect: Allow
+                Action: dynamodb:GetItem
+                Resource: !GetAtt ProfileTable.Arn
+              # ...and the institution of their approved application (the request owner's
+              # USER#<sub> partition). Read-only.
+              - Sid: ApplicationsRead
+                Effect: Allow
+                Action: dynamodb:Query
+                Resource: !GetAtt ApplicationsTable.Arn
+                Condition:
+                  ForAllValues:StringLike:
+                    dynamodb:LeadingKeys: ['USER#*']
+              # Removing a response is audited (authorization.md §5): the entry is written
+              # with the change, without touching CONFIG/VERSION. Only these attributes.
+              - Sid: AuthzAuditEntries
+                Effect: Allow
+                Action: dynamodb:PutItem
+                Resource: !GetAtt AuthzTable.Arn
+                Condition:
+                  ForAllValues:StringLike:
+                    dynamodb:LeadingKeys: ['AUDIT#*']
+                  ForAllValues:StringEquals:
+                    dynamodb:Attributes: [pk, sk, at, actorSub, action, target, targetSub, before, after]
+                  # ForAllValues is true when the key is absent; Null requires it present.
+                  'Null':
+                    dynamodb:Attributes: 'false'
+              # Presigning signs with this role, so these are exactly what upload URLs can do (§4):
+              # PutObject covers PUT, CreateMultipartUpload, UploadPart and CompleteMultipartUpload;
+              # GetObject is HeadObject (settling a reservation); DeleteObject removes files.
+              - Sid: ObservationObjects
+                Effect: Allow
+                Action:
+                  - s3:PutObject
+                  - s3:GetObject
+                  - s3:DeleteObject
+                  - s3:AbortMultipartUpload
+                  - s3:ListMultipartUploadParts
+                Resource: !Sub arn:${AWS::Partition}:s3:::observatorygrid-observations-${AWS::AccountId}-${AWS::Region}/responses/*
+              # Submission and comment notifications (§7): the domain identity and configuration set only.
+              - Sid: ResponsesEmail
+                Effect: Allow
+                Action: ses:SendEmail
+                Resource:
+                  - !ImportValue observatorygrid-email-identity-arn
+                  - !Sub
+                    - arn:${AWS::Partition}:ses:${AWS::Region}:${AWS::AccountId}:configuration-set/${Set}
+                    - Set: !ImportValue observatorygrid-email-configuration-set
+              - Sid: UsageCounters
+                Effect: Allow
+                Action: dynamodb:UpdateItem
+                Resource: !GetAtt UsageTable.Arn
+              - Sid: TableEncryptionViaDynamoDB
+                Effect: Allow
+                # The tables use the data key; DynamoDB uses it on the caller's behalf.
+                Action: [kms:Decrypt, kms:Encrypt, kms:GenerateDataKey, kms:DescribeKey]
+                Resource: !GetAtt DataKey.Arn
+                Condition:
+                  StringEquals:
+                    kms:ViaService: !Sub dynamodb.${AWS::Region}.amazonaws.com
+
+  ObservationInspectRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: { Service: lambda.amazonaws.com }
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals:
+                aws:SourceAccount: !Ref AWS::AccountId
+      Policies:
+        - PolicyName: observation-inspect
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Sid: Logs
+                Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                Resource: !Sub ${ObservationInspectLogGroup.Arn}:*
+              # Ranged reads of headers and zip directories (§6); never writes or deletes.
+              - Sid: ObservationRead
+                Effect: Allow
+                Action: s3:GetObject
+                Resource: !Sub arn:${AWS::Partition}:s3:::observatorygrid-observations-${AWS::AccountId}-${AWS::Region}/responses/*
+              # Reads the response and its file item, and stores the inspection on the file item
+              # (§8: UpdateItem on file items; the key prefix is checked in code).
+              - Sid: ResponseFiles
+                Effect: Allow
+                Action: [dynamodb:GetItem, dynamodb:UpdateItem]
+                Resource: !GetAtt ResponsesTable.Arn
+                Condition:
+                  ForAllValues:StringLike:
+                    dynamodb:LeadingKeys: ['REQ#*']
+              # The checks are computed against the request (§6: filters, exposure, windows). Read-only.
+              - Sid: RequestsRead
+                Effect: Allow
+                Action: dynamodb:GetItem
+                Resource: !GetAtt RequestsTable.Arn
+                Condition:
+                  ForAllValues:StringLike:
+                    dynamodb:LeadingKeys: ['REQ#*']
+              - Sid: TableEncryptionViaDynamoDB
+                Effect: Allow
+                # The tables use the data key; DynamoDB uses it on the caller's behalf.
+                Action: [kms:Decrypt, kms:Encrypt, kms:GenerateDataKey, kms:DescribeKey]
+                Resource: !GetAtt DataKey.Arn
+                Condition:
+                  StringEquals:
+                    kms:ViaService: !Sub dynamodb.${AWS::Region}.amazonaws.com
+
+  ResponsesSweepRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: { Service: lambda.amazonaws.com }
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals:
+                aws:SourceAccount: !Ref AWS::AccountId
+      Policies:
+        - PolicyName: responses-sweep
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Sid: Logs
+                Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                Resource: !Sub ${ResponsesSweepLogGroup.Arn}:*
+              # Responses due for a warning or deletion, by month (§8).
+              - Sid: RetentionIndex
+                Effect: Allow
+                Action: dynamodb:Query
+                Resource: !Sub ${ResponsesTable.Arn}/index/by-retention
+              # Marks responses files-expired, deletes their file items, releases stale upload
+              # reservations and settles quota items. No Scan, no batch writes.
+              - Sid: Responses
+                Effect: Allow
+                Action:
+                  - dynamodb:GetItem
+                  - dynamodb:Query
+                  - dynamodb:UpdateItem
+                  - dynamodb:DeleteItem
+                Resource: !GetAtt ResponsesTable.Arn
+                Condition:
+                  ForAllValues:StringLike:
+                    dynamodb:LeadingKeys: ['REQ#*', 'OBS#*']
+              # The request (its owner, to warn) read-only.
+              - Sid: RequestsRead
+                Effect: Allow
+                Action: dynamodb:GetItem
+                Resource: !GetAtt RequestsTable.Arn
+                Condition:
+                  ForAllValues:StringLike:
+                    dynamodb:LeadingKeys: ['REQ#*']
+              # Deleting expired files by prefix: listing is limited to keys under responses/.
+              - Sid: ObservationList
+                Effect: Allow
+                Action: s3:ListBucket
+                Resource: !Sub arn:${AWS::Partition}:s3:::observatorygrid-observations-${AWS::AccountId}-${AWS::Region}
+                Condition:
+                  StringLike:
+                    s3:prefix: ['responses/*']
+              # Deletes and aborts only; it never reads file contents, so it has no key access.
+              - Sid: ObservationDelete
+                Effect: Allow
+                Action: [s3:DeleteObject, s3:AbortMultipartUpload]
+                Resource: !Sub arn:${AWS::Partition}:s3:::observatorygrid-observations-${AWS::AccountId}-${AWS::Region}/responses/*
+              # The researcher's warning 30 days before deletion (§7).
+              - Sid: ResponsesEmail
+                Effect: Allow
+                Action: ses:SendEmail
+                Resource:
+                  - !ImportValue observatorygrid-email-identity-arn
+                  - !Sub
+                    - arn:${AWS::Partition}:ses:${AWS::Region}:${AWS::AccountId}:configuration-set/${Set}
+                    - Set: !ImportValue observatorygrid-email-configuration-set
+              - Sid: TableEncryptionViaDynamoDB
+                Effect: Allow
+                # The tables use the data key; DynamoDB uses it on the caller's behalf.
+                Action: [kms:Decrypt, kms:Encrypt, kms:GenerateDataKey, kms:DescribeKey]
+                Resource: !GetAtt DataKey.Arn
+                Condition:
+                  StringEquals:
+                    kms:ViaService: !Sub dynamodb.${AWS::Region}.amazonaws.com
+
+  # ObservationsKey for the two functions that read or write objects, through S3 and only for
+  # this bucket (the key policy says the same). Separate from the roles: see above.
+  ResponsesKeyAccess:
+    Type: AWS::IAM::Policy
+    Properties:
+      PolicyName: observations-key
+      Roles: [!Ref ResponsesRole]
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: ObservationsKeyViaS3
+            Effect: Allow
+            Action: [kms:GenerateDataKey, kms:Decrypt]
+            Resource: !GetAtt ObservationsKey.Arn
+            Condition:
+              StringEquals:
+                kms:ViaService: !Sub s3.${AWS::Region}.amazonaws.com
+              StringLike:
+                kms:EncryptionContext:aws:s3:arn:
+                  - !Sub arn:${AWS::Partition}:s3:::observatorygrid-observations-${AWS::AccountId}-${AWS::Region}
+                  - !Sub arn:${AWS::Partition}:s3:::observatorygrid-observations-${AWS::AccountId}-${AWS::Region}/responses/*
+
+  ObservationInspectKeyAccess:
+    Type: AWS::IAM::Policy
+    Properties:
+      PolicyName: observations-key
+      Roles: [!Ref ObservationInspectRole]
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: ObservationsKeyViaS3
+            Effect: Allow
+            Action: kms:Decrypt
+            Resource: !GetAtt ObservationsKey.Arn
+            Condition:
+              StringEquals:
+                kms:ViaService: !Sub s3.${AWS::Region}.amazonaws.com
+              StringLike:
+                kms:EncryptionContext:aws:s3:arn:
+                  - !Sub arn:${AWS::Partition}:s3:::observatorygrid-observations-${AWS::AccountId}-${AWS::Region}
+                  - !Sub arn:${AWS::Partition}:s3:::observatorygrid-observations-${AWS::AccountId}-${AWS::Region}/responses/*
+
+  UsageCollectRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: { Service: lambda.amazonaws.com }
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals:
+                aws:SourceAccount: !Ref AWS::AccountId
+      Policies:
+        - PolicyName: usage-collect
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Sid: Logs
+                Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                Resource: !Sub ${UsageCollectLogGroup.Arn}:*
+              - Sid: UsageCounters
+                Effect: Allow
+                Action: dynamodb:UpdateItem
+                Resource: !GetAtt UsageTable.Arn
+              # Feature flags for the public POST /api/usage/view (docs/design/feature-flags.md §4):
+              # AuthzStore's cache reads only CONFIG/VERSION and the declared
+              # FLAG#<name> items, by key. No other AuthzTable item, no index.
+              - Sid: ReadFeatureFlags
+                Effect: Allow
+                Action: dynamodb:GetItem
+                Resource: !GetAtt AuthzTable.Arn
+                Condition:
+                  ForAllValues:StringLike:
+                    dynamodb:LeadingKeys: [CONFIG, 'FLAG#*']
+              - Sid: TableEncryptionViaDynamoDB
+                Effect: Allow
+                # AuthzTable uses the data key; DynamoDB uses it on the caller's behalf.
+                Action: [kms:Decrypt, kms:DescribeKey]
+                Resource: !GetAtt DataKey.Arn
+                Condition:
+                  StringEquals:
+                    kms:ViaService: !Sub dynamodb.${AWS::Region}.amazonaws.com
+
+  AdminRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: { Service: lambda.amazonaws.com }
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals:
+                aws:SourceAccount: !Ref AWS::AccountId
+      Policies:
+        - PolicyName: admin
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Sid: Logs
+                Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                Resource: !Sub ${AdminLogGroup.Arn}:*
+              - Sid: Roles
+                Effect: Allow
+                # Roles are Cognito groups (docs/design/authorization.md §3).
+                # ListUsersInGroup: deleting a role is refused while it has members.
+                Action:
+                  - cognito-idp:ListGroups
+                  - cognito-idp:GetGroup
+                  - cognito-idp:CreateGroup
+                  - cognito-idp:UpdateGroup
+                  - cognito-idp:DeleteGroup
+                  - cognito-idp:ListUsersInGroup
+                Resource: !ImportValue observatorygrid-user-pool-arn
+              - Sid: Users
+                Effect: Allow
+                # Find a user, read their groups and MFA, change their role
+                # membership, and sign them out everywhere (§9).
+                Action:
+                  - cognito-idp:ListUsers
+                  - cognito-idp:AdminGetUser
+                  - cognito-idp:AdminListGroupsForUser
+                  - cognito-idp:AdminAddUserToGroup
+                  - cognito-idp:AdminRemoveUserFromGroup
+                  - cognito-idp:AdminUserGlobalSignOut
+                Resource: !ImportValue observatorygrid-user-pool-arn
+              - Sid: SignOutEverywhere
+                Effect: Allow
+                # Deletes a user's session records, found through the by-sub index.
+                Action: dynamodb:DeleteItem
+                Resource: !GetAtt AuthTable.Arn
+              - Sid: SessionsByUser
+                Effect: Allow
+                Action: dynamodb:Query
+                Resource: !Sub ${AuthTable.Arn}/index/by-sub
+              - Sid: AuthorizationData
+                Effect: Allow
+                # The only writer of AuthzTable. UpdateItem also keeps each
+                # permission's use count and a role's deletion marker
+                # (docs/design/authorization.md §5); ConditionCheckItem: a role
+                # deletion's audited transaction checks its marker.
+                Action:
+                  - dynamodb:GetItem
+                  - dynamodb:Query
+                  - dynamodb:PutItem
+                  - dynamodb:UpdateItem
+                  - dynamodb:DeleteItem
+                  - dynamodb:ConditionCheckItem
+                Resource:
+                  - !GetAtt AuthzTable.Arn
+                  - !Sub ${AuthzTable.Arn}/index/by-perm
+                  - !Sub ${AuthzTable.Arn}/index/audit-by-actor
+                  - !Sub ${AuthzTable.Arn}/index/audit-by-target
+              - Sid: UsageCounters
+                Effect: Allow
+                Action: dynamodb:UpdateItem
+                Resource: !GetAtt UsageTable.Arn
+              - Sid: ApiRoutes
+                Effect: Allow
+                # Read-only: this API's routes, joined with their requirements.
+                Action: apigateway:GET
+                Resource:
+                  - !Sub arn:${AWS::Partition}:apigateway:${AWS::Region}::/apis/${HttpApi}/routes
+                  - !Sub arn:${AWS::Partition}:apigateway:${AWS::Region}::/apis/${HttpApi}/routes/*
+              - Sid: TableEncryptionViaDynamoDB
+                Effect: Allow
+                # The tables use the data key; DynamoDB uses it on the caller's behalf.
+                Action: [kms:Decrypt, kms:Encrypt, kms:GenerateDataKey, kms:DescribeKey]
+                Resource: !GetAtt DataKey.Arn
+                Condition:
+                  StringEquals:
+                    kms:ViaService: !Sub dynamodb.${AWS::Region}.amazonaws.com
+
+  UsageReadRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: { Service: lambda.amazonaws.com }
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals:
+                aws:SourceAccount: !Ref AWS::AccountId
+      Policies:
+        - PolicyName: usage-read
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Sid: Logs
+                Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                Resource: !Sub ${UsageReadLogGroup.Arn}:*
+              - Sid: ReadCounters
+                Effect: Allow
+                # Query reads a day's counters; UpdateItem is the middleware's own API counters.
+                Action: [dynamodb:Query, dynamodb:UpdateItem]
+                Resource: !GetAtt UsageTable.Arn
+              - Sid: LambdaMetrics
+                Effect: Allow
+                # Approved exception to the least-privilege rule (CLAUDE.md rule 3;
+                # docs/design/usage-counting.md section 4.1): GetMetricData supports no
+                # resource-level permissions, so AWS accepts only Resource "*". It is
+                # read-only, and the function queries only the AWS/Lambda namespace for
+                # this stack's function names (enforced and tested in usage-read.ts).
+                Action: cloudwatch:GetMetricData
+                Resource: '*'
+
+  # GET /api/costs (docs/design/platform-costs.md section 4): reads the snapshot only. No Cost Explorer.
+  CostsRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: { Service: lambda.amazonaws.com }
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals:
+                aws:SourceAccount: !Ref AWS::AccountId
+      Policies:
+        - PolicyName: costs
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Sid: Logs
+                Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                Resource: !Sub ${CostsLogGroup.Arn}:*
+              - Sid: ReadSnapshot
+                Effect: Allow
+                Action: dynamodb:GetItem
+                Resource: !GetAtt CostsTable.Arn
+              - Sid: UsageCounters
+                Effect: Allow
+                # The middleware's own API counters.
+                Action: dynamodb:UpdateItem
+                Resource: !GetAtt UsageTable.Arn
+
+  # The daily costs fetch (docs/design/platform-costs.md sections 3, 4).
+  CostsFetchRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: { Service: lambda.amazonaws.com }
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals:
+                aws:SourceAccount: !Ref AWS::AccountId
+      Policies:
+        - PolicyName: costs-fetch
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Sid: Logs
+                Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                Resource: !Sub ${CostsFetchLogGroup.Arn}:*
+              - Sid: WriteSnapshots
+                Effect: Allow
+                # PutItem writes the dated copy and LATEST; GetItem reads the previous LATEST,
+                # whose past months keep the user counts recorded then.
+                Action: [dynamodb:PutItem, dynamodb:GetItem]
+                Resource: !GetAtt CostsTable.Arn
+              - Sid: CountVisits
+                Effect: Allow
+                # Each day's visit counters (pk DAY#<date>), by Query.
+                Action: dynamodb:Query
+                Resource: !GetAtt UsageTable.Arn
+              - Sid: CountUsers
+                Effect: Allow
+                # EstimatedNumberOfUsers of our user pool only.
+                Action: cognito-idp:DescribeUserPool
+                Resource: !ImportValue observatorygrid-user-pool-arn
+              - Sid: CostExplorerRead
+                Effect: Allow
+                # Approved exception to the least-privilege rule (CLAUDE.md rule 3;
+                # docs/design/platform-costs.md section 4): Cost Explorer supports no
+                # resource-level permissions, so AWS accepts only Resource "*". Read-only,
+                # granted to this role only (tested in api/test/iam-template.test.ts and
+                # tests/python/test_api_iam.py). GetCostForecast is not called yet; it is
+                # included so a forecast needs no new exception.
+                Action: [ce:GetCostAndUsage, ce:GetCostForecast]
+                Resource: '*'
+
+  # ---------------------------------------------------------------- Functions
+
+  AuthFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      Description: Registration, sign-in, social sign-in, session refresh, and sign-out
+      Runtime: nodejs24.x
+      Architectures: [arm64]
+      Handler: index.handler
+      Code: ../api/dist/auth
+      MemorySize: 512
+      Timeout: 15
+      Role: !GetAtt AuthRole.Arn
+      LoggingConfig:
+        LogGroup: !Ref AuthLogGroup
+        LogFormat: JSON
+      Environment:
+        Variables:
+          SITE_ORIGIN: !Sub https://${DomainName}
+          USER_POOL_ID: !ImportValue observatorygrid-user-pool-id
+          USER_POOL_CLIENT_ID: !ImportValue observatorygrid-user-pool-client-id
+          USER_POOL_CLIENT_SECRET_ARN: !ImportValue observatorygrid-user-pool-client-secret-arn
+          COGNITO_DOMAIN: !ImportValue observatorygrid-cognito-domain
+          AUTH_TABLE: !Ref AuthTable
+          PROFILE_TABLE: !Ref ProfileTable
+          DATA_KEY_ID: !GetAtt DataKey.Arn
+          JWE_KEY_ID: !GetAtt JweKey.Arn
+          CONTACT_LIST: !ImportValue observatorygrid-email-contact-list
+          SESSION_DAYS: '30'
+          USAGE_TABLE: !Ref UsageTable
+          # Account erasure only (see AuthRole).
+          AUTHZ_TABLE: !Ref AuthzTable
+          APPLICATIONS_TABLE: !Ref ApplicationsTable
+          INBOX_TABLE: !Ref InboxTable
+          EQUIPMENT_TABLE: !Ref EquipmentTable
+          REQUESTS_TABLE: !Ref RequestsTable
+          RESPONSES_TABLE: !Ref ResponsesTable
+          OBSERVATIONS_BUCKET: !Sub observatorygrid-observations-${AWS::AccountId}-${AWS::Region}
+
+  AuthorizerFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      Description: Decrypts bearer JWEs with KMS, validates the nested Cognito access token, and enforces route permissions
+      Runtime: nodejs24.x
+      Architectures: [arm64]
+      Handler: index.handler
+      Code: ../api/dist/authorizer
+      MemorySize: 512
+      Timeout: 5
+      Role: !GetAtt AuthorizerRole.Arn
+      LoggingConfig:
+        LogGroup: !Ref AuthorizerLogGroup
+        LogFormat: JSON
+      Environment:
+        Variables:
+          USER_POOL_ID: !ImportValue observatorygrid-user-pool-id
+          USER_POOL_CLIENT_ID: !ImportValue observatorygrid-user-pool-client-id
+          JWE_KEY_ID: !GetAtt JweKey.Arn
+          AUTHZ_TABLE: !Ref AuthzTable
+          PROFILE_TABLE: !Ref ProfileTable
+
+  ProfileFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      Description: Reads and updates the caller's profile and email preferences
+      Runtime: nodejs24.x
+      Architectures: [arm64]
+      Handler: index.handler
+      Code: ../api/dist/profile
+      MemorySize: 256
+      Timeout: 10
+      Role: !GetAtt ProfileRole.Arn
+      LoggingConfig:
+        LogGroup: !Ref ProfileLogGroup
+        LogFormat: JSON
+      Environment:
+        Variables:
+          PROFILE_TABLE: !Ref ProfileTable
+          CONTACT_LIST: !ImportValue observatorygrid-email-contact-list
+          CONTACT_TOPIC: !ImportValue observatorygrid-email-updates-topic
+          USAGE_TABLE: !Ref UsageTable
+          # Feature flag states only (see ProfileRole).
+          AUTHZ_TABLE: !Ref AuthzTable
+
+  ResearcherFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      Description: Researcher applications (submit, edit and resubmit, withdraw, status; review queue and decisions)
+      Runtime: nodejs24.x
+      Architectures: [arm64]
+      Handler: index.handler
+      Code: ../api/dist/researcher
+      MemorySize: 256
+      Timeout: 10
+      Role: !GetAtt ResearcherRole.Arn
+      LoggingConfig:
+        LogGroup: !Ref ResearcherLogGroup
+        LogFormat: JSON
+      Environment:
+        Variables:
+          APPLICATIONS_TABLE: !Ref ApplicationsTable
+          PROFILE_TABLE: !Ref ProfileTable
+          USAGE_TABLE: !Ref UsageTable
+          RESEARCHER_NOTICE_VERSION: !Ref ResearcherNoticeVersion
+          USER_POOL_ID: !ImportValue observatorygrid-user-pool-id
+          AUTHZ_TABLE: !Ref AuthzTable
+          SITE_ORIGIN: !Sub https://${DomainName}
+          EMAIL_FROM: !ImportValue observatorygrid-email-from
+          EMAIL_CONFIGURATION_SET: !ImportValue observatorygrid-email-configuration-set
+
+  InboxFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      Description: Contact form (public and signed-in submit, rate limits, acknowledgements) and the admin Inbox
+      Runtime: nodejs24.x
+      Architectures: [arm64]
+      Handler: index.handler
+      Code: ../api/dist/inbox
+      MemorySize: 256
+      Timeout: 10
+      Role: !GetAtt InboxRole.Arn
+      LoggingConfig:
+        LogGroup: !Ref InboxLogGroup
+        LogFormat: JSON
+      Environment:
+        Variables:
+          INBOX_TABLE: !Ref InboxTable
+          # Feature flag states and audit entries only (see InboxRole).
+          AUTHZ_TABLE: !Ref AuthzTable
+          USAGE_TABLE: !Ref UsageTable
+          SITE_ORIGIN: !Sub https://${DomainName}
+          EMAIL_FROM: !ImportValue observatorygrid-email-from
+          EMAIL_CONFIGURATION_SET: !ImportValue observatorygrid-email-configuration-set
+          INBOX_NOTIFY_ADDRESS: !Ref InboxNotifyAddress
+          INBOX_REPLY_TO: !Ref InboxReplyTo
+          INBOX_ISSUE_REPOSITORY: !Ref InboxIssueRepository
+
+  EquipmentFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      Description: Observers' equipment, imaging trains, sites (encrypted locations) and observer profile
+      Runtime: nodejs24.x
+      Architectures: [arm64]
+      Handler: index.handler
+      Code: ../api/dist/equipment
+      MemorySize: 256
+      Timeout: 10
+      Role: !GetAtt EquipmentRole.Arn
+      LoggingConfig:
+        LogGroup: !Ref EquipmentLogGroup
+        LogFormat: JSON
+      Environment:
+        Variables:
+          EQUIPMENT_TABLE: !Ref EquipmentTable
+          DATA_KEY_ID: !GetAtt DataKey.Arn
+          USAGE_TABLE: !Ref UsageTable
+
+  RequestsFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      Description: Science requests (researcher lifecycle, moderation, observer search and commitments) and their daily expiry sweep
+      Runtime: nodejs24.x
+      Architectures: [arm64]
+      Handler: index.handler
+      Code: ../api/dist/requests
+      MemorySize: 256
+      # The daily sweep may update many requests; API calls answer well within the integration's 10 s.
+      Timeout: 30
+      Role: !GetAtt RequestsRole.Arn
+      LoggingConfig:
+        LogGroup: !Ref RequestsLogGroup
+        LogFormat: JSON
+      Environment:
+        Variables:
+          REQUESTS_TABLE: !Ref RequestsTable
+          # Audit entries for unpublishing (see RequestsRole).
+          AUTHZ_TABLE: !Ref AuthzTable
+          USAGE_TABLE: !Ref UsageTable
+          # Search and commitments (T-064): the caller's trains and sites, and their locations.
+          EQUIPMENT_TABLE: !Ref EquipmentTable
+          DATA_KEY_ID: !GetAtt DataKey.Arn
+          # Display names (commitments, matched researchers) and researcher details (§7), read-only.
+          PROFILE_TABLE: !Ref ProfileTable
+          APPLICATIONS_TABLE: !Ref ApplicationsTable
+
+  # Expiry (docs/design/science-requests.md §9): once a day the function marks published
+  # requests whose time has passed as expired (reads do it too, so this only tidies up).
+  RequestsExpirySchedule:
+    Type: AWS::Events::Rule
+    Properties:
+      Description: Daily expiry sweep of published science requests
+      ScheduleExpression: cron(15 0 * * ? *)
+      State: ENABLED
+      Targets:
+        - Id: requests-expiry-sweep
+          Arn: !GetAtt RequestsFunction.Arn
+
+  # Responses (docs/design/request-responses.md). The API function serves the routes of §10 behind
+  # the `responses` flag (T-072); inspection only counts records and the sweep does nothing until T-074.
+  ResponsesFunction:
+    Type: AWS::Lambda::Function
+    # Its key access is a separate policy; wait for it, or the first uploads could be refused.
+    DependsOn: ResponsesKeyAccess
+    Properties:
+      Description: Responses to science requests (create, license, uploads, submission, researcher access, moderation)
+      Runtime: nodejs24.x
+      Architectures: [arm64]
+      Handler: index.handler
+      Code: ../api/dist/responses
+      MemorySize: 256
+      Timeout: 15
+      Role: !GetAtt ResponsesRole.Arn
+      LoggingConfig:
+        LogGroup: !Ref ResponsesLogGroup
+        LogFormat: JSON
+      Environment:
+        Variables:
+          RESPONSES_TABLE: !Ref ResponsesTable
+          REQUESTS_TABLE: !Ref RequestsTable
+          PROFILE_TABLE: !Ref ProfileTable
+          APPLICATIONS_TABLE: !Ref ApplicationsTable
+          AUTHZ_TABLE: !Ref AuthzTable
+          OBSERVATIONS_BUCKET: !Sub observatorygrid-observations-${AWS::AccountId}-${AWS::Region}
+          USAGE_TABLE: !Ref UsageTable
+          SITE_ORIGIN: !Sub https://${DomainName}
+          EMAIL_FROM: !ImportValue observatorygrid-email-from
+          EMAIL_CONFIGURATION_SET: !ImportValue observatorygrid-email-configuration-set
+
+  ObservationInspectFunction:
+    Type: AWS::Lambda::Function
+    DependsOn: ObservationInspectKeyAccess
+    Properties:
+      Description: Inspects each uploaded observation on arrival (S3 event); placeholder until T-074
+      Runtime: nodejs24.x
+      Architectures: [arm64]
+      Handler: index.handler
+      Code: ../api/dist/observation-inspect
+      MemorySize: 256
+      Timeout: 60
+      Role: !GetAtt ObservationInspectRole.Arn
+      LoggingConfig:
+        LogGroup: !Ref ObservationInspectLogGroup
+        LogFormat: JSON
+      Environment:
+        Variables:
+          RESPONSES_TABLE: !Ref ResponsesTable
+          REQUESTS_TABLE: !Ref RequestsTable
+          OBSERVATIONS_BUCKET: !Sub observatorygrid-observations-${AWS::AccountId}-${AWS::Region}
+
+  ResponsesSweepFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      Description: Daily retention sweep of responses (warnings, expired files, stale reservations); placeholder until T-074
+      Runtime: nodejs24.x
+      Architectures: [arm64]
+      Handler: index.handler
+      Code: ../api/dist/responses-sweep
+      MemorySize: 256
+      Timeout: 300
+      Role: !GetAtt ResponsesSweepRole.Arn
+      LoggingConfig:
+        LogGroup: !Ref ResponsesSweepLogGroup
+        LogFormat: JSON
+      Environment:
+        Variables:
+          RESPONSES_TABLE: !Ref ResponsesTable
+          REQUESTS_TABLE: !Ref RequestsTable
+          OBSERVATIONS_BUCKET: !Sub observatorygrid-observations-${AWS::AccountId}-${AWS::Region}
+          SITE_ORIGIN: !Sub https://${DomainName}
+          EMAIL_FROM: !ImportValue observatorygrid-email-from
+          EMAIL_CONFIGURATION_SET: !ImportValue observatorygrid-email-configuration-set
+
+  # Retention (§8): once a day, after the requests expiry sweep (00:15) has set requests' end.
+  ResponsesSweepSchedule:
+    Type: AWS::Events::Rule
+    Properties:
+      Description: Daily retention sweep of responses to science requests
+      ScheduleExpression: cron(45 0 * * ? *)
+      State: ENABLED
+      Targets:
+        - Id: responses-retention-sweep
+          Arn: !GetAtt ResponsesSweepFunction.Arn
+
+  UsageCollectFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      Description: Public page-view counter; counts daily totals and stores nothing that identifies a visitor
+      Runtime: nodejs24.x
+      Architectures: [arm64]
+      Handler: index.handler
+      Code: ../api/dist/usage-collect
+      MemorySize: 128
+      Timeout: 5
+      Role: !GetAtt UsageCollectRole.Arn
+      LoggingConfig:
+        LogGroup: !Ref UsageCollectLogGroup
+        LogFormat: JSON
+      Environment:
+        Variables:
+          SITE_ORIGIN: !Sub https://${DomainName}
+          USAGE_TABLE: !Ref UsageTable
+          # Feature flag states only (see UsageCollectRole).
+          AUTHZ_TABLE: !Ref AuthzTable
+
+  AdminFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      Description: Admin API for permissions, roles, users, route requirements, feature flags and the audit log
+      Runtime: nodejs24.x
+      Architectures: [arm64]
+      Handler: index.handler
+      Code: ../api/dist/admin
+      MemorySize: 256
+      Timeout: 15
+      Role: !GetAtt AdminRole.Arn
+      LoggingConfig:
+        LogGroup: !Ref AdminLogGroup
+        LogFormat: JSON
+      Environment:
+        Variables:
+          AUTHZ_TABLE: !Ref AuthzTable
+          AUTH_TABLE: !Ref AuthTable
+          USER_POOL_ID: !ImportValue observatorygrid-user-pool-id
+          API_ID: !Ref HttpApi
+          USAGE_TABLE: !Ref UsageTable
+          # The researchers flag's everyoneRequires check (docs/design/feature-flags.md §3).
+          RESEARCHER_NOTICE_VERSION: !Ref ResearcherNoticeVersion
+
+  UsageReadFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      Description: Reads the usage counters and the API's Lambda execution metrics for users with usage:read
+      Runtime: nodejs24.x
+      Architectures: [arm64]
+      Handler: index.handler
+      Code: ../api/dist/usage-read
+      MemorySize: 256
+      Timeout: 15
+      Role: !GetAtt UsageReadRole.Arn
+      LoggingConfig:
+        LogGroup: !Ref UsageReadLogGroup
+        LogFormat: JSON
+      Environment:
+        Variables:
+          USAGE_TABLE: !Ref UsageTable
+          # Label -> function name of the functions whose metrics may be read. Its own
+          # name comes from AWS_LAMBDA_FUNCTION_NAME at run time (no self-reference).
+          FUNCTION_NAMES: !Sub >-
+            {"auth":"${AuthFunction}","authorizer":"${AuthorizerFunction}",
+            "profile":"${ProfileFunction}","admin":"${AdminFunction}",
+            "researcher":"${ResearcherFunction}","equipment":"${EquipmentFunction}",
+            "inbox":"${InboxFunction}",
+            "requests":"${RequestsFunction}","responses":"${ResponsesFunction}",
+            "observation-inspect":"${ObservationInspectFunction}",
+            "responses-sweep":"${ResponsesSweepFunction}","usage-collect":"${UsageCollectFunction}"}
+
+  CostsFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      Description: Serves the latest platform costs snapshot to signed-in users (no Cost Explorer access)
+      Runtime: nodejs24.x
+      Architectures: [arm64]
+      Handler: index.handler
+      Code: ../api/dist/costs
+      MemorySize: 256
+      Timeout: 10
+      Role: !GetAtt CostsRole.Arn
+      LoggingConfig:
+        LogGroup: !Ref CostsLogGroup
+        LogFormat: JSON
+      Environment:
+        Variables:
+          COSTS_TABLE: !Ref CostsTable
+          USAGE_TABLE: !Ref UsageTable
+
+  CostsFetchFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      Description: Daily platform costs snapshot from Cost Explorer, user and visit counts into CostsTable
+      Runtime: nodejs24.x
+      Architectures: [arm64]
+      Handler: index.handler
+      Code: ../api/dist/costs-fetch
+      MemorySize: 256
+      # Three Cost Explorer queries and a visit-counter query per day for 13 months.
+      Timeout: 120
+      Role: !GetAtt CostsFetchRole.Arn
+      LoggingConfig:
+        LogGroup: !Ref CostsFetchLogGroup
+        LogFormat: JSON
+      Environment:
+        Variables:
+          COSTS_TABLE: !Ref CostsTable
+          USAGE_TABLE: !Ref UsageTable
+          USER_POOL_ID: !ImportValue observatorygrid-user-pool-id
+
+  # Platform costs (docs/design/platform-costs.md section 3): once a day at 07:00 UTC; also
+  # invocable by hand (deploy.py costs-fetch).
+  CostsFetchSchedule:
+    Type: AWS::Events::Rule
+    Properties:
+      Description: Daily platform costs snapshot
+      ScheduleExpression: cron(0 7 * * ? *)
+      State: ENABLED
+      Targets:
+        - Id: costs-fetch
+          Arn: !GetAtt CostsFetchFunction.Arn
+
+  # ---------------------------------------------------------------- HTTP API
+
+  HttpApi:
+    Type: AWS::ApiGatewayV2::Api
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: Reached through CloudFront at https://<DomainName>/api/*, so the browser sees one origin and no CORS is needed.
+    Properties:
+      Name: observatorygrid-api
+      ProtocolType: HTTP
+
+  Stage:
+    Type: AWS::ApiGatewayV2::Stage
+    # RouteSettings can only name routes that already exist.
+    DependsOn:
+      - RegisterRoute
+      - ResendRoute
+      - ForgotRoute
+      - LoginRoute
+      - MfaChallengeRoute
+      - DeleteAccountRoute
+      - UsageViewRoute
+      - ResearcherSubmitRoute
+      - ResearcherResubmitRoute
+      - ResearcherWithdrawRoute
+      - ContactRoute
+      - ContactSignedInRoute
+      - InboxReplyRoute
+    Properties:
+      ApiId: !Ref HttpApi
+      StageName: $default
+      AutoDeploy: true
+      DefaultRouteSettings:
+        ThrottlingBurstLimit: 100
+        ThrottlingRateLimit: 50
+      # Tighter limits on the routes that create accounts, send email, or check passwords.
+      RouteSettings:
+        POST /api/auth/register: { ThrottlingBurstLimit: 10, ThrottlingRateLimit: 2 }
+        POST /api/auth/resend: { ThrottlingBurstLimit: 5, ThrottlingRateLimit: 1 }
+        POST /api/auth/forgot: { ThrottlingBurstLimit: 5, ThrottlingRateLimit: 1 }
+        POST /api/auth/login: { ThrottlingBurstLimit: 20, ThrottlingRateLimit: 5 }
+        POST /api/auth/mfa/challenge: { ThrottlingBurstLimit: 20, ThrottlingRateLimit: 5 }
+        POST /api/auth/account/delete: { ThrottlingBurstLimit: 5, ThrottlingRateLimit: 1 }
+        # Public and unauthenticated: keeps inflated counts small.
+        POST /api/usage/view: { ThrottlingBurstLimit: 20, ThrottlingRateLimit: 5 }
+        # Researcher applications: a person submits a few times at most (§5).
+        POST /api/researcher/application: { ThrottlingBurstLimit: 5, ThrottlingRateLimit: 1 }
+        PUT /api/researcher/application: { ThrottlingBurstLimit: 5, ThrottlingRateLimit: 1 }
+        POST /api/researcher/application/withdraw: { ThrottlingBurstLimit: 5, ThrottlingRateLimit: 1 }
+        # Contact form (docs/design/contact-inbox.md §4): sends email; the
+        # per-IP and per-account limits are in the function.
+        POST /api/contact: { ThrottlingBurstLimit: 5, ThrottlingRateLimit: 1 }
+        POST /api/contact/me: { ThrottlingBurstLimit: 5, ThrottlingRateLimit: 1 }
+        POST /api/admin/inbox/{id}/replies: { ThrottlingBurstLimit: 5, ThrottlingRateLimit: 1 }
+      AccessLogSettings:
+        DestinationArn: !GetAtt AccessLogGroup.Arn
+        Format: >-
+          {"requestId":"$context.requestId","ip":"$context.identity.sourceIp","routeKey":"$context.routeKey",
+          "status":"$context.status","latencyMs":"$context.responseLatency","authorizerError":"$context.authorizer.error",
+          "integrationError":"$context.integrationErrorMessage","time":"$context.requestTime"}
+
+  AuthIntegration:
+    Type: AWS::ApiGatewayV2::Integration
+    Properties:
+      ApiId: !Ref HttpApi
+      IntegrationType: AWS_PROXY
+      IntegrationUri: !GetAtt AuthFunction.Arn
+      PayloadFormatVersion: '2.0'
+      TimeoutInMillis: 15000
+
+  ProfileIntegration:
+    Type: AWS::ApiGatewayV2::Integration
+    Properties:
+      ApiId: !Ref HttpApi
+      IntegrationType: AWS_PROXY
+      IntegrationUri: !GetAtt ProfileFunction.Arn
+      PayloadFormatVersion: '2.0'
+      TimeoutInMillis: 10000
+
+  UsageCollectIntegration:
+    Type: AWS::ApiGatewayV2::Integration
+    Properties:
+      ApiId: !Ref HttpApi
+      IntegrationType: AWS_PROXY
+      IntegrationUri: !GetAtt UsageCollectFunction.Arn
+      PayloadFormatVersion: '2.0'
+      TimeoutInMillis: 5000
+
+  AdminIntegration:
+    Type: AWS::ApiGatewayV2::Integration
+    Properties:
+      ApiId: !Ref HttpApi
+      IntegrationType: AWS_PROXY
+      IntegrationUri: !GetAtt AdminFunction.Arn
+      PayloadFormatVersion: '2.0'
+      TimeoutInMillis: 15000
+
+  ResearcherIntegration:
+    Type: AWS::ApiGatewayV2::Integration
+    Properties:
+      ApiId: !Ref HttpApi
+      IntegrationType: AWS_PROXY
+      IntegrationUri: !GetAtt ResearcherFunction.Arn
+      PayloadFormatVersion: '2.0'
+      TimeoutInMillis: 10000
+
+  UsageReadIntegration:
+    Type: AWS::ApiGatewayV2::Integration
+    Properties:
+      ApiId: !Ref HttpApi
+      IntegrationType: AWS_PROXY
+      IntegrationUri: !GetAtt UsageReadFunction.Arn
+      PayloadFormatVersion: '2.0'
+      TimeoutInMillis: 15000
+
+  InboxIntegration:
+    Type: AWS::ApiGatewayV2::Integration
+    Properties:
+      ApiId: !Ref HttpApi
+      IntegrationType: AWS_PROXY
+      IntegrationUri: !GetAtt InboxFunction.Arn
+      PayloadFormatVersion: '2.0'
+      TimeoutInMillis: 10000
+
+  EquipmentIntegration:
+    Type: AWS::ApiGatewayV2::Integration
+    Properties:
+      ApiId: !Ref HttpApi
+      IntegrationType: AWS_PROXY
+      IntegrationUri: !GetAtt EquipmentFunction.Arn
+      PayloadFormatVersion: '2.0'
+      TimeoutInMillis: 10000
+
+  RequestsIntegration:
+    Type: AWS::ApiGatewayV2::Integration
+    Properties:
+      ApiId: !Ref HttpApi
+      IntegrationType: AWS_PROXY
+      IntegrationUri: !GetAtt RequestsFunction.Arn
+      PayloadFormatVersion: '2.0'
+      TimeoutInMillis: 10000
+
+  ResponsesIntegration:
+    Type: AWS::ApiGatewayV2::Integration
+    Properties:
+      ApiId: !Ref HttpApi
+      IntegrationType: AWS_PROXY
+      IntegrationUri: !GetAtt ResponsesFunction.Arn
+      PayloadFormatVersion: '2.0'
+      TimeoutInMillis: 15000
+
+  CostsIntegration:
+    Type: AWS::ApiGatewayV2::Integration
+    Properties:
+      ApiId: !Ref HttpApi
+      IntegrationType: AWS_PROXY
+      IntegrationUri: !GetAtt CostsFunction.Arn
+      PayloadFormatVersion: '2.0'
+      TimeoutInMillis: 10000
+
+  JweAuthorizer:
+    Type: AWS::ApiGatewayV2::Authorizer
+    Properties:
+      ApiId: !Ref HttpApi
+      Name: jwe
+      AuthorizerType: REQUEST
+      AuthorizerPayloadFormatVersion: '2.0'
+      EnableSimpleResponses: true
+      IdentitySource: [$request.header.Authorization]
+      AuthorizerResultTtlInSeconds: !Ref AuthorizerCacheSeconds
+      AuthorizerUri: !Sub arn:${AWS::Partition}:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${AuthorizerFunction.Arn}/invocations
+
+  ProvidersRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: GET /api/auth/providers
+      Target: !Sub integrations/${AuthIntegration}
+  RegisterRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: POST /api/auth/register
+      Target: !Sub integrations/${AuthIntegration}
+  ConfirmRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: POST /api/auth/confirm
+      Target: !Sub integrations/${AuthIntegration}
+  ResendRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: POST /api/auth/resend
+      Target: !Sub integrations/${AuthIntegration}
+  LoginRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: POST /api/auth/login
+      Target: !Sub integrations/${AuthIntegration}
+  ForgotRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: POST /api/auth/forgot
+      Target: !Sub integrations/${AuthIntegration}
+  ResetRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: POST /api/auth/reset
+      Target: !Sub integrations/${AuthIntegration}
+  MfaChallengeRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: POST /api/auth/mfa/challenge
+      Target: !Sub integrations/${AuthIntegration}
+  MfaSetupRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: POST /api/auth/mfa/setup
+      Target: !Sub integrations/${AuthIntegration}
+  MfaVerifyRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: POST /api/auth/mfa/verify
+      Target: !Sub integrations/${AuthIntegration}
+  MfaDisableRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: POST /api/auth/mfa/disable
+      Target: !Sub integrations/${AuthIntegration}
+  DeleteAccountRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: POST /api/auth/account/delete
+      Target: !Sub integrations/${AuthIntegration}
+  RefreshRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: POST /api/auth/refresh
+      Target: !Sub integrations/${AuthIntegration}
+  LogoutRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: POST /api/auth/logout
+      Target: !Sub integrations/${AuthIntegration}
+  SocialRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: GET /api/auth/social/{provider}
+      Target: !Sub integrations/${AuthIntegration}
+  CallbackRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: GET /api/auth/callback
+      Target: !Sub integrations/${AuthIntegration}
+
+  GetProfileRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: GET /api/profile
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${ProfileIntegration}
+  GetMeRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: GET /api/me
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${ProfileIntegration}
+  PatchProfileRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: PATCH /api/profile
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${ProfileIntegration}
+  # Public: the feature flags on for everyone (docs/design/feature-flags.md §5).
+  # No authorizer; the stage's default throttle.
+  FeaturesRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: GET /api/features
+      Target: !Sub integrations/${ProfileIntegration}
+
+  # Researcher applications, applicant routes (docs/design/researcher-applications.md §5).
+  ResearcherGetRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: GET /api/researcher/application
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${ResearcherIntegration}
+  ResearcherSubmitRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: POST /api/researcher/application
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${ResearcherIntegration}
+  ResearcherResubmitRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: PUT /api/researcher/application
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${ResearcherIntegration}
+  ResearcherWithdrawRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: POST /api/researcher/application/withdraw
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${ResearcherIntegration}
+
+  # Researcher applications, review routes (§5): researchers:review, in the route map and in code.
+  ResearcherQueueRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: GET /api/researcher-applications
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${ResearcherIntegration}
+  ResearcherDetailRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: GET /api/researcher-applications/{id}
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${ResearcherIntegration}
+  ResearcherDecisionRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: POST /api/researcher-applications/{id}/decision
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${ResearcherIntegration}
+  ResearcherEmailPreviewRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: POST /api/researcher-applications/{id}/email-preview
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${ResearcherIntegration}
+  ResearcherResubmissionRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: PUT /api/researcher-applications/{id}/resubmission
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${ResearcherIntegration}
+
+  # Admin API (docs/design/authorization.md §9): the authorizer, plus admin in code.
+  AdminListPermissionsRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: GET /api/admin/permissions
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${AdminIntegration}
+  AdminCreatePermissionRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: POST /api/admin/permissions
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${AdminIntegration}
+  AdminDescribePermissionRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: PATCH /api/admin/permissions/{name}
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${AdminIntegration}
+  AdminRetirePermissionRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: DELETE /api/admin/permissions/{name}
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${AdminIntegration}
+  AdminListRolesRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: GET /api/admin/roles
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${AdminIntegration}
+  AdminCreateRoleRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: POST /api/admin/roles
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${AdminIntegration}
+  AdminDescribeRoleRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: PATCH /api/admin/roles/{role}
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${AdminIntegration}
+  AdminDeleteRoleRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: DELETE /api/admin/roles/{role}
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${AdminIntegration}
+  AdminSetRolePermissionsRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: PUT /api/admin/roles/{role}/permissions
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${AdminIntegration}
+  AdminSetRoleExclusionsRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: PUT /api/admin/roles/{role}/exclusions
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${AdminIntegration}
+  AdminSetDefaultsRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: PUT /api/admin/defaults
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${AdminIntegration}
+  AdminListRoutesRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: GET /api/admin/routes
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${AdminIntegration}
+  AdminSetRoutePermissionsRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: PUT /api/admin/routes/{routeKey}
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${AdminIntegration}
+  AdminSearchUsersRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: GET /api/admin/users
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${AdminIntegration}
+  AdminUserDetailRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: GET /api/admin/users/{sub}
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${AdminIntegration}
+  AdminSetUserRolesRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: PUT /api/admin/users/{sub}/roles
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${AdminIntegration}
+  AdminSetUserPermissionsRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: PUT /api/admin/users/{sub}/permissions
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${AdminIntegration}
+  AdminRevokeUserRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: POST /api/admin/users/{sub}/revoke
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${AdminIntegration}
+  AdminSignOutUserRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: POST /api/admin/users/{sub}/signout
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${AdminIntegration}
+  AdminAuditRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: GET /api/admin/audit
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${AdminIntegration}
+  # Feature flag states (docs/design/feature-flags.md §6).
+  AdminListFeaturesRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: GET /api/admin/features
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${AdminIntegration}
+  AdminSetFeatureRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: PUT /api/admin/features/{name}
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${AdminIntegration}
+  AdminDeleteFeatureRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: DELETE /api/admin/features/{name}
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${AdminIntegration}
+
+  UsageViewRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: POST /api/usage/view
+      Target: !Sub integrations/${UsageCollectIntegration}
+  UsageCountersRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: GET /api/usage/counters
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${UsageReadIntegration}
+  UsageLambdaRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: GET /api/usage/lambda
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${UsageReadIntegration}
+
+  # Contact form (docs/design/contact-inbox.md §4): public (anyone, signed out) and signed in.
+  ContactRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: POST /api/contact
+      Target: !Sub integrations/${InboxIntegration}
+  ContactSignedInRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: POST /api/contact/me
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${InboxIntegration}
+  # Admin Inbox (§4): inbox:manage in the route map and in code; the admin floor adds admin and MFA.
+  InboxListRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: GET /api/admin/inbox
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${InboxIntegration}
+  InboxCountRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: GET /api/admin/inbox/count
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${InboxIntegration}
+  InboxGetRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: GET /api/admin/inbox/{id}
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${InboxIntegration}
+  InboxUpdateRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: PUT /api/admin/inbox/{id}
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${InboxIntegration}
+  InboxReplyRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: POST /api/admin/inbox/{id}/replies
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${InboxIntegration}
+  InboxIssueRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: PUT /api/admin/inbox/{id}/issue
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${InboxIntegration}
+
+  # Observers' equipment (docs/design/equipment.md §7): observer, in the route map and in code.
+  EquipmentGetRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: GET /api/equipment
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${EquipmentIntegration}
+  EquipmentItemCreateRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: POST /api/equipment/items/{id}
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${EquipmentIntegration}
+  EquipmentItemUpdateRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: PUT /api/equipment/items/{id}
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${EquipmentIntegration}
+  EquipmentItemDeleteRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: DELETE /api/equipment/items/{id}
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${EquipmentIntegration}
+  EquipmentTrainCreateRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: POST /api/equipment/trains/{id}
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${EquipmentIntegration}
+  EquipmentTrainUpdateRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: PUT /api/equipment/trains/{id}
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${EquipmentIntegration}
+  EquipmentTrainDeleteRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: DELETE /api/equipment/trains/{id}
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${EquipmentIntegration}
+  EquipmentSiteCreateRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: POST /api/equipment/sites/{id}
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${EquipmentIntegration}
+  EquipmentSiteUpdateRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: PUT /api/equipment/sites/{id}
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${EquipmentIntegration}
+  EquipmentSiteDeleteRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: DELETE /api/equipment/sites/{id}
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${EquipmentIntegration}
+  EquipmentProfileRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: PUT /api/equipment/profile
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${EquipmentIntegration}
+
+  # Science requests, researcher routes (docs/design/science-requests.md §3.6, §9):
+  # requests:create, in the route map and in code; the owner is checked in code.
+  RequestsMineRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: GET /api/requests/mine
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${RequestsIntegration}
+  RequestsCreateRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: POST /api/requests
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${RequestsIntegration}
+  RequestsGetRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: GET /api/requests/{id}
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${RequestsIntegration}
+  RequestsUpdateRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: PUT /api/requests/{id}
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${RequestsIntegration}
+  RequestsDeleteRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: DELETE /api/requests/{id}
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${RequestsIntegration}
+  RequestsPublishRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: POST /api/requests/{id}/publish
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${RequestsIntegration}
+  RequestsCloseRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: POST /api/requests/{id}/close
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${RequestsIntegration}
+  RequestsCancelRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: POST /api/requests/{id}/cancel
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${RequestsIntegration}
+  RequestsCommitmentsListRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: GET /api/requests/{id}/commitments
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${RequestsIntegration}
+  # Observers (docs/design/science-requests.md §6, §7; T-064): observer in the route map and
+  # in code. GET /api/requests/{id} above serves observers too (authenticated in the route map;
+  # the owner or observer is decided in code). Researcher details only to a matching observer.
+  RequestsSearchRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: GET /api/requests/search
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${RequestsIntegration}
+  RequestsCommittedRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: GET /api/requests/committed
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${RequestsIntegration}
+  RequestsCommitRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: POST /api/requests/{id}/commitments
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${RequestsIntegration}
+  RequestsCommitChangeRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: PUT /api/requests/{id}/commitments
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${RequestsIntegration}
+  RequestsCommitWithdrawRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: POST /api/requests/{id}/commitments/withdraw
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${RequestsIntegration}
+  RequestsResearcherRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: GET /api/requests/{id}/researcher
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${RequestsIntegration}
+  # Moderation: admin (every /api/admin route) in the route map; requests:moderate and admin in code.
+  RequestsModerationListRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: GET /api/admin/requests
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${RequestsIntegration}
+  RequestsUnpublishRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: POST /api/admin/requests/{id}/unpublish
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${RequestsIntegration}
+
+  # Responses to science requests (docs/design/request-responses.md section 10; T-072), behind the
+  # responses flag: observer routes need `observer` (the caller's own commitment and response, in
+  # code); the request owner's need `requests:create`; GET /api/responses/{id} serves both
+  # (`authenticated`, decided in code); removal needs `requests:moderate`.
+  ResponsesCreateRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: POST /api/requests/{id}/responses
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${ResponsesIntegration}
+  ResponsesMineRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: GET /api/responses/mine
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${ResponsesIntegration}
+  ResponsesGetRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: GET /api/responses/{id}
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${ResponsesIntegration}
+  ResponsesUpdateRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: PUT /api/responses/{id}
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${ResponsesIntegration}
+  ResponsesDeleteRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: DELETE /api/responses/{id}
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${ResponsesIntegration}
+  ResponsesLicenseRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: POST /api/responses/{id}/license
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${ResponsesIntegration}
+  ResponsesUploadRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: POST /api/responses/{id}/uploads
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${ResponsesIntegration}
+  ResponsesPartsRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: POST /api/responses/{id}/uploads/{uid}/parts
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${ResponsesIntegration}
+  ResponsesListPartsRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: GET /api/responses/{id}/uploads/{uid}/parts
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${ResponsesIntegration}
+  ResponsesCompleteRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: POST /api/responses/{id}/uploads/{uid}/complete
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${ResponsesIntegration}
+  ResponsesAbortRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: DELETE /api/responses/{id}/uploads/{uid}
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${ResponsesIntegration}
+  ResponsesFileDeleteRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: DELETE /api/responses/{id}/files/{fid}
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${ResponsesIntegration}
+  ResponsesSubmitRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: POST /api/responses/{id}/submit
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${ResponsesIntegration}
+  ResponsesForRequestRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: GET /api/requests/{id}/responses
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${ResponsesIntegration}
+  ResponsesReceivedRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: POST /api/responses/{id}/received
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${ResponsesIntegration}
+  ResponsesRemoveRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: POST /api/responses/{id}/remove
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${ResponsesIntegration}
+
+  # Platform costs (docs/design/platform-costs.md section 5): any signed-in user, behind the costs flag.
+  CostsRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: GET /api/costs
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${CostsIntegration}
+
+  AdminInvokePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref AdminFunction
+      Action: lambda:InvokeFunction
+      Principal: apigateway.amazonaws.com
+      SourceAccount: !Ref AWS::AccountId
+      SourceArn: !Sub arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${HttpApi}/*
+
+  UsageCollectInvokePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref UsageCollectFunction
+      Action: lambda:InvokeFunction
+      Principal: apigateway.amazonaws.com
+      SourceAccount: !Ref AWS::AccountId
+      SourceArn: !Sub arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${HttpApi}/*
+
+  UsageReadInvokePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref UsageReadFunction
+      Action: lambda:InvokeFunction
+      Principal: apigateway.amazonaws.com
+      SourceAccount: !Ref AWS::AccountId
+      SourceArn: !Sub arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${HttpApi}/*
+
+  ResearcherInvokePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref ResearcherFunction
+      Action: lambda:InvokeFunction
+      Principal: apigateway.amazonaws.com
+      SourceAccount: !Ref AWS::AccountId
+      SourceArn: !Sub arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${HttpApi}/*
+
+  InboxInvokePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref InboxFunction
+      Action: lambda:InvokeFunction
+      Principal: apigateway.amazonaws.com
+      SourceAccount: !Ref AWS::AccountId
+      SourceArn: !Sub arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${HttpApi}/*
+
+  EquipmentInvokePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref EquipmentFunction
+      Action: lambda:InvokeFunction
+      Principal: apigateway.amazonaws.com
+      SourceAccount: !Ref AWS::AccountId
+      SourceArn: !Sub arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${HttpApi}/*
+
+  RequestsInvokePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref RequestsFunction
+      Action: lambda:InvokeFunction
+      Principal: apigateway.amazonaws.com
+      SourceAccount: !Ref AWS::AccountId
+      SourceArn: !Sub arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${HttpApi}/*
+
+  # The daily expiry schedule (the costs schedule has its own permission, above).
+  RequestsScheduleInvokePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref RequestsFunction
+      Action: lambda:InvokeFunction
+      Principal: events.amazonaws.com
+      SourceAccount: !Ref AWS::AccountId
+      SourceArn: !GetAtt RequestsExpirySchedule.Arn
+
+  ResponsesInvokePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref ResponsesFunction
+      Action: lambda:InvokeFunction
+      Principal: apigateway.amazonaws.com
+      SourceAccount: !Ref AWS::AccountId
+      SourceArn: !Sub arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${HttpApi}/*
+
+  CostsInvokePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref CostsFunction
+      Action: lambda:InvokeFunction
+      Principal: apigateway.amazonaws.com
+      SourceAccount: !Ref AWS::AccountId
+      SourceArn: !Sub arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${HttpApi}/*
+
+  # The daily costs schedule; the fetch function has no API Gateway permission.
+  CostsFetchScheduleInvokePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref CostsFetchFunction
+      Action: lambda:InvokeFunction
+      Principal: events.amazonaws.com
+      SourceAccount: !Ref AWS::AccountId
+      SourceArn: !GetAtt CostsFetchSchedule.Arn
+
+  # The daily retention sweep.
+  ResponsesSweepInvokePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref ResponsesSweepFunction
+      Action: lambda:InvokeFunction
+      Principal: events.amazonaws.com
+      SourceAccount: !Ref AWS::AccountId
+      SourceArn: !GetAtt ResponsesSweepSchedule.Arn
+
+  # The observations bucket's event notification (inspection on arrival), and nothing else on S3.
+  ObservationInspectInvokePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref ObservationInspectFunction
+      Action: lambda:InvokeFunction
+      Principal: s3.amazonaws.com
+      SourceAccount: !Ref AWS::AccountId
+      SourceArn: !Sub arn:${AWS::Partition}:s3:::observatorygrid-observations-${AWS::AccountId}-${AWS::Region}
+
+  AuthInvokePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref AuthFunction
+      Action: lambda:InvokeFunction
+      Principal: apigateway.amazonaws.com
+      SourceAccount: !Ref AWS::AccountId
+      SourceArn: !Sub arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${HttpApi}/*
+
+  ProfileInvokePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref ProfileFunction
+      Action: lambda:InvokeFunction
+      Principal: apigateway.amazonaws.com
+      SourceAccount: !Ref AWS::AccountId
+      SourceArn: !Sub arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${HttpApi}/*
+
+  AuthorizerInvokePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref AuthorizerFunction
+      Action: lambda:InvokeFunction
+      Principal: apigateway.amazonaws.com
+      SourceAccount: !Ref AWS::AccountId
+      SourceArn: !Sub arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${HttpApi}/authorizers/${JweAuthorizer}
+
+Outputs:
+  ApiOriginDomainName:
+    Description: Pass to the hosting stack as ApiOriginDomainName.
+    Value: !Sub ${HttpApi}.execute-api.${AWS::Region}.${AWS::URLSuffix}
+  ProfileTableName:
+    Value: !Ref ProfileTable
+  AuthTableName:
+    Value: !Ref AuthTable
+  UsageTableName:
+    Value: !Ref UsageTable
+  AuthzTableName:
+    Value: !Ref AuthzTable
+  ApplicationsTableName:
+    Value: !Ref ApplicationsTable
+  InboxTableName:
+    Value: !Ref InboxTable
+  EquipmentTableName:
+    Value: !Ref EquipmentTable
+  RequestsTableName:
+    Value: !Ref RequestsTable
+  CostsTableName:
+    Value: !Ref CostsTable
+  CostsFetchFunctionName:
+    Description: Invoke by hand after deploying (deploy.py costs-fetch).
+    Value: !Ref CostsFetchFunction
+  ResponsesTableName:
+    Value: !Ref ResponsesTable
+  ObservationsBucketName:
+    Value: !Ref ObservationsBucket

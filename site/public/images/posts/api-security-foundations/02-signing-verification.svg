@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="760" height="485" viewBox="0 0 760 485" role="img">
+<defs><marker id="arrow" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0 0 L8 4 L0 8 Z" fill="#526174"/></marker></defs>
+<rect width="760" height="485" rx="12" fill="#ffffff"/>
+<rect x="25" y="18" width="710" height="218" rx="9" fill="none" stroke="#a0aec0" stroke-width="1.5" stroke-dasharray="6 5"/>
+<text x="39" y="42" font-family="Arial, Helvetica, sans-serif" font-size="13" text-anchor="start" font-weight="600" fill="#526174">TOKEN ISSUER</text>
+<rect x="25" y="310" width="710" height="156" rx="9" fill="none" stroke="#a0aec0" stroke-width="1.5" stroke-dasharray="6 5"/>
+<text x="39" y="334" font-family="Arial, Helvetica, sans-serif" font-size="13" text-anchor="start" font-weight="600" fill="#526174">RESOURCE SERVER</text>
+<rect x="48" y="60" width="305" height="60" rx="8" fill="#e9f1fb" stroke="#4075ab" stroke-width="1.8"/>
+<text x="200.5" y="96.0" font-family="Arial, Helvetica, sans-serif" font-size="17" text-anchor="middle" font-weight="600" fill="#233247">Encoded header + payload</text>
+<rect x="407" y="60" width="305" height="60" rx="8" fill="#fff5e5" stroke="#b77926" stroke-width="1.8"/>
+<text x="559.5" y="96.0" font-family="Arial, Helvetica, sans-serif" font-size="17" text-anchor="middle" font-weight="600" fill="#233247">Private signing key</text>
+<rect x="250" y="160" width="260" height="54" rx="8" fill="#f1edff" stroke="#7555ba" stroke-width="1.8"/>
+<text x="380.0" y="193.0" font-family="Arial, Helvetica, sans-serif" font-size="17" text-anchor="middle" font-weight="600" fill="#233247">RS256 signing</text>
+<path d="M200 120 L200 140 L310 140 L310 160" fill="none" stroke="#526174" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<path d="M560 120 L560 140 L450 140 L450 160" fill="none" stroke="#526174" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<rect x="250" y="252" width="260" height="42" rx="8" fill="#e7f5ef" stroke="#25876a" stroke-width="1.8"/>
+<text x="380.0" y="279.0" font-family="Arial, Helvetica, sans-serif" font-size="17" text-anchor="middle" font-weight="600" fill="#233247">Signed JWT</text>
+<path d="M380 214 L380 252" fill="none" stroke="#526174" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<rect x="48" y="365" width="305" height="68" rx="8" fill="#f1edff" stroke="#7555ba" stroke-width="1.8"/>
+<text x="200.5" y="405.0" font-family="Arial, Helvetica, sans-serif" font-size="17" text-anchor="middle" font-weight="600" fill="#233247">Signature verification</text>
+<rect x="407" y="365" width="305" height="68" rx="8" fill="#e9f1fb" stroke="#4075ab" stroke-width="1.8"/>
+<text x="559.5" y="405.0" font-family="Arial, Helvetica, sans-serif" font-size="17" text-anchor="middle" font-weight="600" fill="#233247">Public verification key</text>
+<path d="M380 294 L380 344 L200 344 L200 365" fill="none" stroke="#526174" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<path d="M407 399 L353 399" fill="none" stroke="#526174" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#arrow)"/>
+</svg>

@@ -1,0 +1,41 @@
+---
+id: T-101
+title: UI: quality flags, calibration completeness and request-fit report
+milestone: M11 Frame analysis
+status: todo
+depends: [T-100, T-084]
+size: M
+model: sonnet
+human_input: none
+---
+# T-101: UI: quality flags, calibration completeness and request-fit report
+
+## Goal
+Observer and researcher see quality flags in the results table, a calibration panel and the request-fit checklist.
+
+## Background
+Design: `docs/design/frame-analysis.md` §3.3–§3.5, §7. UI: `docs/design/ui.md`; keyboard rules `docs/design/help.md` §5.
+
+## Scope
+1. Flag badges and a filter ("hide flagged frames") in the results table; master/stacked and CFA markers.
+2. Calibration panel per science group with fixes.
+3. Request-fit checklist with coverage bars per window and the gaps listed in text too.
+4. Tests: rendering, filter, accessible text for the coverage bars, tab order.
+
+## Out of scope
+- Light curves (T-105).
+
+## Acceptance criteria
+- [ ] Scope 1–4.
+- [ ] `tools/ci.sh` passes.
+
+## Verify
+```bash
+npm --prefix site test
+tools/ci.sh
+```
+
+## Follow-ups
+-
+
+## Progress log

@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="760" height="220" viewBox="0 0 760 220" role="img">
+<defs><marker id="arrow" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0 0 L8 4 L0 8 Z" fill="#526174"/></marker></defs>
+<rect width="760" height="220" rx="12" fill="#ffffff"/>
+<text x="35" y="26" font-family="Arial, Helvetica, sans-serif" font-size="15" text-anchor="start" font-weight="400" fill="#233247">Token issued</text>
+<text x="217.5" y="52" font-family="Arial, Helvetica, sans-serif" font-size="15" text-anchor="start" font-weight="400" fill="#233247">Account disabled</text>
+<text x="725" y="26" font-family="Arial, Helvetica, sans-serif" font-size="15" text-anchor="end" font-weight="400" fill="#233247">Token expires</text>
+<path d="M35 34 L35 75" fill="none" stroke="#526174" stroke-width="1.8" stroke-linejoin="round"/>
+<path d="M207.5 58 L207.5 75" fill="none" stroke="#526174" stroke-width="1.8" stroke-linejoin="round"/>
+<path d="M725 34 L725 75" fill="none" stroke="#526174" stroke-width="1.8" stroke-linejoin="round"/>
+<rect x="35" y="75" width="172.5" height="46" rx="4" fill="#25876a"/><rect x="207.5" y="75" width="517.5" height="46" rx="4" fill="#b77926"/>
+<text x="466.25" y="104" font-family="Arial, Helvetica, sans-serif" font-size="18" text-anchor="middle" font-weight="600" fill="#fff">45 minutes</text>
+<path d="M35.0 122 L35.0 133" fill="none" stroke="#526174" stroke-width="1.8" stroke-linejoin="round"/>
+<text x="35.0" y="153" font-family="Arial, Helvetica, sans-serif" font-size="14" text-anchor="middle" font-weight="400" fill="#233247">10:00</text>
+<path d="M207.5 122 L207.5 133" fill="none" stroke="#526174" stroke-width="1.8" stroke-linejoin="round"/>
+<text x="207.5" y="153" font-family="Arial, Helvetica, sans-serif" font-size="14" text-anchor="middle" font-weight="400" fill="#233247">10:15</text>
+<path d="M380.0 122 L380.0 133" fill="none" stroke="#526174" stroke-width="1.8" stroke-linejoin="round"/>
+<text x="380.0" y="153" font-family="Arial, Helvetica, sans-serif" font-size="14" text-anchor="middle" font-weight="400" fill="#233247">10:30</text>
+<path d="M552.5 122 L552.5 133" fill="none" stroke="#526174" stroke-width="1.8" stroke-linejoin="round"/>
+<text x="552.5" y="153" font-family="Arial, Helvetica, sans-serif" font-size="14" text-anchor="middle" font-weight="400" fill="#233247">10:45</text>
+<path d="M725.0 122 L725.0 133" fill="none" stroke="#526174" stroke-width="1.8" stroke-linejoin="round"/>
+<text x="725.0" y="153" font-family="Arial, Helvetica, sans-serif" font-size="14" text-anchor="middle" font-weight="400" fill="#233247">11:00</text>
+<path d="M207.5 169 L207.5 181 L725 181 L725 169" fill="none" stroke="#526174" stroke-width="1.8" stroke-linejoin="round"/>
+<text x="466.25" y="204" font-family="Arial, Helvetica, sans-serif" font-size="15" text-anchor="middle" font-weight="400" fill="#233247">Potential residual credential validity</text>
+</svg>

@@ -1,0 +1,119 @@
+/* Sign-in, registration, profile, MFA, account deletion and the researcher application form. */
+
+/* ------------------------------------------------------------ Sign-in and registration */
+
+.social {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.social .button {
+  border-color: var(--border);
+  background: var(--code-bg);
+  color: var(--heading);
+}
+
+.social .button:hover {
+  background: var(--hover-bg);
+}
+
+.divider {
+  display: flex;
+  gap: var(--space-3);
+  align-items: center;
+  margin: var(--space-3) 0 0;
+  color: var(--text-muted);
+  font-size: var(--font-sm);
+}
+
+.divider::before,
+.divider::after {
+  content: '';
+  flex: 1;
+  border-top: 1px solid var(--border);
+}
+
+.switch {
+  margin-top: var(--space-5);
+}
+
+.legal-notice {
+  margin-top: var(--space-4);
+}
+
+/* ------------------------------------------------------------ Profile and MFA */
+
+.auth-page {
+  max-width: var(--form-w);
+}
+
+.profile-head {
+  display: flex;
+  gap: var(--space-4);
+  align-items: center;
+  margin-bottom: var(--space-5);
+}
+
+.profile-head > .button {
+  margin-inline-start: auto;
+}
+
+.profile-head h1 {
+  margin: 0;
+}
+
+.profile-head p {
+  margin: var(--space-1) 0 0;
+}
+
+.qr {
+  display: block;
+  padding: var(--space-2);
+  border-radius: var(--radius);
+  background: #fff;
+}
+
+/* The researcher status line below is still a legacy panel; the profile's gap comes from its Stack. */
+.profile-page .panel {
+  margin-bottom: 0;
+}
+
+.secret {
+  color: var(--heading);
+  letter-spacing: 0.05em;
+  word-break: break-all;
+}
+
+/* ------------------------------------------------------------ Researcher application (/researcher) */
+
+.choice-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(15rem, 1fr));
+  gap: var(--space-1) var(--space-4);
+}
+
+.count {
+  align-self: flex-end;
+}
+
+/* ------------------------------------------------------------ Contact form (T-110) */
+
+/* The honeypot field: off-screen, so people and assistive technology never meet it; bots fill it in. */
+.hp-field {
+  position: absolute;
+  left: -10000px;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+}
+
+.contact-preview {
+  margin: 0;
+  padding: var(--space-3);
+  border: 1px solid var(--border);
+  background: var(--code-bg);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: var(--font-sm);
+}

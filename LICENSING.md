@@ -12,7 +12,7 @@ This includes application code, website templates and components, infrastructure
 
 Unless otherwise noted, original articles, guides, and documentation authored for Observatory Grid are licensed under the **Creative Commons Attribution 4.0 International License (CC BY 4.0)**.
 
-This includes original written content under `site/src/src/content/`.
+This includes original written content under `site/src/posts/`.
 
 The license permits copying, redistribution, and adaptation, including commercial use, subject to its attribution and other conditions.
 
@@ -35,6 +35,15 @@ Rights to those materials will be defined separately, taking into account the or
 ## Third-party material
 
 Third-party software, fonts, themes, images, and other materials retain their original licenses. Nothing in this policy supersedes those licenses.
+
+### Gaia DR3 data
+
+`analysis/test/fixtures/gaia_dr3_m67.csv` (500 stars around M67: ra, dec, G; the query is in `analysis/THIRD-PARTY.md`) and ASTAP's D50 star database installed in the frame-analysis image (never committed) are Gaia DR3 data. Credit: **"ESA/Gaia/DPAC"**. As found on 2026-12-09:
+
+- The Gaia DR3 documentation (and ASTAP's database readme): "The Gaia data are open and free to use, provided credit is given to 'ESA/Gaia/DPAC'."
+- The Gaia license page (https://www.cosmos.esa.int/web/gaia-users/license): "Gaia data are distributed under the CC BY-NC 3.0 IGO license." ESA's archive terms (https://www.cosmos.esa.int/web/esdc/terms-and-conditions): "Prior to any commercial use by the User of any Data or Data Product, including any use or application that directly or indirectly generates a financial gain, a detailed request for authorisation/licence shall be made by the User by sending email to data.licences@esa.int."
+
+These files are not covered by this repository's Apache-2.0 or CC BY 4.0 licenses. They are admitted for non-commercial use by the human's decision of 2026-12-09 (CLAUDE.md rule 1, `docs/design/frame-analysis.md` §5). ESA's written authorisation was requested on 2026-12-09 and must be recorded in `analysis/THIRD-PARTY.md` before ObservatoryGrid charges for anything.
 
 ## Exceptions
 

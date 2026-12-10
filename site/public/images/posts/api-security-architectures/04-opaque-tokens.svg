@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="760" height="475" viewBox="0 0 760 475" role="img">
+<defs><marker id="arrow" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0 0 L8 4 L0 8 Z" fill="#526174"/></marker></defs>
+<rect width="760" height="475" rx="12" fill="#ffffff"/>
+<rect x="25" y="22" width="235" height="58" rx="8" fill="#f1f5f9" stroke="#64748b" stroke-width="1.8"/>
+<text x="142.5" y="57.0" font-family="Arial, Helvetica, sans-serif" font-size="17" text-anchor="middle" font-weight="600" fill="#233247">Client</text>
+<rect x="500" y="22" width="235" height="58" rx="8" fill="#fff5e5" stroke="#b77926" stroke-width="1.8"/>
+<text x="617.5" y="57.0" font-family="Arial, Helvetica, sans-serif" font-size="17" text-anchor="middle" font-weight="600" fill="#233247">Cognito</text>
+<rect x="325" y="116" width="410" height="60" rx="8" fill="#f1edff" stroke="#7555ba" stroke-width="1.8"/>
+<text x="530.0" y="152.0" font-family="Arial, Helvetica, sans-serif" font-size="17" text-anchor="middle" font-weight="600" fill="#233247">Application token service</text>
+<path d="M260 40 L500 40" fill="none" stroke="#526174" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<text x="380" y="30" font-family="Arial, Helvetica, sans-serif" font-size="14" text-anchor="middle" font-weight="400" fill="#233247">User authentication</text>
+<path d="M618 80 L618 116" fill="none" stroke="#526174" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<text x="680" y="104" font-family="Arial, Helvetica, sans-serif" font-size="14" text-anchor="middle" font-weight="400" fill="#233247">Signed JWT</text>
+<path d="M260 63 L290 63 L290 130 L325 130" fill="none" stroke="#526174" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<text x="208" y="111" font-family="Arial, Helvetica, sans-serif" font-size="14" text-anchor="middle" font-weight="400" fill="#233247">Code / exchange</text>
+<path d="M325 160 L170 160 L170 80" fill="none" stroke="#526174" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<text x="235" y="183" font-family="Arial, Helvetica, sans-serif" font-size="14" text-anchor="middle" font-weight="400" fill="#233247">Opaque token</text>
+<rect x="25" y="257" width="420" height="75" rx="8" fill="#f1edff" stroke="#7555ba" stroke-width="1.8"/>
+<text x="235.0" y="290.0" font-family="Arial, Helvetica, sans-serif" font-size="17" text-anchor="middle" font-weight="600" fill="#233247">API Gateway</text>
+<text x="235.0" y="311.0" font-family="Arial, Helvetica, sans-serif" font-size="17" text-anchor="middle" font-weight="400" fill="#233247">Lambda authorizer</text>
+<rect x="500" y="257" width="235" height="75" rx="8" fill="#e9f1fb" stroke="#4075ab" stroke-width="1.8"/>
+<text x="617.5" y="290.0" font-family="Arial, Helvetica, sans-serif" font-size="17" text-anchor="middle" font-weight="600" fill="#233247">DynamoDB</text>
+<text x="617.5" y="311.0" font-family="Arial, Helvetica, sans-serif" font-size="17" text-anchor="middle" font-weight="400" fill="#233247">Session store</text>
+<path d="M75 80 L75 257" fill="none" stroke="#526174" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<text x="150" y="235" font-family="Arial, Helvetica, sans-serif" font-size="14" text-anchor="middle" font-weight="400" fill="#233247">Opaque bearer token</text>
+<path d="M445 278 L500 278" fill="none" stroke="#526174" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<path d="M500 310 L445 310" fill="none" stroke="#526174" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<text x="474" y="248" font-family="Arial, Helvetica, sans-serif" font-size="14" text-anchor="middle" font-weight="400" fill="#233247">Lookup</text>
+<path d="M618 176 L618 257" fill="none" stroke="#526174" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<text x="685" y="215" font-family="Arial, Helvetica, sans-serif" font-size="14" text-anchor="middle" font-weight="400" fill="#233247">Create session</text>
+<rect x="25" y="405" width="420" height="50" rx="8" fill="#e7f5ef" stroke="#25876a" stroke-width="1.8"/>
+<text x="235.0" y="436.0" font-family="Arial, Helvetica, sans-serif" font-size="17" text-anchor="middle" font-weight="600" fill="#233247">Application API</text>
+<path d="M235 332 L235 405" fill="none" stroke="#526174" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<text x="365" y="373" font-family="Arial, Helvetica, sans-serif" font-size="14" text-anchor="middle" font-weight="400" fill="#233247">Current session data</text>
+</svg>

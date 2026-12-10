@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="760" height="480" viewBox="0 0 760 480" role="img">
+<defs><marker id="arrow" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0 0 L8 4 L0 8 Z" fill="#526174"/></marker></defs>
+<rect width="760" height="480" rx="12" fill="#ffffff"/>
+<rect x="30" y="18" width="280" height="58" rx="8" fill="#e7f5ef" stroke="#25876a" stroke-width="1.8"/>
+<text x="170.0" y="53.0" font-family="Arial, Helvetica, sans-serif" font-size="17" text-anchor="middle" font-weight="600" fill="#233247">Signed JWT</text>
+<rect x="450" y="18" width="280" height="58" rx="8" fill="#f1edff" stroke="#7555ba" stroke-width="1.8"/>
+<text x="590.0" y="42.5" font-family="Arial, Helvetica, sans-serif" font-size="17" text-anchor="middle" font-weight="600" fill="#233247">Random content</text>
+<text x="590.0" y="63.5" font-family="Arial, Helvetica, sans-serif" font-size="17" text-anchor="middle" font-weight="400" fill="#233247">encryption key (CEK)</text>
+<rect x="30" y="150" width="280" height="66" rx="8" fill="#e7f5ef" stroke="#25876a" stroke-width="1.8"/>
+<text x="170.0" y="178.5" font-family="Arial, Helvetica, sans-serif" font-size="17" text-anchor="middle" font-weight="600" fill="#233247">AES-256-GCM</text>
+<text x="170.0" y="199.5" font-family="Arial, Helvetica, sans-serif" font-size="17" text-anchor="middle" font-weight="400" fill="#233247">Content encryption</text>
+<rect x="450" y="150" width="280" height="66" rx="8" fill="#e9f1fb" stroke="#4075ab" stroke-width="1.8"/>
+<text x="590.0" y="178.5" font-family="Arial, Helvetica, sans-serif" font-size="17" text-anchor="middle" font-weight="600" fill="#233247">RSA-OAEP-256</text>
+<text x="590.0" y="199.5" font-family="Arial, Helvetica, sans-serif" font-size="17" text-anchor="middle" font-weight="400" fill="#233247">Key encryption</text>
+<rect x="450" y="97" width="280" height="36" rx="8" fill="#fff5e5" stroke="#b77926" stroke-width="1.8"/>
+<text x="590.0" y="121.0" font-family="Arial, Helvetica, sans-serif" font-size="17" text-anchor="middle" font-weight="600" fill="#233247">Recipient public key</text>
+<path d="M170 76 L170 150" fill="none" stroke="#526174" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<path d="M480 76 L340 76 L340 119 L270 119 L270 150" fill="none" stroke="#526174" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<path d="M710 76 L745 76 L745 180 L730 180" fill="none" stroke="#526174" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<path d="M590 133 L590 150" fill="none" stroke="#526174" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<rect x="30" y="267" width="280" height="58" rx="8" fill="#e7f5ef" stroke="#25876a" stroke-width="1.8"/>
+<text x="170.0" y="302.0" font-family="Arial, Helvetica, sans-serif" font-size="17" text-anchor="middle" font-weight="600" fill="#233247">Ciphertext + auth tag</text>
+<rect x="450" y="267" width="280" height="58" rx="8" fill="#e9f1fb" stroke="#4075ab" stroke-width="1.8"/>
+<text x="590.0" y="302.0" font-family="Arial, Helvetica, sans-serif" font-size="17" text-anchor="middle" font-weight="600" fill="#233247">Encrypted CEK</text>
+<path d="M170 216 L170 267" fill="none" stroke="#526174" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<path d="M590 216 L590 267" fill="none" stroke="#526174" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<rect x="245" y="390" width="270" height="62" rx="8" fill="#f1edff" stroke="#7555ba" stroke-width="1.8"/>
+<text x="380.0" y="427.0" font-family="Arial, Helvetica, sans-serif" font-size="17" text-anchor="middle" font-weight="600" fill="#233247">Nested JWT / JWE</text>
+<path d="M170 325 L170 421 L245 421" fill="none" stroke="#526174" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<path d="M590 325 L590 421 L515 421" fill="none" stroke="#526174" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#arrow)"/>
+</svg>

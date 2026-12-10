@@ -1,0 +1,138 @@
+<nav class="toc" aria-label="Contents"><details><summary>Contents</summary><ol><li><a href="#what-each-provider-requires">What Each Provider Requires</a></li><li><a href="#the-one-url-every-provider-needs">The One URL Every Provider Needs</a></li><li><a href="#google">Google</a></li><li><a href="#facebook">Facebook</a></li><li><a href="#apple">Apple</a></li><li><a href="#the-cognito-side">The Cognito Side</a></li><li><a href="#gotchas">Gotchas</a></li><li><a href="#references">References</a></li></ol></details></nav>
+<p>ObservatoryGrid lets people sign in with Google, Facebook, or Apple as well as an email address and password. The <a href="/blog/api-security-observatorygrid#google-facebook-and-apple">architecture article</a> describes how those sign-ins flow through Cognito and the server-side auth function. This is the practical companion: what each provider requires before it will talk to Cognito, and the settings that matter in each console.</p>
+<h2 id="what-each-provider-requires">What Each Provider Requires</h2>
+<p>None of the three requires a registered business, but each has its own cost of entry.</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th></th>
+<th>Google</th>
+<th>Facebook</th>
+<th>Apple</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Account</td>
+<td>Any Google account</td>
+<td>Meta developer account</td>
+<td>Apple Developer Program</td>
+</tr>
+<tr>
+<td>Cost</td>
+<td>Free</td>
+<td>Free</td>
+<td>$99 a year</td>
+</tr>
+<tr>
+<td>Credentials for Cognito</td>
+<td>Client ID and client secret</td>
+<td>App ID and app secret</td>
+<td>Services ID, team ID, key ID, and a <code>.p8</code> private key</td>
+</tr>
+<tr>
+<td>Before the public can sign in</td>
+<td>Publish the OAuth consent screen</td>
+<td>Privacy policy, data deletion instructions, advanced access to <code>public_profile</code> and <code>email</code>, and switching the app to Live</td>
+<td>Nothing further</td>
+</tr>
+<tr>
+<td>Notable catch</td>
+<td>Unpublished apps allow only listed test users</td>
+<td>The consent screen always mentions the profile picture</td>
+<td>An individual membership shows your legal name as the developer</td>
+</tr>
+</tbody>
+</table></div>
+<p>All three expect a privacy policy URL, and Facebook will not let an app go live without one, so it is worth publishing <a href="/privacy">a privacy policy</a> and <a href="/terms">terms of service</a> first.</p>
+<h2 id="the-one-url-every-provider-needs">The One URL Every Provider Needs</h2>
+<p>Every provider redirects back to Cognito, not to the application, at the user pool domain's <code>idpresponse</code> endpoint:</p>
+<pre><code>https://&lt;domain-prefix&gt;.auth.&lt;region&gt;.amazoncognito.com/oauth2/idpresponse
+</code></pre>
+<p>For ObservatoryGrid that is <code>https://observatorygrid.auth.us-east-2.amazoncognito.com/oauth2/idpresponse</code>. Cognito then completes its own <a href="/blog/api-security-foundations#authorization-code-flow-with-pkce">authorization code flow</a> with the application. If the domain prefix ever changes, this URL changes in every console.</p>
+<h2 id="google">Google</h2>
+<p>In the Google Cloud console, create a project, then under <strong>Google Auth Platform</strong>:</p>
+<ol>
+<li>Configure branding (app name, support email, and links to the privacy policy and terms) and set the audience to <strong>External</strong>.</li>
+<li>Create an OAuth client of type <strong>Web application</strong>. Add <code>https://&lt;domain-prefix&gt;.auth.&lt;region&gt;.amazoncognito.com</code> as an authorized JavaScript origin and the <code>idpresponse</code> URL as an authorized redirect URI.</li>
+<li>Publish the app. Until it is published, only test users you list can sign in.</li>
+</ol>
+<p>The scopes Cognito needs (<code>openid</code>, <code>email</code>, and <code>profile</code>) are not sensitive, so they do not require Google's app verification.</p>
+<h2 id="facebook">Facebook</h2>
+<p>In Meta for Developers, create an app with the Facebook Login use case. Ignore the quickstart's JavaScript SDK snippet: Cognito performs the sign-in through redirects, so the page never needs Facebook's script, which would also add Meta's page-view tracking to the site. Under <strong>Facebook Login &rarr; Settings</strong>:</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Setting</th>
+<th>Value</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Client OAuth login and Web OAuth login</td>
+<td>On</td>
+</tr>
+<tr>
+<td>Enforce HTTPS and strict mode for redirect URIs</td>
+<td>On</td>
+</tr>
+<tr>
+<td>Valid OAuth redirect URIs</td>
+<td>The <code>idpresponse</code> URL</td>
+</tr>
+<tr>
+<td>Login with the JavaScript SDK, embedded browser, and devices</td>
+<td>Off</td>
+</tr>
+</tbody>
+</table></div>
+<p>Under <strong>App settings &rarr; Basic</strong>, add <code>amazoncognito.com</code> and the site's domain as app domains, along with the privacy policy, terms, and data deletion instructions URLs and an app icon. The data protection officer section is optional, but once any field in it is filled in, all of them are required, including a postal address.</p>
+<p>A new app has only standard access to <code>public_profile</code>, which lets just the people with a role on the app sign in. Request advanced access to <code>public_profile</code> and <code>email</code> before switching the app to Live.</p>
+<h2 id="apple">Apple</h2>
+<p>Sign in with Apple requires a paid Apple Developer Program membership. In <strong>Certificates, Identifiers &amp; Profiles</strong>:</p>
+<ol>
+<li>Create an <strong>App ID</strong> with the Sign in with Apple capability.</li>
+<li>Create a <strong>Services ID</strong>, which becomes Cognito's client ID. Enable Sign in with Apple on it, with the Cognito domain (<code>&lt;domain-prefix&gt;.auth.&lt;region&gt;.amazoncognito.com</code>) as the domain and the <code>idpresponse</code> URL as the return URL.</li>
+<li>Create a <strong>key</strong> with Sign in with Apple enabled and download the <code>.p8</code> file. It can be downloaded only once.</li>
+</ol>
+<p>Cognito takes the Services ID, the team ID, the key ID, and the private key, and generates Apple's client secret itself. Two Apple behaviors are worth planning for. Apple sends the user's name only on the first authorization, so the application should store it then. And users can hide their address behind a <code>privaterelay.appleid.com</code> relay, which delivers mail only from domains registered under <strong>Sign in with Apple for Email Communication</strong> that pass SPF or DKIM.</p>
+<h2 id="the-cognito-side">The Cognito Side</h2>
+<p>Each provider is an <code>AWS::Cognito::UserPoolIdentityProvider</code> resource. Secrets stay in Secrets Manager and reach Cognito through a dynamic reference, so they never appear in the template or its parameters:</p>
+<pre><code class="language-yaml">FacebookProvider:
+  Type: AWS::Cognito::UserPoolIdentityProvider
+  Condition: HasFacebook
+  Properties:
+    UserPoolId: !Ref UserPool
+    ProviderName: Facebook
+    ProviderType: Facebook
+    ProviderDetails:
+      client_id: !Ref FacebookAppId
+      client_secret: '{{resolve:secretsmanager:observatorygrid/idp/facebook:SecretString:client_secret}}'
+      authorize_scopes: public_profile,email
+    AttributeMapping:
+      email: email
+      given_name: first_name
+      family_name: last_name
+</code></pre>
+<p>The app client must also list the provider in <code>SupportedIdentityProviders</code>, and every mapped attribute must be in the client's write attributes, or federated sign-in fails. In ObservatoryGrid each provider is behind a condition, so turning one on is a matter of storing its secret and redeploying the identity stack:</p>
+<pre><code class="language-sh">aws secretsmanager create-secret --region us-east-2 --name observatorygrid/idp/facebook \
+  --secret-string '{"client_secret":"&lt;app secret&gt;"}'
+
+python3 infrastructure/deploy.py identity --facebook-app-id &lt;app ID&gt;
+</code></pre>
+<p>The auth function reads the enabled providers from the app client at run time and shows a button for each. I originally passed that list to the API stack as a CloudFormation export, but an export cannot change while another stack imports it, which would have blocked enabling any provider after the first deployment.</p>
+<h2 id="gotchas">Gotchas</h2>
+<ul>
+<li><strong>One account per provider.</strong> Cognito creates a separate user for each provider, so the same email address used with Google and with a password produces two accounts. Linking them requires <code>AdminLinkProviderForUser</code> and a deliberate decision about which identity is trusted.</li>
+<li><strong>Minimal attributes.</strong> Request only what you use. ObservatoryGrid maps email and name; Facebook's consent screen still mentions the profile picture because it is part of the basic permission, which the <a href="/privacy">privacy policy</a> now explains.</li>
+<li><strong>Provider multi-factor authentication.</strong> Cognito's MFA applies to password sign-in. Federated users rely on their provider's second factor.</li>
+<li><strong>Test before going live.</strong> Facebook and Google both let people with a role on the app sign in before it is public, which is the time to check the full round trip.</li>
+</ul>
+<h2 id="references">References</h2>
+<ul>
+<li><a href="https://docs.aws.amazon.com/cognito/latest/developerguide/cognito-user-pools-social-idp.html">Amazon Cognito: Using social identity providers with a user pool</a></li>
+<li><a href="https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-cognito-userpoolidentityprovider.html">AWS::Cognito::UserPoolIdentityProvider</a></li>
+<li><a href="https://developers.google.com/identity/protocols/oauth2/web-server">Google: Using OAuth 2.0 for web server applications</a></li>
+<li><a href="https://developers.facebook.com/docs/facebook-login/guides/advanced/manual-flow">Meta: Manually build a login flow</a></li>
+<li><a href="https://developer.apple.com/sign-in-with-apple/get-started/">Apple: Sign in with Apple</a></li>
+</ul>

@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: Apache-2.0
+# Gitleaks configuration for tools/scan-secrets.sh (tools/ci.sh `secrets` step).
+# Gitleaks' default rules, unchanged. Allow-list entries are only for known fake values in test
+# fixtures, one per value, each with a comment saying why it is safe. There are none yet: the tree
+# and the full git history scanned clean when this was added (T-053).
+title = "ObservatoryGrid"
+
+[extend]
+useDefault = true
+
+# Example of an entry (keep the reason comment):
+# [[allowlists]]
+# description = "fake key in api/test/fixtures/x.ts: <why it is fake>"
+# regexTarget = "match"
+# regexes = ['''<exact fake value>''']
+# paths = ['''(^|/)api/test/fixtures/x\.ts$''']  # files are reported by their real path

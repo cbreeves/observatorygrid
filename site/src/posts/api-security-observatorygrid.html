@@ -1,0 +1,303 @@
+<nav class="toc" aria-label="Contents"><details><summary>Contents</summary><ol><li><a href="#requirements">Requirements</a></li><li><a href="#the-selected-architecture">The Selected Architecture</a></li><li><a href="#request-paths">Request Paths</a></li><li><a href="#email-and-consent">Email and Consent</a></li><li><a href="#infrastructure">Infrastructure</a></li><li><a href="#trade-offs-and-open-items">Trade-offs and Open Items</a></li><li><a href="#conclusion">Conclusion</a></li><li><a href="#references">References</a></li></ol></details></nav>
+<p>In the <a href="/blog/api-security-foundations">first article in this series</a>, I examined JSON Web Tokens, OAuth 2.0, OpenID Connect, and what Amazon Cognito and API Gateway provide natively. In the <a href="/blog/api-security-architectures">second</a>, I compared six architectures that address the limitations of stateless token validation, and closed with a set of questions for selecting among them.</p>
+<p>This article applies that analysis to ObservatoryGrid. It records the requirements I established for the first application features (registration, sign-in, and a user profile), the architectural patterns I selected to satisfy them, the resulting AWS design, and the infrastructure that implements it. Where a concept was covered in one of the earlier articles, I link to that discussion rather than repeating it.</p>
+<h2 id="requirements">Requirements</h2>
+<p>The <a href="/blog/api-security-architectures#selecting-an-architecture">selection questions</a> from the previous article are a useful framework, because they force the requirements to be stated independently of the technologies that might satisfy them. For the current stage of ObservatoryGrid, my answers are as follows.</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Question</th>
+<th>ObservatoryGrid requirement</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Credential termination</td>
+<td>Signing out or disabling an account must prevent new credentials from being issued immediately. An access credential that has already been issued may remain usable for up to fifteen minutes.</td>
+</tr>
+<tr>
+<td>Confidentiality</td>
+<td>Token contents should not be readable by browser JavaScript or by intermediary systems, and no Cognito token should be held by the browser at all.</td>
+</tr>
+<tr>
+<td>Authorization consistency</td>
+<td>Profile information and preferences are read from the database on each request. Tokens carry identity, not application permissions.</td>
+</tr>
+<tr>
+<td>Session management</td>
+<td>Users remain signed in for up to thirty days and can end their own sessions. Idle expiration and concurrent session limits are not yet required.</td>
+</tr>
+<tr>
+<td>Client characteristics</td>
+<td>A browser application only. Machine-to-machine clients, such as observatory controllers, will follow later.</td>
+</tr>
+<tr>
+<td>Credential theft</td>
+<td>Short-lived bearer credentials, kept out of persistent browser storage. Sender-constrained credentials are deferred.</td>
+</tr>
+<tr>
+<td>Availability</td>
+<td>Fail closed. If the key service or session store cannot be reached, requests are refused rather than accepted without validation.</td>
+</tr>
+</tbody>
+</table></div>
+<p>Two further requirements are not about credentials. Product email must be strictly opt-in: registering for an account sends only the email the account needs, such as verification codes. Accounts that sign in with a password must also be able to add a second factor.</p>
+<h2 id="the-selected-architecture">The Selected Architecture</h2>
+<p>As the previous article noted when <a href="/blog/api-security-architectures#comparing-the-architectures">comparing the architectures</a>, these patterns are not mutually exclusive, and ObservatoryGrid uses parts of several. The following table summarizes which ones are used and in what form.</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Pattern</th>
+<th>Used</th>
+<th>Form in ObservatoryGrid</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><a href="/blog/api-security-architectures#architecture-1-native-cognito-and-api-gateway">Native Cognito and API Gateway</a></td>
+<td>Partly</td>
+<td>Cognito remains the identity provider, token issuer, and signing authority. API Gateway's native JWT authorizer is not used, because the bearer credential is encrypted.</td>
+</tr>
+<tr>
+<td><a href="/blog/api-security-architectures#architecture-2-encrypted-tokens-using-jwe">Encrypted tokens using JWE</a></td>
+<td>Yes</td>
+<td>The Cognito access token is wrapped, unchanged, in a JWE, and the Cognito tokens never reach the browser.</td>
+</tr>
+<tr>
+<td><a href="/blog/api-security-architectures#architecture-3-signed-jwts-with-server-side-revocation">Signed JWTs with server-side revocation</a></td>
+<td>No</td>
+<td>A fifteen-minute access-token lifetime, combined with session checks at refresh, satisfies the termination requirement.</td>
+</tr>
+<tr>
+<td><a href="/blog/api-security-architectures#architecture-4-opaque-reference-tokens">Opaque reference tokens</a></td>
+<td>Partly</td>
+<td>The session cookie is an opaque reference to a server-side session record, but it is used only to obtain new credentials, not to call the API.</td>
+</tr>
+<tr>
+<td><a href="/blog/api-security-architectures#architecture-5-backend-for-frontend">Backend for Frontend</a></td>
+<td>Partly</td>
+<td>A server-side component performs every OAuth exchange as a confidential client and holds the refresh token. API requests are not proxied through it.</td>
+</tr>
+<tr>
+<td><a href="/blog/api-security-architectures#architecture-6-dynamic-resource-authorization">Dynamic resource authorization</a></td>
+<td>Minimal</td>
+<td>The profile API serves only the caller's own record, keyed by the validated subject. Marketplace resources will need more.</td>
+</tr>
+</tbody>
+</table></div>
+<p>The core of the design is the first of the two approaches described under <a href="/blog/api-security-architectures#token-issuance">token issuance</a> for encrypted tokens: retaining Cognito's signed token and placing it inside a JWE envelope. That section also identified the condition under which encryption actually provides confidentiality from the client: the original signed token must never reach the client. ObservatoryGrid satisfies that condition by performing every Cognito exchange on the server, which is why the design borrows from the Backend for Frontend pattern even though API requests are not proxied.</p>
+<h3 id="why-encryption">Why Encryption</h3>
+<p>The previous article recommended asking <a href="/blog/api-security-architectures#applicability-2">whether the sensitive information needs to be in the token at all</a>, and for today's access token the honest answer is that it contains little: a subject identifier, a username, a client identifier, and scopes. Two considerations led me to encrypt it anyway.</p>
+<p>The first is that the server-side exchange needed to keep Cognito's refresh token out of the browser also gives the server complete control over what the browser receives, so encrypting the access credential adds a contained amount of infrastructure. The second is that the claims available to the application will grow as marketplace features arrive, and establishing the confidentiality boundary now avoids revisiting the token format and every client once there is something worth protecting.</p>
+<h3 id="what-the-combination-does-not-provide">What the Combination Does Not Provide</h3>
+<p>The JWE remains a <a href="/blog/api-security-foundations#bearer-tokens">bearer token</a>. Someone who obtains one can present it until its inner token expires, and, as the earlier discussion of <a href="/blog/api-security-architectures#security-characteristics-2">its security characteristics</a> noted, encryption does not make the resource server aware of changes that occur after issuance. Those limitations are accepted within the fifteen-minute window described above.</p>
+<h2 id="request-paths">Request Paths</h2>
+<p>All application traffic reaches AWS through the same CloudFront distribution as the website, which routes <code>/api/*</code> to an API Gateway HTTP API. Presenting a single origin to the browser keeps cookies first-party and removes the need for cross-origin requests, as described for the <a href="/blog/api-security-architectures#request-processing-5">Backend for Frontend</a>.</p>
+<figure><img src="/images/posts/api-security-observatorygrid/01-request-paths.svg" alt="Request paths through CloudFront, API Gateway, the authorizer, profile and auth Lambda functions, and their AWS dependencies"><figcaption>Figure 1. Request paths. The auth API also uses KMS (to encrypt JWEs and stored refresh tokens) and the profile API also writes to the SES contact list; those paths are omitted for clarity.</figcaption></figure>
+<h3 id="email-and-password">Email and Password</h3>
+<p>Registration uses the site's own pages rather than Cognito's hosted user interface. The auth function calls Cognito's sign-up API as a confidential app client, Cognito sends a verification code through SES, and the user confirms it on the same page. Sign-in uses <a href="https://docs.aws.amazon.com/cognito-user-identity-pools/latest/APIReference/API_AdminInitiateAuth.html"><code>AdminInitiateAuth</code></a> with the admin password flow, which is authorized by the function's IAM role and accompanied by the client's secret hash. The browser submits a password to ObservatoryGrid's own API, and Cognito's responses go only to the function.</p>
+<h3 id="google-facebook-and-apple">Google, Facebook, and Apple</h3>
+<p>Social sign-in uses the <a href="/blog/api-security-foundations#authorization-code-flow-with-pkce">authorization code flow with PKCE</a>, but the auth function acts as the client. When a user chooses a provider, the function generates the <code>state</code> value and code verifier, stores the verifier server-side, binds the <code>state</code> to the browser with a short-lived cookie, and redirects to Cognito with the selected provider. Cognito's callback returns to the auth function, which checks that the <code>state</code> matches the cookie, consumes the stored transaction (so it cannot be replayed), exchanges the code with the client secret and verifier, and redirects the browser to its profile. The browser only follows redirects.</p>
+<h3 id="sessions-and-the-encrypted-access-credential">Sessions and the Encrypted Access Credential</h3>
+<p>Once a user has authenticated by either route, the auth function verifies the Cognito access and ID tokens, records the sign-in on the user's profile, and creates a session. Each credential then has a defined holder and protection.</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Credential</th>
+<th>Held by</th>
+<th>Lifetime</th>
+<th>Protection</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Cognito refresh token</td>
+<td>Session record in DynamoDB</td>
+<td>30 days</td>
+<td>Encrypted with a KMS key under an <a href="https://docs.aws.amazon.com/kms/latest/developerguide/encrypt_context.html">encryption context</a> bound to its session record</td>
+</tr>
+<tr>
+<td>Session identifier</td>
+<td>Browser cookie (the table stores only its SHA-256 hash)</td>
+<td>30 days</td>
+<td><code>__Host-</code> prefix, <code>Secure</code>, <code>HttpOnly</code>, <code>SameSite=Lax</code></td>
+</tr>
+<tr>
+<td>Cognito access and ID tokens</td>
+<td>Auth function only, during the request</td>
+<td>15 minutes</td>
+<td>Never returned to the browser</td>
+</tr>
+<tr>
+<td>JWE access credential</td>
+<td>Browser memory</td>
+<td>Inner token's expiry</td>
+<td><code>RSA-OAEP-256</code> and <code>A256GCM</code>, RSA private key held in KMS</td>
+</tr>
+<tr>
+<td>OAuth transaction</td>
+<td>DynamoDB, plus a <code>state</code> cookie</td>
+<td>10 minutes</td>
+<td>Single use</td>
+</tr>
+<tr>
+<td>MFA challenge</td>
+<td>DynamoDB, behind a random handle</td>
+<td>5 minutes</td>
+<td>At most five code attempts</td>
+</tr>
+</tbody>
+</table></div>
+<p>The JWE uses the nested structure described under <a href="/blog/api-security-foundations#the-structure-of-a-jwe">the structure of a JWE</a>, with <code>cty</code> set to <code>JWT</code>. The auth function retrieves the public half of an RSA key from KMS once per execution environment and performs the <a href="/blog/api-security-foundations#hybrid-encryption">hybrid encryption</a> locally. The browser keeps the result in memory only, never in storage or a readable cookie, and exchanges its session cookie for a replacement a minute before the inner token expires, including when a page first loads.</p>
+<h3 id="validating-api-requests">Validating API Requests</h3>
+<p>Protected routes use an HTTP API <a href="https://docs.aws.amazon.com/apigateway/latest/developerguide/http-api-lambda-authorizer.html">Lambda authorizer</a>. It accepts exactly one algorithm pair and one key identifier, so the token cannot select its own cryptography, then asks KMS to decrypt the content encryption key and decrypts the content locally. The private key never leaves KMS, and the authorizer's role may use it only for that one operation:</p>
+<pre><code class="language-yaml">- Sid: UnwrapJweContentKey
+  Effect: Allow
+  Action: kms:Decrypt
+  Resource: !GetAtt JweKey.Arn
+  Condition:
+    StringEquals:
+      kms:EncryptionAlgorithm: RSAES_OAEP_SHA_256
+</code></pre>
+<p>The inner token is then <a href="/blog/api-security-foundations#validating-a-jwt">validated</a> completely, using <a href="https://github.com/awslabs/aws-jwt-verify">aws-jwt-verify</a> to check its signature against Cognito's published keys along with its issuer, client, token use, and expiry. Successful decryption alone is not treated as evidence of authenticity, for the reason given in <a href="/blog/api-security-foundations#encryption-and-issuer-authenticity">encryption and issuer authenticity</a>. Authorizer results are not cached by default, for the reasons discussed under <a href="/blog/api-security-architectures#caching-and-consistency">caching and consistency</a>, and the validated subject is passed to the profile function.</p>
+<h3 id="two-factor-authentication">Two-Factor Authentication</h3>
+<p>Password accounts can enable <a href="https://docs.aws.amazon.com/cognito/latest/developerguide/user-pool-settings-mfa-totp.html">TOTP multi-factor authentication</a> from their profile, using any authenticator app. Accounts that sign in through Google, Facebook, or Apple rely on those providers' own second factors. When MFA is enabled, Cognito's challenge session is held server-side behind a random handle rather than returned to the browser, and the handle permits a limited number of attempts. Turning MFA off requires the password and a current code, so that possession of a session cookie alone is not sufficient to remove the second factor.</p>
+<h3 id="sign-out-and-account-changes">Sign-Out and Account Changes</h3>
+<p>Signing out revokes the Cognito refresh token, deletes the session record, and clears the cookie. A JWE that has already been issued remains valid until its inner token expires, which is the residual window accepted in the requirements. A disabled account fails at its next refresh, at most fifteen minutes later.</p>
+<h3 id="browser-protections">Browser Protections</h3>
+<p>Because the credential is held in page memory, injected script is the principal threat, as discussed for the <a href="/blog/api-security-architectures#security-characteristics-4">Backend for Frontend</a>. The site's content security policy permits only same-origin scripts. Requests that rely on the session cookie must also carry a custom header, which a cross-site page cannot send without a CORS preflight that the API does not grant, and must present a matching <code>Origin</code> when the browser provides one. CloudFront redirects the <code>www</code> host to the apex domain so that the host-only session cookie has a single home.</p>
+<h2 id="email-and-consent">Email and Consent</h2>
+<p>Cognito sends account email through an SES domain identity using <a href="https://docs.aws.amazon.com/ses/latest/dg/send-email-authentication-dkim-easy.html">Easy DKIM</a> and a <a href="https://docs.aws.amazon.com/ses/latest/dg/mail-from.html">custom MAIL FROM domain</a> on a subdomain, leaving the apex records used by the domain's existing mailbox provider unchanged. A configuration set requires TLS for delivery and suppresses addresses that bounce or complain.</p>
+<p>Product email uses an SES <a href="https://docs.aws.amazon.com/ses/latest/dg/sending-email-subscription-management.html">contact list</a> whose updates topic defaults to opted out. The registration page states that registering does not subscribe anyone to email, and a contact is created only when a user opts in from their profile. The profile records when the choice was made and which version of the wording it was made against. New SES accounts are restricted to verified recipients, so <a href="https://docs.aws.amazon.com/ses/latest/dg/request-production-access.html">production access</a> is a prerequisite for opening registration.</p>
+<h2 id="infrastructure">Infrastructure</h2>
+<p>The infrastructure is defined in CloudFormation, extending the stacks described in <a href="/blog/establishing-the-foundation-with-cloudformation">establishing the foundation with CloudFormation</a>. The new templates are deployed in dependency order, with later stacks importing the outputs of earlier ones.</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Template</th>
+<th>Contents</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>email.yaml</code></td>
+<td>SES domain identity, DKIM and MAIL FROM records, configuration set, and the opt-in contact list.</td>
+</tr>
+<tr>
+<td><code>identity.yaml</code></td>
+<td>Cognito user pool, optional Google, Facebook, and Apple identity providers, and the confidential app client, whose secret is stored in Secrets Manager.</td>
+</tr>
+<tr>
+<td><code>artifacts.yaml</code></td>
+<td>Private bucket for packaged Lambda code.</td>
+</tr>
+<tr>
+<td><code>api.yaml</code></td>
+<td>HTTP API and routes, the auth, authorizer, and profile functions with individual IAM roles, both KMS keys, and both DynamoDB tables.</td>
+</tr>
+<tr>
+<td><code>hosting.yaml</code></td>
+<td>The existing distribution, extended with the <code>/api/*</code> behavior, a CloudFront Function, and a response headers policy.</td>
+</tr>
+</tbody>
+</table></div>
+<h3 id="cognito-configuration">Cognito Configuration</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Setting</th>
+<th>Value</th>
+<th>Reason</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>App client</td>
+<td>Confidential, with a secret</td>
+<td>Only the auth function talks to Cognito.</td>
+</tr>
+<tr>
+<td>Authentication flows</td>
+<td>Admin password and refresh only</td>
+<td>No flow is available to a public client.</td>
+</tr>
+<tr>
+<td>Access and ID token lifetime</td>
+<td>15 minutes</td>
+<td>Bounds the residual validity after sign-out.</td>
+</tr>
+<tr>
+<td>Refresh token lifetime</td>
+<td>30 days</td>
+<td>Matches the session lifetime.</td>
+</tr>
+<tr>
+<td>Token revocation</td>
+<td>Enabled</td>
+<td>Sign-out revokes the refresh token.</td>
+</tr>
+<tr>
+<td>User existence errors</td>
+<td>Prevented</td>
+<td>Sign-in failures do not reveal whether an account exists.</td>
+</tr>
+<tr>
+<td>MFA</td>
+<td>Optional, TOTP only</td>
+<td>Users choose to enable it.</td>
+</tr>
+<tr>
+<td>Password policy</td>
+<td>At least 12 characters, mixed case, and a number</td>
+<td></td>
+</tr>
+<tr>
+<td>Deletion protection</td>
+<td>Active, with the pool retained on stack deletion</td>
+<td>Replacing the pool would delete every account.</td>
+</tr>
+</tbody>
+</table></div>
+<h3 id="keys-and-data">Keys and Data</h3>
+<p>The design uses two <a href="https://docs.aws.amazon.com/kms/latest/developerguide/symmetric-asymmetric.html">KMS keys</a>. The JWE key is an RSA 2048-bit key used for encryption and decryption, whose public half the auth function may read and whose private operation only the authorizer may invoke. Asymmetric keys do not rotate automatically, but replacing this one invalidates at most fifteen minutes of outstanding credentials. A symmetric data key with automatic rotation encrypts both DynamoDB tables and the stored refresh tokens.</p>
+<p>The profile table is keyed by the Cognito subject and holds display names, the sign-in provider, MFA status, and the communication consent record. It has point-in-time recovery and deletion protection, and it is retained if the stack is deleted, along with the key that encrypts it. The auth table holds sessions, OAuth transactions, and MFA challenges, each with a time-to-live attribute. Expiry is also checked on every read, because DynamoDB deletes expired items asynchronously. Losing this table would sign everyone out and nothing more.</p>
+<h3 id="changes-to-the-hosting-stack">Changes to the Hosting Stack</h3>
+<p>The foundation article's distribution answered missing S3 objects with <code>index.html</code> using distribution-wide custom error responses. Those responses would also have rewritten API errors into successful responses, so they are replaced by a <a href="https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/cloudfront-functions.html">CloudFront Function</a> that rewrites only page routes outside <code>/api/</code>, and that also performs the <code>www</code> redirect. The <code>/api/*</code> behavior disables caching and uses the <a href="https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/using-managed-origin-request-policies.html"><code>AllViewerExceptHostHeader</code></a> origin request policy, which forwards the <code>Authorization</code> header and cookies to API Gateway. A custom <a href="https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/understanding-response-headers-policies.html">response headers policy</a> adds the content security policy to the headers the managed policy previously provided.</p>
+<h2 id="trade-offs-and-open-items">Trade-offs and Open Items</h2>
+<p>Every protected request now depends on Lambda and KMS in addition to API Gateway, and every refresh depends on DynamoDB and Cognito. As discussed under <a href="/blog/api-security-architectures#failure-behavior">failure behavior</a>, the design fails closed, so the availability of those services is part of the application's availability. The additional request volume is the arrangement described under <a href="/blog/api-security-architectures#quantifying-additional-request-volume">quantifying additional request volume</a>, with a KMS decryption in place of a session lookup, and it will be measured rather than estimated once the application carries real traffic.</p>
+<p>Several items remain open:</p>
+<ul>
+<li><strong>AWS WAF.</strong> The foundation article deferred WAF until ObservatoryGrid exposed its own endpoints. That point has arrived. API Gateway throttling is configured per route, with tighter limits on registration, sign-in, and email-sending routes, but WAF is the next addition.</li>
+<li><strong>Account linking.</strong> A user who registers with a password and later signs in with Google using the same address currently receives two separate accounts.</li>
+<li><strong>MFA recovery.</strong> There are no recovery codes yet, so a user who loses their authenticator requires administrative help.</li>
+<li><strong>Immediate revocation.</strong> If administrative termination must take effect within the fifteen-minute window, a <a href="/blog/api-security-architectures#implementing-a-revocation-store">revocation store</a> can be added to the authorizer without changing the token format.</li>
+<li><strong>Machine-to-machine clients.</strong> Observatory controllers will need the <a href="/blog/api-security-foundations#client-credentials-flow">client credentials flow</a>, along with individually identifiable devices rather than a shared secret.</li>
+</ul>
+<h2 id="conclusion">Conclusion</h2>
+<p>ObservatoryGrid's first application features use Cognito for what it does well (user management, federation, token issuance, and signing) while keeping every Cognito credential on the server. The browser holds an opaque session cookie and a short-lived encrypted credential, the API validates both the encryption and the inner signature on every request, and the remaining limitations are bounded by a fifteen-minute token lifetime and recorded as open items. As marketplace features arrive, the main extension will be resource-level authorization, which the previous article's discussion of <a href="/blog/api-security-architectures#where-authorization-should-occur">where authorization should occur</a> already anticipates.</p>
+<h2 id="references">References</h2>
+<p><strong>Earlier articles</strong></p>
+<ul>
+<li><a href="/blog/api-security-foundations">API Security on AWS: Understanding JWTs, OAuth 2.0, and Cognito</a></li>
+<li><a href="/blog/api-security-architectures">API Security on AWS: Beyond Stateless Authorization</a></li>
+<li><a href="/blog/establishing-the-foundation-with-cloudformation">Establishing the ObservatoryGrid Foundation with CloudFormation</a></li>
+</ul>
+<p><strong>AWS documentation</strong></p>
+<ul>
+<li><a href="https://docs.aws.amazon.com/cognito-user-identity-pools/latest/APIReference/API_AdminInitiateAuth.html">Cognito AdminInitiateAuth</a></li>
+<li><a href="https://docs.aws.amazon.com/cognito/latest/developerguide/user-pool-settings-mfa-totp.html">Cognito TOTP software token MFA</a></li>
+<li><a href="https://docs.aws.amazon.com/kms/latest/developerguide/symmetric-asymmetric.html">KMS symmetric and asymmetric keys</a></li>
+<li><a href="https://docs.aws.amazon.com/kms/latest/developerguide/encrypt_context.html">KMS encryption context</a></li>
+<li><a href="https://docs.aws.amazon.com/apigateway/latest/developerguide/http-api-lambda-authorizer.html">HTTP API Lambda authorizers</a></li>
+<li><a href="https://docs.aws.amazon.com/ses/latest/dg/send-email-authentication-dkim-easy.html">SES Easy DKIM</a></li>
+<li><a href="https://docs.aws.amazon.com/ses/latest/dg/mail-from.html">SES custom MAIL FROM domain</a></li>
+<li><a href="https://docs.aws.amazon.com/ses/latest/dg/sending-email-subscription-management.html">SES subscription management and contact lists</a></li>
+<li><a href="https://docs.aws.amazon.com/ses/latest/dg/request-production-access.html">Requesting SES production access</a></li>
+<li><a href="https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/cloudfront-functions.html">CloudFront Functions</a></li>
+<li><a href="https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/using-managed-origin-request-policies.html">CloudFront managed origin request policies</a></li>
+<li><a href="https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/understanding-response-headers-policies.html">CloudFront response headers policies</a></li>
+</ul>
+<p><strong>Libraries</strong></p>
+<ul>
+<li><a href="https://github.com/awslabs/aws-jwt-verify">aws-jwt-verify</a></li>
+</ul>

@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="760" height="470" viewBox="0 0 760 470" role="img">
+<defs><marker id="arrow" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0 0 L8 4 L0 8 Z" fill="#526174"/></marker></defs>
+<rect width="760" height="470" rx="12" fill="#ffffff"/>
+<rect x="25" y="22" width="235" height="58" rx="8" fill="#f1f5f9" stroke="#64748b" stroke-width="1.8"/>
+<text x="142.5" y="57.0" font-family="Arial, Helvetica, sans-serif" font-size="17" text-anchor="middle" font-weight="600" fill="#233247">Client</text>
+<rect x="500" y="22" width="235" height="58" rx="8" fill="#fff5e5" stroke="#b77926" stroke-width="1.8"/>
+<text x="617.5" y="57.0" font-family="Arial, Helvetica, sans-serif" font-size="17" text-anchor="middle" font-weight="600" fill="#233247">Cognito</text>
+<path d="M260 40 L500 40" fill="none" stroke="#526174" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<text x="380" y="30" font-family="Arial, Helvetica, sans-serif" font-size="14" text-anchor="middle" font-weight="400" fill="#233247">Authenticate</text>
+<path d="M500 63 L260 63" fill="none" stroke="#526174" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<text x="380" y="58" font-family="Arial, Helvetica, sans-serif" font-size="14" text-anchor="middle" font-weight="400" fill="#233247">Signed JWT</text>
+<rect x="25" y="145" width="710" height="58" rx="8" fill="#f1edff" stroke="#7555ba" stroke-width="1.8"/>
+<text x="380.0" y="180.0" font-family="Arial, Helvetica, sans-serif" font-size="17" text-anchor="middle" font-weight="600" fill="#233247">API Gateway / JWT authorizer</text>
+<path d="M142 80 L142 145" fill="none" stroke="#526174" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<text x="204" y="117" font-family="Arial, Helvetica, sans-serif" font-size="14" text-anchor="middle" font-weight="400" fill="#233247">API request</text>
+<path d="M618 80 L618 145" fill="none" stroke="#526174" stroke-width="1.8" stroke-linejoin="round" stroke-dasharray="6 5" marker-end="url(#arrow)"/>
+<text x="668" y="117" font-family="Arial, Helvetica, sans-serif" font-size="14" text-anchor="middle" font-weight="400" fill="#233247">JWKS</text>
+<rect x="25" y="274" width="420" height="74" rx="8" fill="#e7f5ef" stroke="#25876a" stroke-width="1.8"/>
+<text x="235.0" y="306.5" font-family="Arial, Helvetica, sans-serif" font-size="17" text-anchor="middle" font-weight="600" fill="#233247">Application API</text>
+<text x="235.0" y="327.5" font-family="Arial, Helvetica, sans-serif" font-size="17" text-anchor="middle" font-weight="400" fill="#233247">Authorization enforcement</text>
+<rect x="500" y="274" width="235" height="74" rx="8" fill="#e9f1fb" stroke="#4075ab" stroke-width="1.8"/>
+<text x="617.5" y="306.5" font-family="Arial, Helvetica, sans-serif" font-size="17" text-anchor="middle" font-weight="600" fill="#233247">Permission /</text>
+<text x="617.5" y="327.5" font-family="Arial, Helvetica, sans-serif" font-size="17" text-anchor="middle" font-weight="400" fill="#233247">policy store</text>
+<path d="M235 203 L235 274" fill="none" stroke="#526174" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<text x="320" y="241" font-family="Arial, Helvetica, sans-serif" font-size="14" text-anchor="middle" font-weight="400" fill="#233247">Validated identity</text>
+<path d="M445 294 L500 294" fill="none" stroke="#526174" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<path d="M500 327 L445 327" fill="none" stroke="#526174" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<text x="472" y="263" font-family="Arial, Helvetica, sans-serif" font-size="14" text-anchor="middle" font-weight="400" fill="#233247">Policy check</text>
+<rect x="25" y="411" width="420" height="40" rx="8" fill="#f5f7fa" stroke="#64748b" stroke-width="1.8"/>
+<text x="235.0" y="437.0" font-family="Arial, Helvetica, sans-serif" font-size="17" text-anchor="middle" font-weight="600" fill="#233247">Protected resource</text>
+<path d="M235 348 L235 411" fill="none" stroke="#526174" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<text x="325" y="384" font-family="Arial, Helvetica, sans-serif" font-size="14" text-anchor="middle" font-weight="400" fill="#233247">Authorized operation</text>
+</svg>

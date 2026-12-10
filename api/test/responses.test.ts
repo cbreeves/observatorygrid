@@ -1,0 +1,870 @@
+// SPDX-License-Identifier: Apache-2.0
+// The responses API (docs/design/request-responses.md §3–§5, §8, §10; T-072): create, license, uploads (presigned PUT,
+// multipart, quotas and concurrent reservations), submit and the freeze, researcher access, moderation, the flag,
+// and every route's refusals. Against in-memory tables and a fake bucket; presigning is real but local (no AWS).
+import { test, beforeEach, afterEach } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import type { APIGatewayProxyEventV2 } from 'aws-lambda';
+import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
+import { PutObjectCommand } from '@aws-sdk/client-s3';
+import { BUCKET, FakeDb, FakeS3, signer, type Item } from './responses-fakes.ts';
+import { setUsageWriter } from '../src/lib/usage.ts';
+import { api } from '../src/lib/middleware.ts';
+import { partLength, responsesRoutes, UNNAMED_RESEARCHER, type ResponsesDeps } from '../src/handlers/responses.ts';
+import { OBSERVATION_LICENSE } from '../../shared/legal/observationLicense.ts';
+import { OBSERVER_QUOTA_BYTES, PART_BYTES, RESPONSE_QUOTA_BYTES, SINGLE_PUT_MAX_BYTES } from '../../shared/responses/index.ts';
+
+const OWNER = '0f1e2d3c-aaaa-4bbb-8ccc-111111111111';
+const RIVAL = '9a8b7c6d-dddd-4eee-8fff-222222222222';
+const ADMIN = '5e5e5e5e-eeee-4fff-8aaa-333333333333';
+const OBS = '7d7d7d7d-bbbb-4ccc-8ddd-444444444444';
+const OTHER_OBS = '6c6c6c6c-bbbb-4ccc-8ddd-555555555555';
+const REQ = 'aaaaaaaa-0000-4000-8000-000000000001';
+const REQ2 = 'aaaaaaaa-0000-4000-8000-000000000002';
+const NOW = Date.parse('2026-12-21T12:00:00.000Z');
+const GiB = 1024 * 1024 * 1024;
+
+const OBSERVER_PERMS = ['authenticated', 'observer'];
+const RESEARCHER_PERMS = ['authenticated', 'observer', 'researcher', 'requests:create'];
+const ADMIN_PERMS = ['authenticated', 'admin', 'requests:moderate'];
+
+let db: FakeDb;
+let s3: FakeS3;
+let ids: number;
+let bodies: string[];
+let logs: string[];
+const original = { log: console.log, error: console.error };
+
+beforeEach(() => {
+  db = new FakeDb();
+  s3 = new FakeS3();
+  ids = 0;
+  bodies = [];
+  logs = [];
+  process.env.USAGE_TABLE = 'usage';
+  setUsageWriter(async () => {});
+  console.log = (...args: unknown[]) => void logs.push(args.map(String).join(' '));
+  console.error = (...args: unknown[]) => void logs.push(args.map(String).join(' '));
+  seed();
+});
+
+afterEach(() => {
+  console.log = original.log;
+  console.error = original.error;
+  setUsageWriter(undefined);
+  delete process.env.USAGE_TABLE;
+});
+
+function deps(): ResponsesDeps {
+  return {
+    db: db.client,
+    tables: { responses: 'responses', requests: 'requests', profile: 'profiles', applications: 'applications', authz: 'authz' },
+    s3,
+    presign: (command, options) => getSignedUrl(signer, command as PutObjectCommand, options),
+    bucket: BUCKET,
+    clock: () => NOW,
+    newId: () => `00000000-0000-4000-8000-${String(++ids).padStart(12, '0')}`,
+  };
+}
+
+const ROUTES = responsesRoutes(deps);
+const handler = api(ROUTES);
+
+// ------------------------------------------------------------ fixtures
+
+const WINDOWS = [{ startUtc: '2026-12-20T21:00:00Z', endUtc: '2026-12-21T01:00:00Z' }];
+
+function request(id: string, ownerSub: string, status = 'published'): Item {
+  return {
+    pk: `REQ#${id}`, sk: 'META', id, ownerSub, status, version: 1,
+    data: { title: `Request ${id.slice(-1)}`, time: { mode: 'windows', windows: WINDOWS }, requirements: [], targets: [{ name: 'WASP-12' }] },
+    createdAt: '2026-12-01T00:00:00.000Z', updatedAt: '2026-12-01T00:00:00.000Z', publishedAt: '2026-12-01T00:00:00.000Z',
+  };
+}
+
+function commitment(id: string, sub: string, status = 'committed', name = 'Grace Hopper'): Item {
+  return {
+    pk: `REQ#${id}`, sk: `COMMIT#${sub}`, requestId: id, observerSub: sub, displayName: name, trainId: 't1', siteId: 'home',
+    summary: { focalRatio: 10, filters: ['R'] }, location: { lat: 50, lon: -4 }, status, committedAt: '2026-12-02T00:00:00.000Z',
+    updatedAt: '2026-12-02T00:00:00.000Z', responses: 0,
+  };
+}
+
+function seed() {
+  db.tables.requests.push(request(REQ, OWNER), commitment(REQ, OBS), commitment(REQ, OTHER_OBS, 'committed', 'Edwin'), request(REQ2, RIVAL));
+  db.tables.profiles.push({ sub: OWNER, givenName: 'Ada', familyName: 'Lovelace', email: 'ada@example.org' });
+  db.tables.applications.push(
+    { pk: `USER#${OWNER}`, sk: 'APP#2026-11-01T00:00:00.000Z#a1', id: 'a1', status: 'rejected', createdAt: '2026-11-01T00:00:00.000Z', form: { institution: 'Old place', institutionKind: 'university' } },
+    { pk: `USER#${OWNER}`, sk: 'APP#2026-11-20T00:00:00.000Z#a2', id: 'a2', status: 'approved', createdAt: '2026-11-20T00:00:00.000Z', form: { institution: 'University of Somewhere', institutionKind: 'university', supervisor: 'Hidden' } },
+  );
+}
+
+// ------------------------------------------------------------ calls
+
+interface Caller {
+  sub?: string;
+  permissions?: string[];
+  features?: string;
+  noPrincipal?: boolean;
+}
+
+const asObs: Caller = { sub: OBS, permissions: OBSERVER_PERMS };
+const asOtherObs: Caller = { sub: OTHER_OBS, permissions: OBSERVER_PERMS };
+const asOwner: Caller = { sub: OWNER, permissions: RESEARCHER_PERMS };
+const asRival: Caller = { sub: RIVAL, permissions: RESEARCHER_PERMS };
+const asAdmin: Caller = { sub: ADMIN, permissions: ADMIN_PERMS };
+const asPlain: Caller = { sub: '1b1b1b1b-0000-4000-8000-999999999999', permissions: ['authenticated'] };
+
+async function call(routeKey: string, params: Record<string, string> | undefined, body: unknown, who: Caller) {
+  const event = {
+    routeKey,
+    headers: {},
+    pathParameters: params,
+    body: body === undefined ? undefined : JSON.stringify(body),
+    isBase64Encoded: false,
+    requestContext: who.noPrincipal
+      ? {}
+      : { authorizer: { lambda: { sub: who.sub, username: 'u', permissions: (who.permissions ?? []).join(' '), features: who.features ?? 'responses requests' } } },
+  } as unknown as APIGatewayProxyEventV2;
+  const result = await handler(event);
+  bodies.push(String(result.body));
+  return { status: result.statusCode, body: JSON.parse(String(result.body)) as Item };
+}
+
+async function createResponse(who = asObs, body: Item = { night: { kind: 'window', index: 0 }, mode: 'frames' }, rid = REQ): Promise<string> {
+  const r = await call('POST /api/requests/{id}/responses', { id: rid }, body, who);
+  assert.equal(r.status, 201, JSON.stringify(r.body));
+  return String((r.body.response as Item).id);
+}
+
+async function license(id: string, who = asObs) {
+  const r = await call('POST /api/responses/{id}/license', { id }, { version: OBSERVATION_LICENSE.version }, who);
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+}
+
+async function licensed(who = asObs, mode = 'frames'): Promise<string> {
+  const id = await createResponse(who, { night: { kind: 'window', index: 0 }, mode });
+  await license(id, who);
+  return id;
+}
+
+const FRAME = { category: 'science', group: 'WASP-12/R', name: 'light_001.fits', bytes: 1000 };
+
+async function start(id: string, file: Item = FRAME, who = asObs) {
+  return call('POST /api/responses/{id}/uploads', { id }, file, who);
+}
+
+/** Starts a single-PUT upload, "uploads" it and completes it; returns the file id. */
+async function uploaded(id: string, file: Item = FRAME, who = asObs): Promise<string> {
+  const s = await start(id, file, who);
+  assert.equal(s.status, 201, JSON.stringify(s.body));
+  const u = s.body.upload as Item;
+  s3.put(keyOfUpload(id, String(u.id)), Number(file.bytes));
+  const c = await call('POST /api/responses/{id}/uploads/{uid}/complete', { id, uid: String(u.id) }, {}, who);
+  assert.equal(c.status, 201, JSON.stringify(c.body));
+  return String((c.body.file as Item).id);
+}
+
+const keyPart = (id: string) => id.split('.')[1];
+function keyOfUpload(id: string, uid: string): string {
+  return String(db.find('responses', { pk: `REQ#${id.split('.')[0]}`, sk: `UPLOAD#${keyPart(id)}#${uid}` })!.s3Key);
+}
+const responseItem = (id: string) => db.find('responses', { pk: `REQ#${id.split('.')[0]}`, sk: `RESP#${keyPart(id)}` });
+const quota = (sub = OBS) => db.find('responses', { pk: `OBS#${sub}`, sk: 'QUOTA' });
+
+/** Inspection as T-074 will store it. */
+function inspect(id: string, fileId: string, inspection: Item) {
+  db.find('responses', { pk: `REQ#${id.split('.')[0]}`, sk: `FILE#${keyPart(id)}#${fileId}` })!.inspection = inspection;
+}
+
+async function submitted(who = asObs): Promise<string> {
+  const id = await licensed(who);
+  await uploaded(id, FRAME, who);
+  const r = await call('POST /api/responses/{id}/submit', { id }, undefined, who);
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  return id;
+}
+
+const ALL_ROUTES = Object.keys(ROUTES).sort();
+const SOME_UID = '00000000-0000-4000-8000-0000000000ff';
+
+/** Path parameters for any route, pointing at `id`'s response and request. */
+function paramsFor(route: string, id: string, extra: Item = {}): Record<string, string> {
+  const params: Record<string, string> = { id: route.startsWith('POST /api/requests/') || route.startsWith('GET /api/requests/') ? id.split('.')[0] : id };
+  if (route.includes('{uid}')) params.uid = String(extra.uid ?? SOME_UID);
+  if (route.includes('{fid}')) params.fid = String(extra.fid ?? SOME_UID);
+  return params;
+}
+
+function bodyFor(route: string): Item | undefined {
+  if (route.endsWith('/license')) return { version: OBSERVATION_LICENSE.version };
+  if (route.endsWith('/uploads')) return FRAME;
+  if (route.endsWith('/parts') && route.startsWith('POST')) return { partNumbers: [1] };
+  if (route.endsWith('/remove')) return { reason: 'abuse' };
+  if (route === 'POST /api/requests/{id}/responses') return { night: { kind: 'window', index: 0 }, mode: 'frames' };
+  if (route === 'PUT /api/responses/{id}') return { note: 'x' };
+  return undefined;
+}
+
+// ------------------------------------------------------------ the flag and refusals on every route
+
+test('the routes are the design\'s §10 routes except comments, all behind the responses flag', () => {
+  assert.deepEqual(ALL_ROUTES, [
+    'DELETE /api/responses/{id}',
+    'DELETE /api/responses/{id}/files/{fid}',
+    'DELETE /api/responses/{id}/uploads/{uid}',
+    'GET /api/requests/{id}/responses',
+    'GET /api/responses/mine',
+    'GET /api/responses/{id}',
+    'GET /api/responses/{id}/uploads/{uid}/parts',
+    'POST /api/requests/{id}/responses',
+    'POST /api/responses/{id}/license',
+    'POST /api/responses/{id}/received',
+    'POST /api/responses/{id}/remove',
+    'POST /api/responses/{id}/submit',
+    'POST /api/responses/{id}/uploads',
+    'POST /api/responses/{id}/uploads/{uid}/complete',
+    'POST /api/responses/{id}/uploads/{uid}/parts',
+    'PUT /api/responses/{id}',
+  ]);
+  for (const r of Object.values(ROUTES)) {
+    assert.equal(r.flag, 'responses');
+    assert.ok(r.auth, 'every route needs a principal');
+  }
+});
+
+test('flag off: every route answers 404 before reading anything', async () => {
+  const id = await licensed();
+  const reads = db.calls.length;
+  for (const route of ALL_ROUTES) {
+    for (const who of [asObs, asOwner, asAdmin]) {
+      const r = await call(route, paramsFor(route, id), bodyFor(route), { ...who, features: 'requests' });
+      assert.equal(r.status, 404, `${route} ${who.sub}`);
+      assert.equal(r.body.error, 'not_found');
+    }
+  }
+  assert.equal(db.calls.length, reads);
+  assert.equal(s3.calls.length, 0);
+});
+
+test('signed out: every route is behind the JWE authorizer, and the function alone serves nothing', async () => {
+  const template = readFileSync(new URL('../../infrastructure/api.yaml', import.meta.url), 'utf8');
+  const id = await submitted();
+  const snapshot = JSON.stringify(db.tables);
+  for (const route of ALL_ROUTES) {
+    const block = new RegExp(`RouteKey: ${route.replace(/[{}/]/g, (c) => `\\${c}`)}\\n([\\s\\S]*?)Target: !Sub integrations/\\$\\{ResponsesIntegration\\}`).exec(template);
+    assert.ok(block, `${route} is in api.yaml with the responses integration`);
+    assert.match(block[1], /AuthorizationType: CUSTOM\s*\n\s*AuthorizerId: !Ref JweAuthorizer/, route);
+    const r = await call(route, paramsFor(route, id), bodyFor(route), { noPrincipal: true });
+    assert.ok(r.status !== undefined && r.status >= 400, route);
+  }
+  assert.equal(JSON.stringify(db.tables), snapshot);
+});
+
+test('a signed-in user without observer, requests:create or requests:moderate is refused on every route (403)', async () => {
+  const id = await submitted();
+  const snapshot = JSON.stringify(db.tables);
+  for (const route of ALL_ROUTES) {
+    const r = await call(route, paramsFor(route, id), bodyFor(route), asPlain);
+    assert.equal(r.status, 403, route);
+  }
+  assert.equal(JSON.stringify(db.tables), snapshot);
+});
+
+test('another observer, another researcher and an admin without the route\'s permission are refused on every route (403/404) and change nothing', async () => {
+  // A licensed response with a file and an upload in progress, and a submitted one.
+  const open = await licensed();
+  const fid = await uploaded(open, { ...FRAME, name: 'a.fits' });
+  const up = (await start(open, { ...FRAME, name: 'b.fits' })).body.upload as Item;
+  const done = await submitted();
+  const snapshot = JSON.stringify(db.tables);
+  const objects = JSON.stringify([...s3.objects]);
+  const callers: [string, Caller][] = [['other observer', asOtherObs], ['other researcher', asRival], ['admin', asAdmin]];
+  for (const id of [open, done]) {
+    for (const route of ALL_ROUTES) {
+      if (route === 'GET /api/responses/mine') continue; // the caller's own list: below
+      for (const [label, who] of callers) {
+        // The moderator route is the admin's own; another observer creating their own response is not a refusal.
+        if (route === 'POST /api/responses/{id}/remove' && who === asAdmin) continue;
+        if (route === 'POST /api/requests/{id}/responses' && who === asOtherObs) continue;
+        const r = await call(route, paramsFor(route, id, { uid: up.id, fid }), bodyFor(route), who);
+        assert.ok(r.status === 403 || r.status === 404, `${label} ${route}: ${r.status} ${JSON.stringify(r.body)}`);
+        assert.ok(!JSON.stringify(r.body).includes('light_001') && !JSON.stringify(r.body).includes('Grace'), `${label} ${route} leaks`);
+      }
+    }
+  }
+  assert.equal(JSON.stringify(db.tables), snapshot);
+  assert.equal(JSON.stringify([...s3.objects]), objects);
+  // Others' lists hold nothing of OBS's.
+  assert.deepEqual((await call('GET /api/responses/mine', undefined, undefined, asOtherObs)).body.responses, []);
+  // A researcher who isn't the request's owner sees neither the list nor the response.
+  assert.equal((await call('GET /api/requests/{id}/responses', { id: REQ }, undefined, asRival)).status, 404);
+  // A malformed id is 404 too.
+  for (const bad of ['x', `${REQ}`, `${REQ}.${REQ}.x`, `../${REQ}`]) {
+    assert.equal((await call('GET /api/responses/{id}', { id: bad }, undefined, asObs)).status, 404, bad);
+  }
+});
+
+// ------------------------------------------------------------ create
+
+test('create: only for the caller\'s own active commitment, with a valid night and mode', async () => {
+  const r = await call('POST /api/requests/{id}/responses', { id: REQ }, { night: { kind: 'date', date: '2026-12-20' }, mode: 'zip' }, asObs);
+  assert.equal(r.status, 201);
+  const response = r.body.response as Item;
+  assert.match(String(response.id), new RegExp(`^${REQ}\\.[0-9a-f-]{36}$`));
+  assert.equal(response.status, 'draft');
+  assert.equal(response.observerName, 'Grace Hopper', 'the name on the commitment');
+  assert.deepEqual(response.siteRegion, { lat: 50, lon: -4 }, 'the rounded region, as on the commitment');
+  assert.deepEqual(response.trainSummary, { focalRatio: 10, filters: ['R'] });
+  assert.equal(response.observerSub, undefined);
+  assert.equal(responseItem(String(response.id))!.observerSub, OBS);
+
+  // No commitment, a withdrawn one, a missing request: 404.
+  db.tables.requests.push(request('aaaaaaaa-0000-4000-8000-000000000003', OWNER));
+  assert.equal((await call('POST /api/requests/{id}/responses', { id: 'aaaaaaaa-0000-4000-8000-000000000003' }, { night: { kind: 'window', index: 0 }, mode: 'frames' }, asObs)).status, 404);
+  db.find('requests', { pk: `REQ#${REQ}`, sk: `COMMIT#${OTHER_OBS}` })!.status = 'withdrawn';
+  assert.equal((await call('POST /api/requests/{id}/responses', { id: REQ }, { night: { kind: 'window', index: 0 }, mode: 'frames' }, asOtherObs)).status, 404);
+  assert.equal((await call('POST /api/requests/{id}/responses', { id: 'aaaaaaaa-0000-4000-8000-00000000000f' }, { night: { kind: 'window', index: 0 }, mode: 'frames' }, asObs)).status, 404);
+  assert.equal((await call('POST /api/requests/{id}/responses', { id: 'not-a-uuid' }, {}, asObs)).status, 404);
+  // A cancelled request takes no responses.
+  db.find('requests', { pk: `REQ#${REQ}`, sk: 'META' })!.status = 'cancelled';
+  assert.equal((await call('POST /api/requests/{id}/responses', { id: REQ }, { night: { kind: 'window', index: 0 }, mode: 'frames' }, asObs)).body.error, 'not_open');
+  db.find('requests', { pk: `REQ#${REQ}`, sk: 'META' })!.status = 'closed';
+  // Invalid night or mode, unknown fields.
+  for (const body of [
+    { night: { kind: 'window', index: 1 }, mode: 'frames' },
+    { night: { kind: 'date', date: '2026-02-30' }, mode: 'frames' },
+    { night: 'tonight', mode: 'frames' },
+    { night: { kind: 'window', index: 0 }, mode: 'tar' },
+    { night: { kind: 'window', index: 0 }, mode: 'frames', observerSub: OWNER },
+  ]) {
+    const bad = await call('POST /api/requests/{id}/responses', { id: REQ }, body, asObs);
+    assert.equal(bad.status, 400, JSON.stringify(body));
+    assert.equal(bad.body.error, 'invalid');
+  }
+  // A closed request still takes responses.
+  assert.equal((await call('POST /api/requests/{id}/responses', { id: REQ }, { night: { kind: 'window', index: 0 }, mode: 'frames' }, asObs)).status, 201);
+});
+
+// ------------------------------------------------------------ license
+
+test('license: the current version only, once; it records the version, time and the grantees from the approved application', async () => {
+  const id = await createResponse();
+  for (const version of ['2020-01-01', undefined, 7]) {
+    const r = await call('POST /api/responses/{id}/license', { id }, { version }, asObs);
+    assert.equal(r.status, 409, String(version));
+    assert.equal(r.body.error, 'license_version');
+    assert.equal(r.body.version, OBSERVATION_LICENSE.version);
+  }
+  assert.equal(responseItem(id)!.status, 'draft');
+  await license(id);
+  assert.deepEqual(responseItem(id)!.license, {
+    version: OBSERVATION_LICENSE.version,
+    acceptedAt: new Date(NOW).toISOString(),
+    grantees: { researcherName: 'Ada Lovelace', institution: 'University of Somewhere' },
+  });
+  assert.equal(responseItem(id)!.status, 'licensed');
+  const again = await call('POST /api/responses/{id}/license', { id }, { version: OBSERVATION_LICENSE.version }, asObs);
+  assert.equal(again.body.error, 'already_licensed');
+  // Not another observer's to accept.
+  const other = await createResponse(asOtherObs);
+  assert.equal((await call('POST /api/responses/{id}/license', { id: other }, { version: OBSERVATION_LICENSE.version }, asObs)).status, 404);
+});
+
+test('license: a researcher without a profile name or an institution is named generically', async () => {
+  db.tables.profiles = [];
+  db.tables.applications = [];
+  const id = await licensed();
+  assert.deepEqual((responseItem(id)!.license as Item).grantees, { researcherName: UNNAMED_RESEARCHER });
+});
+
+// ------------------------------------------------------------ uploads
+
+test('upload before the license is refused', async () => {
+  const id = await createResponse();
+  const r = await start(id);
+  assert.equal(r.status, 409);
+  assert.equal(r.body.error, 'license_required');
+  assert.equal(quota(), undefined, 'nothing reserved');
+  assert.equal(s3.calls.length, 0);
+});
+
+test('a single PUT: presigned for the bucket, under the response\'s prefix, 15 minutes, with the exact Content-Length signed', async () => {
+  const id = await licensed();
+  const r = await start(id, { ...FRAME, bytes: 123_456 });
+  assert.equal(r.status, 201);
+  const u = r.body.upload as Item;
+  assert.equal(u.kind, 'put');
+  assert.equal(u.method, 'PUT');
+  assert.deepEqual(u.headers, { 'Content-Length': '123456' });
+  const url = new URL(String(u.url));
+  assert.equal(url.protocol, 'https:');
+  assert.equal(url.hostname, `${BUCKET}.s3.eu-west-2.amazonaws.com`);
+  const [requestId, key] = id.split('.');
+  const path = decodeURIComponent(url.pathname);
+  assert.ok(path.startsWith(`/responses/${requestId}/${key}/science/WASP-12/R/`), path);
+  assert.match(path, /\/[0-9a-f-]{36}-light_001\.fits$/);
+  assert.equal(url.searchParams.get('X-Amz-Expires'), '900');
+  assert.deepEqual(url.searchParams.get('X-Amz-SignedHeaders')?.split(';').sort(), ['content-length', 'host']);
+  assert.ok(url.searchParams.get('X-Amz-Signature'));
+  assert.equal(url.searchParams.get('x-id'), 'PutObject');
+  // Reserved against both quotas, recorded as in progress.
+  assert.deepEqual(quota(), { pk: `OBS#${OBS}`, sk: 'QUOTA', usedBytes: 123_456, reservedBytes: 123_456, storedBytes: 0 });
+  assert.equal(responseItem(id)!.uploads, 1);
+  assert.equal(responseItem(id)!.usedBytes, 123_456);
+
+  // Complete: the object arrived with the declared size and becomes a file; the reservation is settled.
+  s3.put(path.slice(1), 123_456);
+  const c = await call('POST /api/responses/{id}/uploads/{uid}/complete', { id, uid: String(u.id) }, {}, asObs);
+  assert.equal(c.status, 201);
+  assert.deepEqual(Object.keys(c.body.file as Item).sort(), ['bytes', 'category', 'group', 'id', 'name', 'uploadedAt', 'warnings']);
+  assert.deepEqual(quota(), { pk: `OBS#${OBS}`, sk: 'QUOTA', usedBytes: 123_456, reservedBytes: 0, storedBytes: 123_456 });
+  const resp = responseItem(id)!;
+  assert.deepEqual([resp.uploads, resp.fileCount, resp.bytes, resp.usedBytes, resp.reservedBytes], [0, 1, 123_456, 123_456, 0]);
+  // Completing again finds nothing to complete.
+  assert.equal((await call('POST /api/responses/{id}/uploads/{uid}/complete', { id, uid: String(u.id) }, {}, asObs)).status, 404);
+});
+
+test('complete: refused until the object arrives; an object larger than declared is deleted and the reservation released', async () => {
+  const id = await licensed();
+  const u = (await start(id)).body.upload as Item;
+  const early = await call('POST /api/responses/{id}/uploads/{uid}/complete', { id, uid: String(u.id) }, {}, asObs);
+  assert.equal(early.status, 409);
+  assert.equal(early.body.error, 'upload_incomplete');
+  const key = keyOfUpload(id, String(u.id));
+  s3.put(key, FRAME.bytes + 1);
+  const big = await call('POST /api/responses/{id}/uploads/{uid}/complete', { id, uid: String(u.id) }, {}, asObs);
+  assert.equal(big.status, 409);
+  assert.equal(big.body.error, 'size_mismatch');
+  assert.equal(s3.objects.has(key), false, 'deleted');
+  assert.deepEqual([quota()!.usedBytes, quota()!.reservedBytes, quota()!.storedBytes], [0, 0, 0]);
+  assert.deepEqual([responseItem(id)!.uploads, responseItem(id)!.usedBytes, responseItem(id)!.fileCount], [0, 0, 0]);
+});
+
+test('multipart: zips and files over 100 MB; part URLs signed with each part\'s exact length; resume; complete with every part', async () => {
+  const id = await licensed();
+  const bytes = 2 * PART_BYTES + 5;
+  const r = await start(id, { ...FRAME, name: 'big.fits', bytes });
+  assert.equal(r.status, 201);
+  const u = r.body.upload as Item;
+  assert.equal(u.kind, 'multipart');
+  assert.equal(u.parts, 3);
+  assert.equal(u.partBytes, PART_BYTES);
+  assert.equal(u.url, undefined);
+  const uid = String(u.id);
+  const mpu = String(db.find('responses', { pk: `REQ#${REQ}`, sk: `UPLOAD#${keyPart(id)}#${uid}` })!.s3UploadId);
+
+  const p = await call('POST /api/responses/{id}/uploads/{uid}/parts', { id, uid }, { partNumbers: [1, 3] }, asObs);
+  assert.equal(p.status, 200);
+  const parts = p.body.parts as Item[];
+  assert.deepEqual(parts.map((x) => [x.partNumber, x.bytes]), [[1, PART_BYTES], [3, 5]]);
+  for (const part of parts) {
+    const url = new URL(String(part.url));
+    assert.equal(url.hostname, `${BUCKET}.s3.eu-west-2.amazonaws.com`);
+    assert.ok(decodeURIComponent(url.pathname).startsWith(`/responses/${REQ}/${keyPart(id)}/`));
+    assert.equal(url.searchParams.get('uploadId'), mpu);
+    assert.equal(url.searchParams.get('partNumber'), String(part.partNumber));
+    assert.equal(url.searchParams.get('X-Amz-Expires'), '900');
+    assert.ok(url.searchParams.get('X-Amz-SignedHeaders')?.split(';').includes('content-length'));
+  }
+  assert.equal(partLength({ bytes, partBytes: PART_BYTES, parts: 3 }, 2), PART_BYTES);
+  // At most 100 per call, in range.
+  for (const bad of [[], [0], [4], Array.from({ length: 101 }, (_, i) => i + 1), ['1']]) {
+    assert.equal((await call('POST /api/responses/{id}/uploads/{uid}/parts', { id, uid }, { partNumbers: bad }, asObs)).status, 400, JSON.stringify(bad));
+  }
+
+  // The browser uploads two parts, drops, and asks which arrived.
+  const e1 = s3.putPart(mpu, 1, PART_BYTES);
+  const e3 = s3.putPart(mpu, 3, 5);
+  const listed = await call('GET /api/responses/{id}/uploads/{uid}/parts', { id, uid }, undefined, asObs);
+  assert.deepEqual((listed.body.parts as Item[]).map((x) => x.partNumber), [1, 3]);
+  // Completing without every part is refused; with them, the object is assembled and settled.
+  assert.equal((await call('POST /api/responses/{id}/uploads/{uid}/complete', { id, uid }, { parts: [{ partNumber: 1, etag: e1 }, { partNumber: 3, etag: e3 }] }, asObs)).status, 400);
+  const bogus = await call('POST /api/responses/{id}/uploads/{uid}/complete', { id, uid }, { parts: [{ partNumber: 1, etag: e1 }, { partNumber: 2, etag: '"nope"' }, { partNumber: 3, etag: e3 }] }, asObs);
+  assert.equal(bogus.body.error, 'upload_incomplete');
+  const e2 = s3.putPart(mpu, 2, PART_BYTES);
+  const done = await call('POST /api/responses/{id}/uploads/{uid}/complete', { id, uid }, { parts: [{ partNumber: 3, etag: e3 }, { partNumber: 1, etag: e1 }, { partNumber: 2, etag: e2 }] }, asObs);
+  assert.equal(done.status, 201, JSON.stringify(done.body));
+  assert.equal(responseItem(id)!.bytes, bytes);
+  assert.deepEqual([quota()!.usedBytes, quota()!.storedBytes, quota()!.reservedBytes], [bytes, bytes, 0]);
+
+  // Every zip is multipart, even a small one, and zip mode takes exactly one file.
+  const zip = await licensed(asObs, 'zip');
+  const z = await start(zip, { category: 'ignored', group: '', name: 'night.zip', bytes: 10 });
+  assert.equal((z.body.upload as Item).kind, 'multipart');
+  assert.equal((z.body.upload as Item).name, 'archive.zip');
+  assert.equal((await start(zip, { category: 'ignored', group: '', name: 'second.zip', bytes: 10 })).body.error, 'zip_one_file');
+  assert.equal((await start(zip, { ...FRAME })).status, 400, 'zip mode takes only a .zip');
+  // A single-PUT upload has no parts.
+  const small = (await start(id, { ...FRAME, bytes: SINGLE_PUT_MAX_BYTES })).body.upload as Item;
+  assert.equal(small.kind, 'put');
+  assert.equal((await call('POST /api/responses/{id}/uploads/{uid}/parts', { id, uid: String(small.id) }, { partNumbers: [1] }, asObs)).body.error, 'not_multipart');
+});
+
+test('abort releases the reservation and stops the upload on S3', async () => {
+  const id = await licensed();
+  const u = (await start(id, { ...FRAME, bytes: 3 * PART_BYTES })).body.upload as Item;
+  const mpu = String(db.find('responses', { pk: `REQ#${REQ}`, sk: `UPLOAD#${keyPart(id)}#${u.id}` })!.s3UploadId);
+  assert.equal(quota()!.reservedBytes, 3 * PART_BYTES);
+  const r = await call('DELETE /api/responses/{id}/uploads/{uid}', { id, uid: String(u.id) }, undefined, asObs);
+  assert.equal(r.status, 200);
+  assert.equal(s3.uploads.has(mpu), false);
+  assert.deepEqual([quota()!.usedBytes, quota()!.reservedBytes], [0, 0]);
+  assert.deepEqual([responseItem(id)!.uploads, responseItem(id)!.usedBytes, responseItem(id)!.reservedBytes], [0, 0, 0]);
+  assert.equal((await call('DELETE /api/responses/{id}/uploads/{uid}', { id, uid: String(u.id) }, undefined, asObs)).status, 404);
+});
+
+test('upload validation: names, categories and sizes follow the shared rules', async () => {
+  const id = await licensed();
+  for (const file of [
+    { ...FRAME, name: 'setup.exe' },
+    { ...FRAME, name: 'notes.txt' },
+    { ...FRAME, category: 'selfies' },
+    { ...FRAME, group: '' },
+    { ...FRAME, bytes: 0 },
+    { ...FRAME, bytes: -5 },
+    { ...FRAME, bytes: 1.5 },
+    { ...FRAME, bytes: RESPONSE_QUOTA_BYTES + 1 },
+    { ...FRAME, master: true },
+  ]) {
+    const r = await start(id, file);
+    assert.equal(r.status, 400, JSON.stringify(file));
+    assert.equal(r.body.error, 'invalid');
+  }
+  assert.equal(quota(), undefined);
+  // Names are sanitized into the key; nothing outside the response's prefix can be reached.
+  const r = await start(id, { category: 'other', group: '../../x', name: '../../../etc/passwd.log', bytes: 5 });
+  assert.equal(r.status, 201);
+  const key = keyOfUpload(id, String((r.body.upload as Item).id));
+  assert.ok(key.startsWith(`responses/${REQ}/${keyPart(id)}/other/`), key);
+  assert.ok(!key.includes('..'), key);
+});
+
+// ------------------------------------------------------------ quotas
+
+test('quota boundaries: exactly 1 TB per observer and 200 GB per response fit; one byte more does not', async () => {
+  const a = await licensed();
+  // The observer already stores 1 TB − 150 GiB elsewhere.
+  db.tables.responses.push({ pk: `OBS#${OBS}`, sk: 'QUOTA', usedBytes: OBSERVER_QUOTA_BYTES - 150 * GiB, storedBytes: OBSERVER_QUOTA_BYTES - 150 * GiB, reservedBytes: 0 });
+  const over = await start(a, { ...FRAME, bytes: 150 * GiB + 1 });
+  assert.equal(over.status, 409);
+  assert.equal(over.body.error, 'quota');
+  assert.equal(responseItem(a)!.usedBytes, 0, 'nothing reserved on the response either');
+  const exact = await start(a, { ...FRAME, bytes: 150 * GiB });
+  assert.equal(exact.status, 201);
+  assert.equal(quota()!.usedBytes, OBSERVER_QUOTA_BYTES);
+  assert.equal((await start(a, { ...FRAME, name: 'one-more.fits', bytes: 1 })).body.error, 'quota');
+
+  // Per response: 200 GB.
+  db.tables.responses.find((i) => i.sk === 'QUOTA')!.usedBytes = 0;
+  const b = await licensed();
+  assert.equal((await start(b, { ...FRAME, bytes: 120 * GiB })).status, 201);
+  const past = await start(b, { ...FRAME, name: 'b.fits', bytes: 80 * GiB + 1 });
+  assert.equal(past.status, 409);
+  assert.equal(past.body.error, 'response_quota');
+  assert.equal((await start(b, { ...FRAME, name: 'b.fits', bytes: 80 * GiB })).status, 201);
+  assert.equal(responseItem(b)!.usedBytes, RESPONSE_QUOTA_BYTES);
+});
+
+test('concurrent reservations cannot overshoot either quota: of two that fit only alone, one wins', async () => {
+  // The observer quota: 100 GiB left, two responses each asking for 60 GiB at once.
+  const a = await licensed();
+  const b = await licensed();
+  db.tables.responses.push({ pk: `OBS#${OBS}`, sk: 'QUOTA', usedBytes: OBSERVER_QUOTA_BYTES - 100 * GiB, storedBytes: OBSERVER_QUOTA_BYTES - 100 * GiB, reservedBytes: 0 });
+  const before = db.calls.length;
+  const results = await Promise.all([start(a, { ...FRAME, bytes: 60 * GiB }), start(b, { ...FRAME, bytes: 60 * GiB })]);
+  assert.deepEqual(results.map((r) => r.status).sort(), [201, 409]);
+  assert.equal(results.find((r) => r.status === 409)!.body.error, 'quota');
+  // Both passed the checks on what they read, and both tried their transaction: the condition decided.
+  assert.equal(db.calls.slice(before).filter((c) => c.name === 'TransactWriteCommand').length, 2);
+  assert.equal(quota()!.usedBytes, OBSERVER_QUOTA_BYTES - 40 * GiB);
+
+  // The response quota: 200 GiB, two uploads of 120 GiB to the same response at once.
+  db.tables.responses.find((i) => i.sk === 'QUOTA')!.usedBytes = 0;
+  const c = await licensed();
+  const two = await Promise.all([start(c, { ...FRAME, bytes: 120 * GiB }), start(c, { ...FRAME, name: 'x.fits', bytes: 120 * GiB })]);
+  assert.deepEqual(two.map((r) => r.status).sort(), [201, 409]);
+  assert.equal(two.find((r) => r.status === 409)!.body.error, 'response_quota');
+  assert.equal(responseItem(c)!.usedBytes, 120 * GiB);
+  assert.equal(responseItem(c)!.uploads, 1);
+  assert.equal(quota()!.usedBytes, 120 * GiB, 'the loser reserved nothing');
+
+  // A zip response: two concurrent starts, one file.
+  const z = await licensed(asObs, 'zip');
+  const zips = await Promise.all([start(z, { name: 'a.zip', bytes: 10 }), start(z, { name: 'b.zip', bytes: 10 })]);
+  assert.deepEqual(zips.map((r) => r.status).sort(), [201, 409]);
+});
+
+// ------------------------------------------------------------ files, mode, delete
+
+test('mode switch: confirmed, it deletes every uploaded file and releases the quota; never while uploading', async () => {
+  const id = await licensed();
+  await uploaded(id, { ...FRAME, name: 'a.fits', bytes: 10 });
+  await uploaded(id, { ...FRAME, name: 'b.fits', bytes: 20 });
+  const keys = [...s3.objects.keys()];
+  assert.equal(keys.length, 2);
+  const ask = await call('PUT /api/responses/{id}', { id }, { mode: 'zip' }, asObs);
+  assert.equal(ask.status, 409);
+  assert.equal(ask.body.error, 'confirm_required');
+  assert.equal(ask.body.files, 2);
+  assert.equal(s3.objects.size, 2);
+
+  const u = (await start(id, { ...FRAME, name: 'c.fits', bytes: 5 })).body.upload as Item;
+  assert.equal((await call('PUT /api/responses/{id}', { id }, { mode: 'zip', confirm: true }, asObs)).body.error, 'uploads_in_progress');
+  await call('DELETE /api/responses/{id}/uploads/{uid}', { id, uid: String(u.id) }, undefined, asObs);
+
+  const ok = await call('PUT /api/responses/{id}', { id }, { mode: 'zip', confirm: true, note: 'Clouds after 23:00.' }, asObs);
+  assert.equal(ok.status, 200, JSON.stringify(ok.body));
+  assert.equal(ok.body.deletedFiles, 2);
+  assert.equal((ok.body.response as Item).mode, 'zip');
+  assert.equal((ok.body.response as Item).note, 'Clouds after 23:00.');
+  assert.equal(s3.objects.size, 0);
+  assert.equal(db.tables.responses.filter((i) => String(i.sk).startsWith('FILE#')).length, 0);
+  assert.deepEqual([quota()!.usedBytes, quota()!.storedBytes], [0, 0]);
+  const resp = responseItem(id)!;
+  assert.deepEqual([resp.fileCount, resp.bytes, resp.usedBytes], [0, 0, 0]);
+});
+
+test('update: note and links are checked; unknown fields refused', async () => {
+  const id = await createResponse();
+  assert.equal((await call('PUT /api/responses/{id}', { id }, { note: 'x'.repeat(4001) }, asObs)).status, 400);
+  assert.equal((await call('PUT /api/responses/{id}', { id }, { externalLinks: [{ label: 'AAVSO', url: 'http://insecure.example' }] }, asObs)).status, 400);
+  assert.equal((await call('PUT /api/responses/{id}', { id }, { status: 'submitted' }, asObs)).status, 400);
+  const ok = await call('PUT /api/responses/{id}', { id }, { externalLinks: [{ label: 'AAVSO', url: 'https://www.aavso.org/x' }] }, asObs);
+  assert.equal(ok.status, 200);
+  assert.deepEqual((ok.body.response as Item).externalLinks, [{ label: 'AAVSO', url: 'https://www.aavso.org/x' }]);
+  assert.equal(responseItem(id)!.status, 'draft');
+});
+
+test('file delete before submit: the object and the item go, the quota is released', async () => {
+  const id = await licensed();
+  const fid = await uploaded(id, { ...FRAME, bytes: 77 });
+  const r = await call('DELETE /api/responses/{id}/files/{fid}', { id, fid }, undefined, asObs);
+  assert.equal(r.status, 200);
+  assert.equal(s3.objects.size, 0);
+  assert.deepEqual([quota()!.usedBytes, quota()!.storedBytes], [0, 0]);
+  assert.deepEqual([responseItem(id)!.fileCount, responseItem(id)!.bytes], [0, 0]);
+  assert.equal((await call('DELETE /api/responses/{id}/files/{fid}', { id, fid }, undefined, asObs)).status, 404);
+});
+
+test('delete an unsubmitted response: uploads aborted, files and quota released, the item gone', async () => {
+  const id = await licensed();
+  await uploaded(id, { ...FRAME, bytes: 40 });
+  const big = (await start(id, { ...FRAME, name: 'big.fits', bytes: 2 * PART_BYTES })).body.upload as Item;
+  assert.equal(s3.uploads.size, 1);
+  const r = await call('DELETE /api/responses/{id}', { id }, undefined, asObs);
+  assert.equal(r.status, 200);
+  assert.equal(responseItem(id), undefined);
+  assert.equal(db.tables.responses.filter((i) => String(i.sk).includes(keyPart(id))).length, 0);
+  assert.equal(s3.objects.size, 0);
+  assert.equal(s3.uploads.size, 0, `upload ${big.id} aborted`);
+  assert.deepEqual([quota()!.usedBytes, quota()!.storedBytes, quota()!.reservedBytes], [0, 0, 0]);
+});
+
+// ------------------------------------------------------------ submit
+
+test('submit: refused without files, while uploading, or with an unsafe zip; then frozen, and counted on the commitment', async () => {
+  const id = await createResponse();
+  assert.equal((await call('POST /api/responses/{id}/submit', { id }, undefined, asObs)).body.error, 'cannot_submit');
+  await license(id);
+  const empty = await call('POST /api/responses/{id}/submit', { id }, undefined, asObs);
+  assert.equal(empty.body.error, 'cannot_submit');
+  assert.deepEqual(empty.body.reasons, ['Upload at least one file.']);
+
+  const fid = await uploaded(id);
+  const u = (await start(id, { ...FRAME, name: 'second.fits' })).body.upload as Item;
+  const busy = await call('POST /api/responses/{id}/submit', { id }, undefined, asObs);
+  assert.equal(busy.body.error, 'cannot_submit');
+  assert.match(JSON.stringify(busy.body.reasons), /uploads in progress/);
+  await call('DELETE /api/responses/{id}/uploads/{uid}', { id, uid: String(u.id) }, undefined, asObs);
+
+  const r = await call('POST /api/responses/{id}/submit', { id }, undefined, asObs);
+  assert.equal(r.status, 200);
+  assert.equal((r.body.response as Item).status, 'submitted');
+  assert.equal(responseItem(id)!.submittedAt, new Date(NOW).toISOString());
+  assert.equal(db.find('requests', { pk: `REQ#${REQ}`, sk: `COMMIT#${OBS}` })!.responses, 1);
+
+  // Frozen: no uploads, deletes, edits, mode switches or second submit.
+  const snapshot = JSON.stringify(db.tables);
+  assert.equal((await start(id)).body.error, 'frozen');
+  assert.equal((await call('DELETE /api/responses/{id}/files/{fid}', { id, fid }, undefined, asObs)).body.error, 'frozen');
+  assert.equal((await call('PUT /api/responses/{id}', { id }, { note: 'later' }, asObs)).body.error, 'frozen');
+  assert.equal((await call('PUT /api/responses/{id}', { id }, { mode: 'zip', confirm: true }, asObs)).body.error, 'frozen');
+  assert.equal((await call('DELETE /api/responses/{id}', { id }, undefined, asObs)).body.error, 'frozen');
+  assert.equal((await call('POST /api/responses/{id}/license', { id }, { version: OBSERVATION_LICENSE.version }, asObs)).body.error, 'frozen');
+  assert.equal((await call('POST /api/responses/{id}/submit', { id }, undefined, asObs)).body.error, 'already_submitted');
+  assert.equal(JSON.stringify(db.tables), snapshot);
+  assert.equal(s3.objects.size, 1);
+
+  // A second submitted response counts too.
+  await submitted();
+  assert.equal(db.find('requests', { pk: `REQ#${REQ}`, sk: `COMMIT#${OBS}` })!.responses, 2);
+});
+
+test('submit: a zip with executables or extreme compression, or not yet inspected, is refused (stored inspection)', async () => {
+  const id = await licensed(asObs, 'zip');
+  const u = (await start(id, { name: 'night.zip', bytes: 100 })).body.upload as Item;
+  const uid = String(u.id);
+  const mpu = String(db.find('responses', { pk: `REQ#${REQ}`, sk: `UPLOAD#${keyPart(id)}#${uid}` })!.s3UploadId);
+  const etag = s3.putPart(mpu, 1, 100);
+  const done = await call('POST /api/responses/{id}/uploads/{uid}/complete', { id, uid }, { parts: [{ partNumber: 1, etag }] }, asObs);
+  assert.equal(done.status, 201);
+  const fid = String((done.body.file as Item).id);
+  const refused = async () => (await call('POST /api/responses/{id}/submit', { id }, undefined, asObs)).body;
+  assert.match(JSON.stringify((await refused()).reasons), /still being checked/);
+  const zip = (flags: string[]) => ({ status: 'ok', format: 'zip', zip: { entries: 3, compressedBytes: 90, uncompressedBytes: 900, flags, flagged: [] } });
+  inspect(id, fid, zip(['executable']));
+  assert.match(JSON.stringify((await refused()).reasons), /programs or scripts/);
+  inspect(id, fid, zip(['high-ratio']));
+  assert.match(JSON.stringify((await refused()).reasons), /expand more than 100 times/);
+  inspect(id, fid, zip([]));
+  assert.equal((await call('POST /api/responses/{id}/submit', { id }, undefined, asObs)).status, 200);
+});
+
+// ------------------------------------------------------------ researcher access
+
+test('the request owner lists and sees submitted responses only, without the observer\'s sub, and marks them received', async () => {
+  const draft = await licensed();
+  await uploaded(draft);
+  const done = await submitted();
+  const list = await call('GET /api/requests/{id}/responses', { id: REQ }, undefined, asOwner);
+  assert.equal(list.status, 200);
+  assert.deepEqual((list.body.responses as Item[]).map((r) => r.id), [done]);
+  const text = JSON.stringify(list.body);
+  assert.ok(!text.includes(OBS), 'no sub');
+  assert.ok(text.includes('Grace Hopper'));
+
+  assert.equal((await call('GET /api/responses/{id}', { id: draft }, undefined, asOwner)).status, 404, 'not before submit');
+  const one = await call('GET /api/responses/{id}', { id: done }, undefined, asOwner);
+  assert.equal(one.status, 200);
+  assert.ok(!JSON.stringify(one.body).includes(OBS));
+  const files = one.body.files as Item[];
+  assert.equal(files.length, 1);
+  assert.equal(files[0].name, 'light_001.fits');
+  assert.equal(files[0].s3Key, undefined);
+  assert.deepEqual(((one.body.response as Item).license as Item).grantees, { researcherName: 'Ada Lovelace', institution: 'University of Somewhere' });
+  assert.equal(one.body.uploads, undefined);
+
+  assert.equal((await call('POST /api/responses/{id}/received', { id: draft }, undefined, asOwner)).status, 404);
+  const rec = await call('POST /api/responses/{id}/received', { id: done }, undefined, asOwner);
+  assert.equal(rec.status, 200);
+  assert.equal((rec.body.response as Item).receivedAt, new Date(NOW).toISOString());
+  // Idempotent: the first time stays.
+  assert.equal((await call('POST /api/responses/{id}/received', { id: done }, undefined, asOwner)).status, 200);
+  assert.equal(responseItem(done)!.receivedAt, new Date(NOW).toISOString());
+  // Not the observer's to mark, nor another researcher's.
+  assert.equal((await call('POST /api/responses/{id}/received', { id: done }, undefined, asObs)).status, 403);
+  assert.equal((await call('POST /api/responses/{id}/received', { id: done }, undefined, asRival)).status, 404);
+});
+
+test('only response items carry observerSub, so the by-observer index lists responses only', async () => {
+  const id = await licensed();
+  await uploaded(id);
+  await start(id, { ...FRAME, name: 'next.fits' });
+  const withSub = db.tables.responses.filter((i) => i.observerSub !== undefined).map((i) => String(i.sk).split('#')[0]);
+  assert.deepEqual(withSub, ['RESP']);
+});
+
+test('the observer sees their own response with files, uploads in progress, warnings and whether it can be submitted; "mine" lists them', async () => {
+  const id = await licensed();
+  const fid = await uploaded(id);
+  inspect(id, fid, { status: 'ok', format: 'fits', properties: { imageType: 'Dark Frame', filter: 'R' }, hasLocation: true, hasObserver: false });
+  await start(id, { ...FRAME, name: 'next.fits' });
+  const r = await call('GET /api/responses/{id}', { id }, undefined, asObs);
+  assert.equal(r.status, 200);
+  const file = (r.body.files as Item[])[0];
+  const codes = (file.warnings as Item[]).map((w) => w.code);
+  assert.ok(codes.includes('location-present'), JSON.stringify(codes));
+  assert.ok(codes.includes('type-mismatch'), JSON.stringify(codes));
+  assert.equal((r.body.uploads as Item[]).length, 1);
+  assert.equal((r.body.submit as Item).ok, false);
+  assert.equal((r.body.request as Item).title, 'Request 1');
+  const mine = await call('GET /api/responses/mine', undefined, undefined, asObs);
+  assert.deepEqual((mine.body.responses as Item[]).map((x) => [x.id, (x.request as Item).title]), [[id, 'Request 1']]);
+});
+
+test('no route returns a download URL: presigned URLs are uploads only, and no response carries an S3 key', async () => {
+  const id = await submitted();
+  await call('GET /api/responses/{id}', { id }, undefined, asOwner);
+  await call('GET /api/requests/{id}/responses', { id: REQ }, undefined, asOwner);
+  await call('GET /api/responses/{id}', { id }, undefined, asObs);
+  await call('GET /api/responses/mine', undefined, undefined, asObs);
+  const other = await licensed();
+  await start(other, { ...FRAME, bytes: 2 * PART_BYTES });
+  for (const body of bodies) {
+    assert.ok(!body.includes('s3Key'), body);
+    for (const m of body.matchAll(/https:\/\/[^"]+/g)) {
+      const url = new URL(m[0].replace(/\\u0026/g, '&'));
+      if (!url.hostname.includes('amazonaws.com')) continue;
+      assert.ok(['PutObject', 'UploadPart'].includes(String(url.searchParams.get('x-id'))), m[0]);
+    }
+  }
+  // The function's role cannot presign anything else: the only commands it presigns are PUT and UploadPart.
+  const source = readFileSync(new URL('../src/handlers/responses.ts', import.meta.url), 'utf8');
+  assert.doesNotMatch(source, /GetObjectCommand/);
+});
+
+// ------------------------------------------------------------ moderation
+
+test('moderation: requests:moderate removes a response\'s files with a reason, audited in the same transaction; the record stays', async () => {
+  const id = await submitted();
+  const key = [...s3.objects.keys()][0];
+  assert.equal((await call('POST /api/responses/{id}/remove', { id }, { reason: '' }, asAdmin)).status, 400);
+  assert.equal((await call('POST /api/responses/{id}/remove', { id }, { reason: 'x'.repeat(501) }, asAdmin)).status, 400);
+  assert.equal((await call('POST /api/responses/{id}/remove', { id }, { reason: 'Not observations' }, asOwner)).status, 403);
+  assert.equal(db.tables.authz.length, 0);
+
+  const r = await call('POST /api/responses/{id}/remove', { id }, { reason: 'Not observations' }, asAdmin);
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  assert.equal((r.body.response as Item).status, 'removed');
+  assert.equal(r.body.deletedFiles, 1);
+  assert.equal(s3.objects.has(key), false);
+  const resp = responseItem(id)!;
+  assert.equal(resp.status, 'removed');
+  assert.deepEqual(resp.removal, { reason: 'Not observations', at: new Date(NOW).toISOString() });
+  assert.deepEqual([resp.fileCount, resp.bytes], [0, 0]);
+  assert.deepEqual([quota()!.usedBytes, quota()!.storedBytes], [0, 0]);
+
+  // One audit entry, written in the same transaction as the status change.
+  assert.equal(db.tables.authz.length, 1);
+  const entry = db.tables.authz[0];
+  assert.match(String(entry.pk), /^AUDIT#2026-12$/);
+  assert.equal(entry.actorSub, ADMIN);
+  assert.equal(entry.action, 'response.remove');
+  assert.equal(entry.targetSub, OBS);
+  assert.deepEqual(entry.after, { status: 'removed', reason: 'Not observations' });
+  const tx = db.calls.filter((c) => c.name === 'TransactWriteCommand').at(-1)!;
+  const tables = (tx.input.TransactItems as Item[]).map((op) => (Object.values(op)[0] as Item).TableName);
+  assert.deepEqual(tables, ['responses', 'authz']);
+
+  // Again: nothing more to audit or delete; the researcher still sees the record, without files.
+  assert.equal((await call('POST /api/responses/{id}/remove', { id }, { reason: 'again' }, asAdmin)).status, 200);
+  assert.equal(db.tables.authz.length, 1);
+  const seen = await call('GET /api/responses/{id}', { id }, undefined, asOwner);
+  assert.equal((seen.body.response as Item).status, 'removed');
+  assert.deepEqual(seen.body.files, []);
+});
+
+test('moderation of a licensed response aborts its uploads and releases the reservations', async () => {
+  const id = await licensed();
+  await uploaded(id);
+  await start(id, { ...FRAME, name: 'big.fits', bytes: 2 * PART_BYTES });
+  const r = await call('POST /api/responses/{id}/remove', { id }, { reason: 'Spam' }, asAdmin);
+  assert.equal(r.status, 200);
+  assert.equal(r.body.releasedUploads, 1);
+  assert.equal(s3.uploads.size, 0);
+  assert.deepEqual([quota()!.usedBytes, quota()!.storedBytes, quota()!.reservedBytes], [0, 0, 0]);
+  // A removed response takes no more uploads.
+  assert.equal((await start(id)).body.error, 'frozen');
+});
+
+test('logs carry no key, file name, name or note (the request line names only the caller\'s sub, as on every route)', async () => {
+  const id = await licensed();
+  await call('PUT /api/responses/{id}', { id }, { note: 'Secret site notes' }, asObs);
+  await uploaded(id);
+  await call('POST /api/responses/{id}/submit', { id }, undefined, asObs);
+  await call('POST /api/responses/{id}/remove', { id }, { reason: 'Spam' }, asAdmin);
+  const text = logs.join('\n');
+  for (const secret of [`responses/${REQ}`, 'light_001', 'Grace', 'Secret site notes', 'Not observations']) assert.ok(!text.includes(secret), secret);
+});

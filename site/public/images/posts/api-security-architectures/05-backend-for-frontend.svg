@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="760" height="480" viewBox="0 0 760 480" role="img">
+<defs><marker id="arrow" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0 0 L8 4 L0 8 Z" fill="#526174"/></marker></defs>
+<rect width="760" height="480" rx="12" fill="#ffffff"/>
+<rect x="25" y="20" width="710" height="58" rx="8" fill="#f1f5f9" stroke="#64748b" stroke-width="1.8"/>
+<text x="380.0" y="55.0" font-family="Arial, Helvetica, sans-serif" font-size="17" text-anchor="middle" font-weight="600" fill="#233247">Browser application</text>
+<path d="M25 95 L735 95" fill="none" stroke="#526174" stroke-width="1.8" stroke-linejoin="round" stroke-dasharray="6 5"/>
+<text x="30" y="114" font-family="Arial, Helvetica, sans-serif" font-size="13" text-anchor="start" font-weight="600" fill="#233247">SERVER-SIDE TRUST BOUNDARY</text>
+<rect x="25" y="180" width="420" height="76" rx="8" fill="#f1edff" stroke="#7555ba" stroke-width="1.8"/>
+<text x="235.0" y="213.5" font-family="Arial, Helvetica, sans-serif" font-size="17" text-anchor="middle" font-weight="600" fill="#233247">Backend for Frontend</text>
+<text x="235.0" y="234.5" font-family="Arial, Helvetica, sans-serif" font-size="17" text-anchor="middle" font-weight="400" fill="#233247">API Gateway / Lambda</text>
+<rect x="500" y="130" width="235" height="58" rx="8" fill="#fff5e5" stroke="#b77926" stroke-width="1.8"/>
+<text x="617.5" y="165.0" font-family="Arial, Helvetica, sans-serif" font-size="17" text-anchor="middle" font-weight="600" fill="#233247">Cognito</text>
+<rect x="500" y="260" width="235" height="76" rx="8" fill="#e9f1fb" stroke="#4075ab" stroke-width="1.8"/>
+<text x="617.5" y="293.5" font-family="Arial, Helvetica, sans-serif" font-size="17" text-anchor="middle" font-weight="600" fill="#233247">DynamoDB</text>
+<text x="617.5" y="314.5" font-family="Arial, Helvetica, sans-serif" font-size="17" text-anchor="middle" font-weight="400" fill="#233247">Session store</text>
+<path d="M140 78 L140 180" fill="none" stroke="#526174" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<path d="M240 180 L240 78" fill="none" stroke="#526174" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<text x="322" y="145" font-family="Arial, Helvetica, sans-serif" font-size="14" text-anchor="middle" font-weight="400" fill="#233247">Session cookie / API requests</text>
+<path d="M445 200 L470 200 L470 159 L500 159" fill="none" stroke="#526174" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<text x="470" y="130" font-family="Arial, Helvetica, sans-serif" font-size="14" text-anchor="middle" font-weight="400" fill="#233247">OAuth</text>
+<path d="M445 237 L470 237 L470 298 L500 298" fill="none" stroke="#526174" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<text x="480" y="351" font-family="Arial, Helvetica, sans-serif" font-size="14" text-anchor="middle" font-weight="400" fill="#233247">Session / OAuth tokens</text>
+<rect x="25" y="404" width="710" height="53" rx="8" fill="#e7f5ef" stroke="#25876a" stroke-width="1.8"/>
+<text x="380.0" y="436.5" font-family="Arial, Helvetica, sans-serif" font-size="17" text-anchor="middle" font-weight="600" fill="#233247">Protected application APIs</text>
+<path d="M235 256 L235 404" fill="none" stroke="#526174" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<text x="337" y="378" font-family="Arial, Helvetica, sans-serif" font-size="14" text-anchor="middle" font-weight="400" fill="#233247">Server-held access token</text>
+</svg>

@@ -1,0 +1,20 @@
+<p>This article is for administrators. It explains the <strong>Routes</strong> tab.</p>
+
+<h2 id="what">What a route requirement is</h2>
+<p>Each API route (for example <code>PATCH /api/profile</code>) lists the permissions a caller must hold. <strong>All</strong> listed permissions are required; one is the normal case. <code>authenticated</code> means "any signed-in user".</p>
+
+<h2 id="unmapped">Unmapped routes</h2>
+<p>A route with no requirement is marked <strong>Unmapped</strong> and is <strong>denied to everyone</strong> until you map it. This is deliberate: a new route is closed until someone opens it on purpose. To open it to every signed-in user, map it to <code>authenticated</code>.</p>
+
+<h2 id="edit">Editing a route</h2>
+<ol>
+  <li>Choose the edit button on the route.</li>
+  <li>Tick the permissions it requires, then <strong>Review changes…</strong>.</li>
+  <li>Confirm. The change is recorded in the <a data-help="admin-audit-log" href="/help/admin-audit-log">audit log</a> and reaches the API within about ten seconds.</li>
+</ol>
+
+<h2 id="floor">Admin routes</h2>
+<p>Every route under <code>/api/admin/</code> always requires <code>admin</code>. It is shown locked: you can add requirements to such a route but never remove that one.</p>
+
+<h2 id="stale">Stale requirements</h2>
+<p>If a route no longer exists in the API, its saved requirement is listed under <strong>Stale requirements</strong>. It has no effect; remove it to tidy up.</p>
