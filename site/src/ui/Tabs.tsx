@@ -7,6 +7,8 @@ import type { KeyboardEvent } from 'react';
 export interface TabItem {
   id: string;
   label: string;
+  /** A count shown after the label (read as "N new"); hidden when 0 or absent. */
+  badge?: number;
 }
 
 export const tabDomId = (idPrefix: string, id: string) => `${idPrefix}-${id}`;
@@ -48,6 +50,12 @@ export function Tabs({ tabs, selected, onSelect, label, idPrefix, panelId, class
           onClick={() => onSelect(t.id)}
         >
           {t.label}
+          {t.badge ? (
+            <span className="tab-badge">
+              <span aria-hidden="true">{t.badge}</span>
+              <span className="visually-hidden"> ({t.badge} new)</span>
+            </span>
+          ) : null}
         </button>
       ))}
     </div>

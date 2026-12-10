@@ -2,7 +2,7 @@
 id: T-111
 title: Admin Inbox tab: list, badge, message view, reply, GitHub issue dialog
 milestone: M14 Contact and Inbox
-status: todo
+status: done
 depends: [T-109, T-089]
 size: M
 model: sonnet
@@ -26,9 +26,9 @@ Design: `docs/design/contact-inbox.md` §6, decision 2 (public repository). The 
 - GitHub App integration.
 
 ## Acceptance criteria
-- [ ] Scope 1–4.
-- [ ] `npm --prefix site run lint:css` passes.
-- [ ] `tools/ci.sh` passes.
+- [x] Scope 1–4.
+- [x] `npm --prefix site run lint:css` passes.
+- [x] `tools/ci.sh` passes.
 
 ## Verify
 ```bash
@@ -40,3 +40,6 @@ tools/ci.sh
 -
 
 ## Progress log
+- 2026-12-09: Resumed an interrupted run. Reviewed the existing work (Inbox tab, `inbox.ts` helpers, `site/src/config.ts` repository setting, nav entry with flag `contact` + permission `inbox:manage`, count badge via `Tabs` `badge`) and found it complete but untested. Added `site/src/admin/inbox.test.ts` (identity never in the URL, sender email in the message left in the body with a warning, labels by topic, URL encoding, length limit/truncation) and `inbox-tab.test.tsx` (badge and access, list/filters, tab order, axe, plain-text rendering, status change, reply preview and send, GitHub dialog: public warning, link attributes, identity block, paste-back validation and save).
+  Verification: `npm --prefix site test` 298 passed; `npm --prefix site run lint:css` ok; `tools/ci.sh` CI OK.
+  Deviation: the dialog also disables **Open on GitHub** while the draft contains the sender's own email, name or account id (stricter than the ticket's warning; other emails only warn).

@@ -35,6 +35,7 @@ export const NAV: NavItem[] = [
   { id: 'admin.audit', place: 'admin', to: 'audit', label: 'Audit', access: { permission: 'admin' } },
   { id: 'admin.usage', place: 'admin', to: 'usage', label: 'Usage', access: { permission: 'usage:read' } },
   { id: 'admin.researchers', place: 'admin', to: 'researchers', label: 'Researchers', access: { feature: 'researchers', permission: 'researchers:review' } },
+  { id: 'admin.inbox', place: 'admin', to: 'inbox', label: 'Inbox', access: { feature: 'contact', permission: 'inbox:manage' } },
   // The reviewers' pending count next to the admin link (T-022); same access as the tab.
   { id: 'header.pending', place: 'header', to: '/admin?tab=researchers', label: 'Pending researcher applications', access: { feature: 'researchers', permission: 'researchers:review' } },
   { id: 'profile.researcher', place: 'profile', to: '/researcher', label: 'Researcher status', access: { feature: 'researchers' } },
