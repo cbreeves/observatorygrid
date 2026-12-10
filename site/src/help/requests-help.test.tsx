@@ -29,7 +29,13 @@ test('the moderation article is for moderators only, and only while requests is 
 
 test('hidden articles are not searchable either', () => {
   const plain = accessibleArticles({ signedIn: true, permissions: ['authenticated', 'observer'], features: ['help', 'requests'], ready: true });
-  for (const q of ['wizard', 'unpublish', 'co-authorship', 'needs re-check']) expect(searchArticles(q, plain), q).toEqual([]);
+  // Observers legitimately see the Find requests articles, which share words with these (e.g. co-authorship),
+  // so check that no hidden article is found rather than that nothing is.
+  const hidden = [...MINE, ADMIN];
+  for (const q of ['wizard', 'unpublish', 'co-authorship', 'needs re-check']) {
+    const found = searchArticles(q, plain).map((a) => a.id);
+    expect(found.filter((id) => hidden.includes(id)), q).toEqual([]);
+  }
 });
 
 test('each screen has its article, including the pages with an id in the path', () => {

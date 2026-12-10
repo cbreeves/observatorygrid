@@ -51,3 +51,8 @@ tools/ci.sh
 - Tests: `help/requests-help.test.tsx` (access by flag/permission, routes incl. id paths, hidden-from-search, tip keys); `content.test.tsx` now scans `requests/` for tip keys; `admin-help.test.tsx` list of Administration articles gained the new one (expected consequence, no check loosened).
 - Environment: ran `npm ci` in `site/` and `shared/` (missing in this worktree).
 - Verify: `npm --prefix site test` 387 passed; `lint:css` ok; `tools/ci.sh` CI OK.
+
+### 2026-12-10 — merge with react-site-and-cloudformation (interactive session, human-approved test change)
+- Conflicts in `site/src/help/`: `index.ts` keeps the base's `REQUESTS_ACCESS` (requests flag, `observer`) for the Find requests articles and adds `RESEARCHER_REQUESTS_ACCESS` (requests flag, `requests:create`) for `creating-a-request`, `credit-policies` and `reviewing-commitments`; `articlesForRoute` is the base's version (`:param` routes, literal paths win); `glossary.ts` keeps both sets of entries; `content.test.tsx` takes the base's directory list.
+- **Test change (rule 5, approved by the human 2026-12-10):** `requests-help.test.tsx` "hidden articles are not searchable either" asserted that an observer's search for each query returns nothing. After the merge observers legitimately see the Find requests articles, one of which mentions co-authorship, so the empty-result assertion no longer tests visibility. It now asserts that none of the hidden articles (the researcher articles and the moderation article) appear in the results for the same queries, which is what the test is meant to prove.
+- Verification: `tools/check.sh --area site` OK; `tools/ci.sh` CI OK.

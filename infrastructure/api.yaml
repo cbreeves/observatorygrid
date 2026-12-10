@@ -1109,6 +1109,55 @@ Resources:
                 Condition:
                   ForAllValues:StringLike:
                     dynamodb:LeadingKeys: ['REQ#*']
+              # Responses (docs/design/request-responses.md §8, T-072): the responses to a
+              # researcher's requests and an observer's unsubmitted responses are deleted
+              # with their files, comments and reservations, and the observer's quota item...
+              - Sid: ErasureResponses
+                Effect: Allow
+                Action: [dynamodb:Query, dynamodb:DeleteItem]
+                Resource: !GetAtt ResponsesTable.Arn
+                Condition:
+                  ForAllValues:StringLike:
+                    dynamodb:LeadingKeys: ['REQ#*', 'OBS#*']
+              # ...an observer's responses are found through by-observer...
+              - Sid: ErasureResponsesByObserver
+                Effect: Allow
+                Action: dynamodb:Query
+                Resource: !Sub ${ResponsesTable.Arn}/index/by-observer
+              # ...a submitted one stays with observerSub and observerName pseudonymized
+              # (PartiQL UPDATE: never creates an item)...
+              - Sid: ErasureResponsesRewrite
+                Effect: Allow
+                Action: dynamodb:PartiQLUpdate
+                Resource: !GetAtt ResponsesTable.Arn
+                Condition:
+                  ForAllValues:StringLike:
+                    dynamodb:LeadingKeys: ['REQ#*']
+                  ForAllValues:StringEquals:
+                    dynamodb:Attributes: [pk, sk, observerSub, observerName]
+                  # ForAllValues is true when the key is absent; Null requires it present.
+                  'Null':
+                    dynamodb:Attributes: 'false'
+              # ...other observers whose responses to a deleted researcher's request go
+              # get the space back in their quota item (counters only).
+              - Sid: ErasureResponseQuotas
+                Effect: Allow
+                Action: dynamodb:UpdateItem
+                Resource: !GetAtt ResponsesTable.Arn
+                Condition:
+                  ForAllValues:StringLike:
+                    dynamodb:LeadingKeys: ['OBS#*']
+                  ForAllValues:StringEquals:
+                    dynamodb:Attributes: [pk, sk, usedBytes, storedBytes, reservedBytes]
+                  # ForAllValues is true when the key is absent; Null requires it present.
+                  'Null':
+                    dynamodb:Attributes: 'false'
+              # The files of the deleted responses: deleted, and uploads in progress aborted,
+              # under responses/ only. Nothing is read, so no key access is needed.
+              - Sid: ErasureObservations
+                Effect: Allow
+                Action: [s3:DeleteObject, s3:AbortMultipartUpload]
+                Resource: !Sub arn:${AWS::Partition}:s3:::observatorygrid-observations-${AWS::AccountId}-${AWS::Region}/responses/*
               - Sid: UnsubscribeOnDeletion
                 Effect: Allow
                 Action: ses:DeleteContact
@@ -1693,14 +1742,57 @@ Resources:
                 Effect: Allow
                 Action: dynamodb:Query
                 Resource: !Sub ${ResponsesTable.Arn}/index/by-observer
-              # The request and the caller's commitment (§8: RequestsTable read). Read-only.
+              # The request and the caller's commitment (§8: RequestsTable read).
               - Sid: RequestsRead
                 Effect: Allow
-                Action: [dynamodb:GetItem, dynamodb:Query]
+                Action: dynamodb:GetItem
                 Resource: !GetAtt RequestsTable.Arn
                 Condition:
                   ForAllValues:StringLike:
                     dynamodb:LeadingKeys: ['REQ#*']
+              # Submitting counts the response on the observer's commitment (§10, T-072):
+              # the `responses` counter only, of an existing commitment (condition on sk).
+              - Sid: CommitmentResponsesCount
+                Effect: Allow
+                Action: dynamodb:UpdateItem
+                Resource: !GetAtt RequestsTable.Arn
+                Condition:
+                  ForAllValues:StringLike:
+                    dynamodb:LeadingKeys: ['REQ#*']
+                  ForAllValues:StringEquals:
+                    dynamodb:Attributes: [pk, sk, responses]
+                  # ForAllValues is true when the key is absent; Null requires it present.
+                  'Null':
+                    dynamodb:Attributes: 'false'
+              # The license records its grantees (§3, §9): the researcher's display name
+              # (one GetItem by sub)...
+              - Sid: ProfileRead
+                Effect: Allow
+                Action: dynamodb:GetItem
+                Resource: !GetAtt ProfileTable.Arn
+              # ...and the institution of their approved application (the request owner's
+              # USER#<sub> partition). Read-only.
+              - Sid: ApplicationsRead
+                Effect: Allow
+                Action: dynamodb:Query
+                Resource: !GetAtt ApplicationsTable.Arn
+                Condition:
+                  ForAllValues:StringLike:
+                    dynamodb:LeadingKeys: ['USER#*']
+              # Removing a response is audited (authorization.md §5): the entry is written
+              # with the change, without touching CONFIG/VERSION. Only these attributes.
+              - Sid: AuthzAuditEntries
+                Effect: Allow
+                Action: dynamodb:PutItem
+                Resource: !GetAtt AuthzTable.Arn
+                Condition:
+                  ForAllValues:StringLike:
+                    dynamodb:LeadingKeys: ['AUDIT#*']
+                  ForAllValues:StringEquals:
+                    dynamodb:Attributes: [pk, sk, at, actorSub, action, target, targetSub, before, after]
+                  # ForAllValues is true when the key is absent; Null requires it present.
+                  'Null':
+                    dynamodb:Attributes: 'false'
               # Presigning signs with this role, so these are exactly what upload URLs can do (§4):
               # PutObject covers PUT, CreateMultipartUpload, UploadPart and CompleteMultipartUpload;
               # GetObject is HeadObject (settling a reservation); DeleteObject removes files.
@@ -2196,6 +2288,8 @@ Resources:
           INBOX_TABLE: !Ref InboxTable
           EQUIPMENT_TABLE: !Ref EquipmentTable
           REQUESTS_TABLE: !Ref RequestsTable
+          RESPONSES_TABLE: !Ref ResponsesTable
+          OBSERVATIONS_BUCKET: !Sub observatorygrid-observations-${AWS::AccountId}-${AWS::Region}
 
   AuthorizerFunction:
     Type: AWS::Lambda::Function
@@ -2355,14 +2449,14 @@ Resources:
         - Id: requests-expiry-sweep
           Arn: !GetAtt RequestsFunction.Arn
 
-  # Responses (docs/design/request-responses.md). T-071 deploys placeholders: the API function serves
-  # no route, inspection only counts records, the sweep does nothing (T-072, T-074 fill them in).
+  # Responses (docs/design/request-responses.md). The API function serves the routes of §10 behind
+  # the `responses` flag (T-072); inspection only counts records and the sweep does nothing until T-074.
   ResponsesFunction:
     Type: AWS::Lambda::Function
     # Its key access is a separate policy; wait for it, or the first uploads could be refused.
     DependsOn: ResponsesKeyAccess
     Properties:
-      Description: Responses to science requests (uploads, submission, comments); no routes until T-072
+      Description: Responses to science requests (create, license, uploads, submission, researcher access, moderation)
       Runtime: nodejs24.x
       Architectures: [arm64]
       Handler: index.handler
@@ -2377,6 +2471,9 @@ Resources:
         Variables:
           RESPONSES_TABLE: !Ref ResponsesTable
           REQUESTS_TABLE: !Ref RequestsTable
+          PROFILE_TABLE: !Ref ProfileTable
+          APPLICATIONS_TABLE: !Ref ApplicationsTable
+          AUTHZ_TABLE: !Ref AuthzTable
           OBSERVATIONS_BUCKET: !Sub observatorygrid-observations-${AWS::AccountId}-${AWS::Region}
           USAGE_TABLE: !Ref UsageTable
           SITE_ORIGIN: !Sub https://${DomainName}
@@ -2704,6 +2801,15 @@ Resources:
       IntegrationUri: !GetAtt RequestsFunction.Arn
       PayloadFormatVersion: '2.0'
       TimeoutInMillis: 10000
+
+  ResponsesIntegration:
+    Type: AWS::ApiGatewayV2::Integration
+    Properties:
+      ApiId: !Ref HttpApi
+      IntegrationType: AWS_PROXY
+      IntegrationUri: !GetAtt ResponsesFunction.Arn
+      PayloadFormatVersion: '2.0'
+      TimeoutInMillis: 15000
 
   CostsIntegration:
     Type: AWS::ApiGatewayV2::Integration
@@ -3440,6 +3546,139 @@ Resources:
       AuthorizerId: !Ref JweAuthorizer
       Target: !Sub integrations/${RequestsIntegration}
 
+  # Responses to science requests (docs/design/request-responses.md section 10; T-072), behind the
+  # responses flag: observer routes need `observer` (the caller's own commitment and response, in
+  # code); the request owner's need `requests:create`; GET /api/responses/{id} serves both
+  # (`authenticated`, decided in code); removal needs `requests:moderate`.
+  ResponsesCreateRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: POST /api/requests/{id}/responses
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${ResponsesIntegration}
+  ResponsesMineRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: GET /api/responses/mine
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${ResponsesIntegration}
+  ResponsesGetRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: GET /api/responses/{id}
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${ResponsesIntegration}
+  ResponsesUpdateRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: PUT /api/responses/{id}
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${ResponsesIntegration}
+  ResponsesDeleteRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: DELETE /api/responses/{id}
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${ResponsesIntegration}
+  ResponsesLicenseRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: POST /api/responses/{id}/license
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${ResponsesIntegration}
+  ResponsesUploadRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: POST /api/responses/{id}/uploads
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${ResponsesIntegration}
+  ResponsesPartsRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: POST /api/responses/{id}/uploads/{uid}/parts
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${ResponsesIntegration}
+  ResponsesListPartsRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: GET /api/responses/{id}/uploads/{uid}/parts
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${ResponsesIntegration}
+  ResponsesCompleteRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: POST /api/responses/{id}/uploads/{uid}/complete
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${ResponsesIntegration}
+  ResponsesAbortRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: DELETE /api/responses/{id}/uploads/{uid}
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${ResponsesIntegration}
+  ResponsesFileDeleteRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: DELETE /api/responses/{id}/files/{fid}
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${ResponsesIntegration}
+  ResponsesSubmitRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: POST /api/responses/{id}/submit
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${ResponsesIntegration}
+  ResponsesForRequestRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: GET /api/requests/{id}/responses
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${ResponsesIntegration}
+  ResponsesReceivedRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: POST /api/responses/{id}/received
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${ResponsesIntegration}
+  ResponsesRemoveRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: POST /api/responses/{id}/remove
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${ResponsesIntegration}
+
   # Platform costs (docs/design/platform-costs.md section 5): any signed-in user, behind the costs flag.
   CostsRoute:
     Type: AWS::ApiGatewayV2::Route
@@ -3522,6 +3761,15 @@ Resources:
       Principal: events.amazonaws.com
       SourceAccount: !Ref AWS::AccountId
       SourceArn: !GetAtt RequestsExpirySchedule.Arn
+
+  ResponsesInvokePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref ResponsesFunction
+      Action: lambda:InvokeFunction
+      Principal: apigateway.amazonaws.com
+      SourceAccount: !Ref AWS::AccountId
+      SourceArn: !Sub arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${HttpApi}/*
 
   CostsInvokePermission:
     Type: AWS::Lambda::Permission

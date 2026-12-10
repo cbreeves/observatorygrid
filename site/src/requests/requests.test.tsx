@@ -6,7 +6,8 @@ import { ApiError } from '../auth/api';
 import { visibleItems } from '../features/nav';
 import { computeCapabilities, type Item, type Site, type Train } from '../../../shared/equipment';
 import type { EquipmentData } from '../equipment/types';
-import { expectNoAxeViolations } from '../test/helpers';
+import userEvent from '@testing-library/user-event';
+import { expectNoAxeViolations, expectTabOrder, nameOf } from '../test/helpers';
 import { fixLink, safeReturn } from './format';
 import type { CommittedRow, DetailResult, PairView, SearchRow } from './types';
 
@@ -104,7 +105,7 @@ describe('Find requests', () => {
     });
     render(<MemoryRouter><RequestsPage /></MemoryRouter>);
     await screen.findByText('Request a');
-    const headings = screen.getAllByRole('heading', { level: 2 }).map((h) => h.textContent);
+    const headings = screen.getAllByRole('heading', { level: 2 }).map((h) => h.firstChild?.textContent?.trim());
     expect(headings).toEqual(['Matches', 'Matches if you add or confirm…', 'Not possible']);
     const links = screen.getAllByRole('link').map((l) => l.textContent).filter((t) => t?.startsWith('Request'));
     expect(links).toEqual(['Request a', 'Request b', 'Request c', 'Request d']);
@@ -217,5 +218,64 @@ describe('My commitments', () => {
     expect(screen.getByText('Needs a re-check')).toBeTruthy();
     expect(screen.getByText(/The researcher changed this request/)).toBeTruthy();
     expect(screen.queryByText(/deliver/i)).toBeNull();
+  });
+});
+
+describe('keyboard order and accessibility', () => {
+  const passPair = pair('match', [{ key: 'visibility', strength: 'hard', outcome: 'pass', reason: 'Visible.' }]);
+
+  test('Find requests: toolbar first, then each request', async () => {
+    routes['/requests/search'] = () => ({ pairs: 1, requests: [row('a', 'match'), row('d', 'no')] });
+    const { container } = render(<MemoryRouter><RequestsPage /></MemoryRouter>);
+    await screen.findByText('Request a');
+    await expectTabOrder(container, [
+      'My commitments', /^Science case/, /^Outcome/, /^Imaging train/, 'Search',
+      'ⓘAbout Matches', 'Request a', 'ⓘAbout Not possible', 'Request d',
+    ]);
+    await expectNoAxeViolations(container);
+  });
+
+  test('request detail and checklist: summary links, commitment, then the checklist with its fixes', async () => {
+    routes['/requests/r1'] = () => detailOf('match-if', [pair('match-if', [
+      { key: 'visibility', strength: 'hard', outcome: 'pass', reason: 'Visible.' },
+      { key: 'timing', strength: 'preferred', outcome: 'unknown', reason: 'Not recorded.', fix: { kind: 'item', itemId: 'c1', field: 'timing' } },
+    ])]);
+    await renderDetail();
+    const main = document.body;
+    await expectTabOrder(main, [
+      'All requests', 'ⓘAbout Windows', 'ⓘAbout Commitment', 'ⓘAbout Train and site pair',
+      'ⓘAbout Visible', 'ⓘAbout Timing', 'ⓘAbout Hard or preferred', 'Fix this',
+    ]);
+    await expectNoAxeViolations(main);
+  });
+
+  test('commit dialog: focus starts on the first field, then follows reading order to the buttons', async () => {
+    routes['/requests/r1'] = () => detailOf('match', [passPair]);
+    await renderDetail();
+    fireEvent.click(screen.getByRole('button', { name: 'Commit' }));
+    const dialog = await screen.findByRole('dialog');
+    // Focus starts on the first field; Tab then follows reading order and stays inside the dialog.
+    const user = userEvent.setup();
+    const seen = [nameOf(document.activeElement as Element)];
+    for (let i = 0; i < 5; i++) {
+      await user.tab();
+      expect(dialog.contains(document.activeElement)).toBe(true);
+      seen.push(nameOf(document.activeElement as Element));
+    }
+    expect(seen[0]).toMatch(/^Imaging train/);
+    expect(seen[1]).toMatch(/^Site/);
+    expect(seen.slice(2)).toEqual(['ⓘAbout What is shared', 'ⓘAbout Location to about 1°', 'Cancel', 'Commit']);
+    await expectNoAxeViolations(dialog);
+  });
+
+  test('My commitments: the links in order, with the re-check tip', async () => {
+    const base = { trainId: 't1', siteId: 's1', displayName: 'Me', summary: EQUIPMENT.trains[0].summary, location: { lat: 52, lon: 0 }, committedAt: '2027-01-01T00:00:00Z', updatedAt: '2027-01-02T00:00:00Z', responses: 0 };
+    routes['/requests/committed'] = () => ({ commitments: [
+      { ...base, requestId: 'b', status: 'needs-recheck', recheckSince: '2027-01-03T00:00:00Z', request: { id: 'b', title: 'Beta', scienceCase: 'astrometry', status: 'published', changedAt: '2027-01-03T00:00:00Z' } },
+    ] });
+    const { container } = render(<MemoryRouter><CommitmentsPage /></MemoryRouter>);
+    await screen.findByText('Beta');
+    await expectTabOrder(container, ['Find requests', 'Beta', 'ⓘAbout Needs a re-check', 'See what changed and re-check']);
+    await expectNoAxeViolations(container);
   });
 });

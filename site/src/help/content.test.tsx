@@ -38,7 +38,7 @@ test('glossary entries are short, and their articles and anchors exist', () => {
 });
 
 test('every tip key used in the source exists in the glossary', () => {
-  const dirs = ['pages', 'components', 'researcher', 'admin', 'ui', 'equipment', 'requests'];
+  const dirs = ['requests', 'pages', 'components', 'researcher', 'admin', 'ui', 'equipment'];
   const root = join(__dirname, '..');
   const used: string[] = [];
   const walk = (dir: string) => {
@@ -109,4 +109,41 @@ test('the equipment page has its four articles, and each tip key its fields use 
   for (const term of ['focal-length', 'aperture', 'f-ratio', 'image-scale', 'fov', 'sampling', 'qe', 'read-noise', 'full-well', 'shutter', 'timing-class', 'bortle', 'sqm', 'seeing', 'mpc-code', 'aavso-code']) {
     expect(Object.keys(GLOSSARY), term).toContain(term);
   }
+});
+
+const REQUESTS = ['finding-requests', 'committing-to-requests', 'science-cases', 'request-requirements'];
+
+test('request articles are hidden without the requests flag, the observer permission or the help flag', () => {
+  const ids = (permissions: string[], features: string[]) => accessibleArticles({ signedIn: true, permissions, features, ready: true }).map((a) => a.id);
+  for (const id of REQUESTS) {
+    expect(ids(['authenticated', 'observer'], ['help', 'requests'])).toContain(id);
+    expect(ids(['authenticated', 'observer'], ['help']), `${id} without flag`).not.toContain(id);
+    expect(ids(['authenticated'], ['help', 'requests']), `${id} without permission`).not.toContain(id);
+    expect(ids(['authenticated', 'observer'], ['requests']), `${id} without help`).not.toContain(id);
+  }
+});
+
+test('the request pages have their articles, including the dynamic request route', async () => {
+  const { articlesForRoute } = await import('.');
+  const all = accessibleArticles({ signedIn: true, permissions: ['authenticated', 'observer'], features: ['help', 'requests'], ready: true });
+  const at = (p: string) => articlesForRoute(p, all).map((a) => a.id);
+  expect(at('/requests')).toEqual(['finding-requests', 'science-cases']);
+  expect(at('/requests/r1')).toEqual(['finding-requests', 'committing-to-requests', 'request-requirements']);
+  expect(at('/requests/committed')).toEqual(['committing-to-requests']);
+  expect(at('/requests/a/b')).toEqual([]);
+});
+
+test('every requirement key and time mode has a tip', async () => {
+  const { REGISTRY } = await import('../../../shared/requests/registry');
+  for (const key of Object.keys(REGISTRY)) expect(Object.keys(GLOSSARY), key).toContain(`req-${key}`);
+  for (const mode of ['windows', 'campaign', 'asap']) expect(Object.keys(GLOSSARY), mode).toContain(`time-${mode}`);
+  for (const k of ['hard-preferred', 'outcome-match', 'outcome-match-if', 'outcome-no', 'pair', 'commitment', 'commit-shared', 'rounded-location', 'needs-recheck']) {
+    expect(Object.keys(GLOSSARY), k).toContain(k);
+  }
+});
+
+test('each science case has a paragraph in the Science cases article', async () => {
+  const { SCIENCE_CASES } = await import('../../../shared/requests');
+  const article = ARTICLES.find((a) => a.id === 'science-cases')!;
+  expect((article.html.match(/<h2 /g) ?? []).length).toBe(SCIENCE_CASES.length);
 });

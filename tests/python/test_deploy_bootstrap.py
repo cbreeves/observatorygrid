@@ -90,6 +90,16 @@ REQUESTS_OBSERVER_ROUTES = ["GET /api/requests/search", "GET /api/requests/commi
                             "POST /api/requests/{id}/commitments/withdraw", "GET /api/requests/{id}/researcher"]
 REQUESTS_SHARED_ROUTES = ["GET /api/requests/{id}"]
 MODERATION_ROUTES = ["GET /api/admin/requests", "POST /api/admin/requests/{id}/unpublish"]
+RESPONSES_OBSERVER_ROUTES = ["POST /api/requests/{id}/responses", "GET /api/responses/mine",
+                             "PUT /api/responses/{id}", "DELETE /api/responses/{id}",
+                             "POST /api/responses/{id}/license", "POST /api/responses/{id}/uploads",
+                             "POST /api/responses/{id}/uploads/{uid}/parts", "GET /api/responses/{id}/uploads/{uid}/parts",
+                             "POST /api/responses/{id}/uploads/{uid}/complete", "DELETE /api/responses/{id}/uploads/{uid}",
+                             "DELETE /api/responses/{id}/files/{fid}", "POST /api/responses/{id}/submit"]
+RESPONSES_RESEARCHER_ROUTES = ["GET /api/requests/{id}/responses", "POST /api/responses/{id}/received"]
+RESPONSES_SHARED_ROUTES = ["GET /api/responses/{id}"]
+RESPONSES_MODERATION_ROUTES = ["POST /api/responses/{id}/remove"]
+RESPONSES_ROUTES = RESPONSES_OBSERVER_ROUTES + RESPONSES_RESEARCHER_ROUTES + RESPONSES_SHARED_ROUTES + RESPONSES_MODERATION_ROUTES
 
 USER = {"Username": "user-1", "Attributes": [{"Name": "sub", "Value": "sub-123"},
                                              {"Name": "email", "Value": "me@example.com"}]}
@@ -160,6 +170,7 @@ class BootstrapTest(unittest.TestCase):
             ("PERM#inbox:manage", "META"), ("ROLE#admin", "PERM#inbox:manage"),
             ("ROUTE#POST /api/contact/me", "META"),
             ("ROUTE#GET /api/costs", "META"),
+            *((f"ROUTE#{k}", "META") for k in RESPONSES_ROUTES),
             *((f"ROUTE#{k}", "META") for k in RESEARCHER_ROUTES),
             *((f"ROUTE#{k}", "META") for k in REVIEW_ROUTES),
             *((f"ROUTE#{k}", "META") for k in EQUIPMENT_ROUTES),
@@ -197,6 +208,12 @@ class BootstrapTest(unittest.TestCase):
             self.assertEqual(puts[(f"ROUTE#{route}", "META")]["permissions"], {"SS": ["authenticated"]}, route)
         for route in MODERATION_ROUTES:
             self.assertIn(route, admin_routes)
+        # Responses: observers own theirs, the request owner reads and marks received, GET serves both (the
+        # function decides), and removal needs requests:moderate.
+        for routes, perm in ((RESPONSES_OBSERVER_ROUTES, "observer"), (RESPONSES_RESEARCHER_ROUTES, "requests:create"),
+                             (RESPONSES_SHARED_ROUTES, "authenticated"), (RESPONSES_MODERATION_ROUTES, "requests:moderate")):
+            for route in routes:
+                self.assertEqual(puts[(f"ROUTE#{route}", "META")]["permissions"], {"SS": [perm]}, route)
         for key in [("ROLE#researcher", "PERM#researcher"), ("ROLE#admin", "PERM#researchers:review"),
                     ("ROLE#researcher", "PERM#requests:create"), ("ROLE#admin", "PERM#requests:moderate")]:
             self.assertEqual(puts[key]["grantedBy"], {"S": "bootstrap"}, key)
@@ -325,11 +342,23 @@ class BootstrapTest(unittest.TestCase):
         self.assertEqual(sorted(deploy.BOOTSTRAP_REQUESTS_OBSERVER_ROUTES), sorted(REQUESTS_OBSERVER_ROUTES))
         self.assertEqual(deploy.BOOTSTRAP_REQUESTS_SHARED_ROUTES, REQUESTS_SHARED_ROUTES)
         self.assertEqual(deploy.Deployer.api_routes(None, "/api/requests"),
-                         sorted(REQUESTS_ROUTES + REQUESTS_OBSERVER_ROUTES + REQUESTS_SHARED_ROUTES))
+                         sorted(REQUESTS_ROUTES + REQUESTS_OBSERVER_ROUTES + REQUESTS_SHARED_ROUTES
+                                + ["POST /api/requests/{id}/responses", "GET /api/requests/{id}/responses"]))
         self.assertEqual(deploy.Deployer.api_routes(None, "/api/admin/requests"), sorted(MODERATION_ROUTES))
         requirements = deploy.bootstrap_route_requirements(deploy.api_route_keys("/api/admin/"))
         for route in MODERATION_ROUTES:
             self.assertEqual(requirements[route], "admin", route)
+
+    def test_responses_routes_are_the_responses_routes_of_api_yaml(self):
+        sys.path.insert(0, str(DEPLOY.parent))
+        import deploy  # noqa: E402
+        self.assertEqual(sorted(deploy.BOOTSTRAP_RESPONSES_OBSERVER_ROUTES), sorted(RESPONSES_OBSERVER_ROUTES))
+        self.assertEqual(sorted(deploy.BOOTSTRAP_RESPONSES_RESEARCHER_ROUTES), sorted(RESPONSES_RESEARCHER_ROUTES))
+        self.assertEqual(deploy.BOOTSTRAP_RESPONSES_SHARED_ROUTES, RESPONSES_SHARED_ROUTES)
+        self.assertEqual(deploy.BOOTSTRAP_RESPONSES_MODERATION_ROUTES, RESPONSES_MODERATION_ROUTES)
+        in_template = deploy.Deployer.api_routes(None, "/api/responses") + [
+            k for k in deploy.Deployer.api_routes(None, "/api/requests/") if k.endswith("/responses")]
+        self.assertEqual(sorted(in_template), sorted(RESPONSES_ROUTES))
 
     def test_costs_routes_are_the_costs_routes_of_api_yaml(self):
         sys.path.insert(0, str(DEPLOY.parent))
@@ -488,11 +517,13 @@ class UseCountsTest(unittest.TestCase):
             "PERM#researcher": 2,
             "PERM#researchers:review": 1 + len(self.deploy.BOOTSTRAP_REVIEW_ROUTES),
             # The default grant, the admin role's exclusion, the equipment routes and the observer request routes.
-            "PERM#observer": 2 + len(self.deploy.BOOTSTRAP_EQUIPMENT_ROUTES) + len(self.deploy.BOOTSTRAP_REQUESTS_OBSERVER_ROUTES),
-            # The researcher role's grant and the researcher request routes.
-            "PERM#requests:create": 1 + len(self.deploy.BOOTSTRAP_REQUESTS_ROUTES),
-            # The admin role's grant (the moderation routes require admin in the route map).
-            "PERM#requests:moderate": 1,
+            "PERM#observer": 2 + len(self.deploy.BOOTSTRAP_EQUIPMENT_ROUTES) + len(self.deploy.BOOTSTRAP_REQUESTS_OBSERVER_ROUTES)
+            + len(self.deploy.BOOTSTRAP_RESPONSES_OBSERVER_ROUTES),
+            # The researcher role's grant, the researcher request routes and the request owner's response routes.
+            "PERM#requests:create": 1 + len(self.deploy.BOOTSTRAP_REQUESTS_ROUTES) + len(self.deploy.BOOTSTRAP_RESPONSES_RESEARCHER_ROUTES),
+            # The admin role's grant (the request moderation routes require admin in the route map) and the
+            # response removal route.
+            "PERM#requests:moderate": 1 + len(self.deploy.BOOTSTRAP_RESPONSES_MODERATION_ROUTES),
             "PERM#inbox:manage": 1 + len(self.deploy.BOOTSTRAP_INBOX_ROUTES),
         })
         self.assertTrue(all("uses" not in i for i in items if not i["pk"]["S"].startswith("PERM#")))
