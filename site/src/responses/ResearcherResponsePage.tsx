@@ -10,6 +10,7 @@ import { usePageTitle } from '../usePageTitle';
 import { ErrorNote, PageHeader, Stack, Tip } from '../ui';
 import type { OwnerRequest } from '../requests/view';
 import AnalysisResults, { ANALYSIS_STATUSES } from './AnalysisResults';
+import PhotometryResults from './PhotometryResults';
 import Comments from './ResearcherComments';
 import FileTree from './FileTree';
 import LicenseRecord from './LicenseRecord';
@@ -98,6 +99,8 @@ export default function ResearcherResponsePage() {
       </section>
 
       {ANALYSIS_STATUSES.includes(response.status) && <AnalysisResults responseId={response.id} status={response.status} summary={response.analysis?.summary} report={response.analysis?.report} />}
+
+      {ANALYSIS_STATUSES.includes(response.status) && response.photometry && <PhotometryResults responseId={response.id} photometry={response.photometry} />}
 
       <section aria-label="License">
         <h2>License record</h2>
