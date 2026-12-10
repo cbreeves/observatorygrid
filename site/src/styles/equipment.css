@@ -70,3 +70,13 @@
   padding: 0 0 var(--space-2) var(--space-3);
   font-size: var(--font-sm);
 }
+
+/* Science requests (T-066): request rows and checklists. */
+.request-row {
+  padding: var(--space-3) 0;
+  border-bottom: 1px solid var(--border);
+}
+
+.checklist li {
+  padding: var(--space-1) 0;
+}
