@@ -2,7 +2,7 @@
 id: T-079
 title: Analysis image: ASTAP CLI, star database, Siril and FFmpeg pinned, credits recorded, headless solve and conversions proven
 milestone: M11 Frame analysis
-status: blocked
+status: todo
 depends: [T-053]
 size: M
 model: opus
@@ -68,3 +68,10 @@ Continued from an interrupted run (its work was uncommitted in this worktree; re
 **Blocker — the human must decide (ticket scope 8, CLAUDE.md rule 1)**
 The Gaia data license, as found on 2026-12-09 at https://www.cosmos.esa.int/web/gaia-users/license, reads: "Gaia data are distributed under the CC BY-NC 3.0 IGO license." ESA's archive terms (https://www.cosmos.esa.int/web/esdc/terms-and-conditions) add that "prior to any commercial use … including any use or application that directly or indirectly generates a financial gain" a licence must be requested from data.licences@esa.int. The ticket assumed "open and free to use, provided credit is given to 'ESA/Gaia/DPAC'" (still in the DR3 documentation). This affects both the test extract (scope 4; not committed) and the ASTAP D50 database, which is a Gaia DR3 extract (not installed by default). Options: (a) get written authorisation from ESA (data.licences@esa.int) for ObservatoryGrid's use and record it; (b) decide and record that the use is non-commercial and amend rule 1's exception (in `docs/design/frame-analysis.md` §5 and CLAUDE.md) to admit Gaia data on that basis; (c) choose a star catalogue with permissive terms. Then: commit the extract with the query in `analysis/THIRD-PARTY.md`, enable D50, and run `WITH_D50=1 tools/check.sh --area analysis` to prove the solve (5″ / 1 %).
 
+
+### 2026-12-09 — human decision: Gaia data admitted as non-commercial use (unblocks scope 8)
+The human decided that ObservatoryGrid's use of Gaia data is **non-commercial**, and approved admitting Gaia DR3 data under its CC BY-NC 3.0 IGO terms (credit "ESA/Gaia/DPAC"). This resolves the blocker above for Gaia data only; every other non-commercial source (e.g. HyperLEDA) stays excluded. The next run:
+1. Amends rule 1's exception in `CLAUDE.md` and `docs/design/frame-analysis.md` §5 to name Gaia DR3 data (the test extract and ASTAP's D50 database) as the single admitted non-commercial-licensed item, citing this decision (human, 2026-12-09), with its license and credit line.
+2. Records the actual terms (CC BY-NC 3.0 IGO, quoted and dated, with the ESA URLs above) in `analysis/THIRD-PARTY.md` and `LICENSING.md`'s third-party section, in place of the "open and free to use" wording in scope 4.
+3. Fetches and commits the Gaia DR3 extract (scope 4, with the exact query), makes D50 installed by default in `analysis/Dockerfile`, and proves the solve: `tools/check.sh --area analysis` (5″ / 1 %).
+4. Finishes the remaining acceptance criteria, runs the Verify commands and `tools/ci.sh`, and marks the ticket done.
