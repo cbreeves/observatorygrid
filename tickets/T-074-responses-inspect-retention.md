@@ -64,3 +64,6 @@ Test changes with reasons (rule 5): in `responses-stubs.test.ts` the two placeho
 
 **Verification.** `npm --prefix api test`: 777 tests, 777 pass. `tools/ci.sh`: CI OK (every step ok, including cfn-lint, iac-security 279 passed / 0 failed, python tests 182, licenses). No AWS was touched; deploying is T-078 (human).
 
+
+### 2026-12-10 — fix after merging develop (interactive session)
+The runner's merge of `develop` was textually clean but `tools/ci.sh` failed at `api typecheck`: T-073 (merged while this ticket ran) made `mailer: Mailer` required in `ResponsesDeps`, and this ticket's new tests `responses-inspect.test.ts` and `responses-retention.test.ts` build `ResponsesDeps` without it. Both now pass a stub mailer that accepts and discards sends (email isn't under test there; T-073's own tests cover it). No test assertion changed. `npm --prefix api run typecheck` OK; `npm --prefix api test`: 813 pass, 0 fail.

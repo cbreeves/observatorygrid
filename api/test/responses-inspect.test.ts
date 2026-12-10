@@ -197,6 +197,7 @@ function apiDeps(): ResponsesDeps {
     s3,
     presign: (command, options) => getSignedUrl(signer, command as PutObjectCommand, options),
     bucket: BUCKET,
+    mailer: { client: { send: async () => ({}) }, from: 'ObservatoryGrid <no-reply@example.test>', configurationSet: 'cfg', siteOrigin: 'https://example.test' }, // email isn't under test here (T-073)
     clock: () => NOW,
     newId: () => `00000000-0000-4000-8000-${String(++ids).padStart(12, '0')}`,
   };
