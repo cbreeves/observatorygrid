@@ -1,0 +1,891 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: >-
+  ObservatoryGrid frame analysis (docs/design/frame-analysis.md section 6): a
+  private VPC with no route to the internet (gateway endpoints for S3 and
+  DynamoDB, interface endpoints for ECR and CloudWatch Logs in one Availability
+  Zone), the analysis image's ECR repository, an ECS cluster (Fargate and
+  Fargate Spot) with the analyze and archive task definitions, their
+  least-privilege roles, and the Step Functions state machine that runs them
+  for each submitted response. Reads the observations bucket, its key,
+  ResponsesTable and the data key from the API stack's exports.
+
+Metadata:
+  AWSToolsMetrics:
+    AWSAgentToolkit: aws-cloudformation@3
+
+Parameters:
+  ImageTag:
+    Type: String
+    Default: unset
+    AllowedPattern: '^(unset|[0-9a-f]{40})$'
+    Description: >-
+      Tag (the full git SHA) of the analysis image in the repository. deploy.py
+      passes the image of the checked-out commit once `analysis-image` has pushed
+      it; until then (first deploy) the tasks reference ':unset' and cannot start.
+  VpcCidr:
+    Type: String
+    Default: 10.80.0.0/16
+    AllowedPattern: '^10\.[0-9]{1,3}\.0\.0/16$'
+    Description: The private VPC's address range (a /16 in 10.0.0.0/8; subnets are its first two /20s).
+  S3PrefixListId:
+    Type: String
+    AllowedPattern: '^pl-[0-9a-f]+$'
+    Description: >-
+      The region's AWS-managed prefix list for S3 (com.amazonaws.<region>.s3);
+      deploy.py looks it up. The tasks' only egress besides the endpoints.
+  DynamoDbPrefixListId:
+    Type: String
+    AllowedPattern: '^pl-[0-9a-f]+$'
+    Description: The region's AWS-managed prefix list for DynamoDB (com.amazonaws.<region>.dynamodb); deploy.py looks it up.
+  OperatorEmail:
+    Type: String
+    Default: ''
+    AllowedPattern: '^$|^[^\s@]+@[^\s@]+\.[^\s@]+$'
+    Description: >-
+      Address subscribed to the operator topic (alarms). Empty: no subscription
+      (subscribe later). The address confirms by the link SNS sends it.
+  LogRetentionDays:
+    Type: Number
+    Default: 30
+    AllowedValues: [30, 60, 90, 180, 365]
+    Description: Days to keep the tasks' logs (section 6 says 30 days).
+
+Conditions:
+  HasOperatorEmail: !Not [!Equals [!Ref OperatorEmail, '']]
+
+Resources:
+  # ---------------------------------------------------------------- Network (section 2, decision 5)
+
+  # No internet gateway, no NAT gateway, no route but the local one and the gateway endpoints'.
+  Vpc:
+    Type: AWS::EC2::VPC
+    Properties:
+      CidrBlock: !Ref VpcCidr
+      # Private DNS of the interface endpoints needs both.
+      EnableDnsSupport: true
+      EnableDnsHostnames: true
+      Tags:
+        - Key: Name
+          Value: observatorygrid-analysis
+
+  PrivateSubnetA:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref Vpc
+      AvailabilityZone: !Select [0, !GetAZs '']
+      CidrBlock: !Select [0, !Cidr [!Ref VpcCidr, 2, 12]]
+      MapPublicIpOnLaunch: false
+      Tags:
+        - Key: Name
+          Value: observatorygrid-analysis-private-a
+
+  PrivateSubnetB:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref Vpc
+      AvailabilityZone: !Select [1, !GetAZs '']
+      CidrBlock: !Select [1, !Cidr [!Ref VpcCidr, 2, 12]]
+      MapPublicIpOnLaunch: false
+      Tags:
+        - Key: Name
+          Value: observatorygrid-analysis-private-b
+
+  PrivateRouteTable:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId: !Ref Vpc
+      Tags:
+        - Key: Name
+          Value: observatorygrid-analysis-private
+
+  PrivateSubnetARouteTable:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref PrivateSubnetA
+      RouteTableId: !Ref PrivateRouteTable
+
+  PrivateSubnetBRouteTable:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref PrivateSubnetB
+      RouteTableId: !Ref PrivateRouteTable
+
+  # The tasks: no inbound rule; outbound HTTPS only to the interface endpoints and the S3 and
+  # DynamoDB prefix lists (the gateway endpoints).
+  TaskSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Analysis tasks - no inbound; HTTPS out to the VPC endpoints only
+      VpcId: !Ref Vpc
+      SecurityGroupEgress:
+        - Description: S3 through the gateway endpoint
+          IpProtocol: tcp
+          FromPort: 443
+          ToPort: 443
+          DestinationPrefixListId: !Ref S3PrefixListId
+        - Description: DynamoDB through the gateway endpoint
+          IpProtocol: tcp
+          FromPort: 443
+          ToPort: 443
+          DestinationPrefixListId: !Ref DynamoDbPrefixListId
+
+  TaskToEndpointsEgress:
+    Type: AWS::EC2::SecurityGroupEgress
+    Properties:
+      GroupId: !Ref TaskSecurityGroup
+      Description: ECR and CloudWatch Logs interface endpoints
+      IpProtocol: tcp
+      FromPort: 443
+      ToPort: 443
+      DestinationSecurityGroupId: !Ref EndpointSecurityGroup
+
+  # The interface endpoints: HTTPS in from the tasks only; they never open connections, so the
+  # only egress rule is a placeholder that matches nothing (it replaces the default allow-all).
+  EndpointSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Analysis VPC interface endpoints - HTTPS in from the analysis tasks only
+      VpcId: !Ref Vpc
+      SecurityGroupIngress:
+        - Description: HTTPS from the analysis tasks
+          IpProtocol: tcp
+          FromPort: 443
+          ToPort: 443
+          SourceSecurityGroupId: !Ref TaskSecurityGroup
+      SecurityGroupEgress:
+        - Description: No egress (loopback placeholder replacing the default allow-all rule)
+          IpProtocol: icmp
+          FromPort: -1
+          ToPort: -1
+          CidrIp: 127.0.0.1/32
+
+  # ---------------------------------------------------------------- VPC endpoints
+  # Endpoint policies name the resources the tasks need and nothing else (section 6).
+
+  S3Endpoint:
+    Type: AWS::EC2::VPCEndpoint
+    Properties:
+      VpcId: !Ref Vpc
+      ServiceName: !Sub com.amazonaws.${AWS::Region}.s3
+      VpcEndpointType: Gateway
+      RouteTableIds: [!Ref PrivateRouteTable]
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          # The task role, on the observations bucket's responses/ prefix only.
+          - Sid: Observations
+            Effect: Allow
+            Principal:
+              AWS: !GetAtt TaskRole.Arn
+            Action:
+              - s3:GetObject
+              - s3:PutObject
+              - s3:DeleteObject
+              - s3:AbortMultipartUpload
+              - s3:ListMultipartUploadParts
+            Resource: !Sub
+              - arn:${AWS::Partition}:s3:::${Bucket}/responses/*
+              - Bucket: !ImportValue observatorygrid-observations-bucket
+          # Image layers: ECR serves them from its regional layer bucket through presigned URLs
+          # signed by ECR itself, so the principal is not one of ours. Reads of that bucket only.
+          - Sid: EcrImageLayers
+            Effect: Allow
+            Principal: '*'
+            Action: s3:GetObject
+            Resource: !Sub arn:${AWS::Partition}:s3:::prod-${AWS::Region}-starport-layer-bucket/*
+
+  DynamoDbEndpoint:
+    Type: AWS::EC2::VPCEndpoint
+    Properties:
+      VpcId: !Ref Vpc
+      ServiceName: !Sub com.amazonaws.${AWS::Region}.dynamodb
+      VpcEndpointType: Gateway
+      RouteTableIds: [!Ref PrivateRouteTable]
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: ResponsesTable
+            Effect: Allow
+            Principal:
+              AWS: !GetAtt TaskRole.Arn
+            Action: [dynamodb:UpdateItem, dynamodb:PutItem, dynamodb:Query]
+            Resource: !ImportValue observatorygrid-responses-table-arn
+
+  # Interface endpoints in one Availability Zone (decision 5: about $22/month); tasks in the
+  # other subnet reach them across the AZ boundary.
+  EcrApiEndpoint:
+    Type: AWS::EC2::VPCEndpoint
+    Properties:
+      VpcId: !Ref Vpc
+      ServiceName: !Sub com.amazonaws.${AWS::Region}.ecr.api
+      VpcEndpointType: Interface
+      PrivateDnsEnabled: true
+      SubnetIds: [!Ref PrivateSubnetA]
+      SecurityGroupIds: [!Ref EndpointSecurityGroup]
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          # ecr:GetAuthorizationToken has no resource-level permissions, so it can only be on '*'.
+          # Approved exception (CLAUDE.md rule 3; docs/design/frame-analysis.md section 6): ECS
+          # needs the token to pull from the private repository; it grants nothing beyond the
+          # execution role's repository-scoped pull permissions. Principal: ExecutionRole only.
+          - Sid: EcrAuthToken
+            Effect: Allow
+            Principal:
+              AWS: !GetAtt ExecutionRole.Arn
+            Action: ecr:GetAuthorizationToken
+            Resource: '*'
+          - Sid: PullAnalysisImage
+            Effect: Allow
+            Principal:
+              AWS: !GetAtt ExecutionRole.Arn
+            Action: [ecr:BatchGetImage, ecr:GetDownloadUrlForLayer, ecr:BatchCheckLayerAvailability]
+            Resource: !GetAtt Repository.Arn
+
+  EcrDkrEndpoint:
+    Type: AWS::EC2::VPCEndpoint
+    Properties:
+      VpcId: !Ref Vpc
+      ServiceName: !Sub com.amazonaws.${AWS::Region}.ecr.dkr
+      VpcEndpointType: Interface
+      PrivateDnsEnabled: true
+      SubnetIds: [!Ref PrivateSubnetA]
+      SecurityGroupIds: [!Ref EndpointSecurityGroup]
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: PullAnalysisImage
+            Effect: Allow
+            Principal:
+              AWS: !GetAtt ExecutionRole.Arn
+            Action: [ecr:BatchGetImage, ecr:GetDownloadUrlForLayer, ecr:BatchCheckLayerAvailability]
+            Resource: !GetAtt Repository.Arn
+
+  LogsEndpoint:
+    Type: AWS::EC2::VPCEndpoint
+    Properties:
+      VpcId: !Ref Vpc
+      ServiceName: !Sub com.amazonaws.${AWS::Region}.logs
+      VpcEndpointType: Interface
+      PrivateDnsEnabled: true
+      SubnetIds: [!Ref PrivateSubnetA]
+      SecurityGroupIds: [!Ref EndpointSecurityGroup]
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: TaskLogs
+            Effect: Allow
+            Principal:
+              AWS: !GetAtt ExecutionRole.Arn
+            Action: [logs:CreateLogStream, logs:PutLogEvents]
+            Resource: !Sub ${LogGroup.Arn}:*
+
+  # ---------------------------------------------------------------- Image repository
+
+  Repository:
+    Type: AWS::ECR::Repository
+    Properties:
+      RepositoryName: observatorygrid-analysis
+      # Tags are git SHAs (deploy.py analysis-image); an image never changes under its tag.
+      ImageTagMutability: IMMUTABLE
+      ImageScanningConfiguration:
+        ScanOnPush: true
+      EncryptionConfiguration:
+        EncryptionType: KMS
+      LifecyclePolicy:
+        LifecyclePolicyText: |
+          {
+            "rules": [
+              {
+                "rulePriority": 1,
+                "description": "Keep the last 5 images",
+                "selection": {"tagStatus": "any", "countType": "imageCountMoreThan", "countNumber": 5},
+                "action": {"type": "expire"}
+              }
+            ]
+          }
+
+  # ---------------------------------------------------------------- ECS
+
+  Cluster:
+    Type: AWS::ECS::Cluster
+    # checkov:skip=CKV_AWS_65:Container Insights is off: the tasks are short batch jobs whose outcome is the state machine's execution status (alarmed below); per-task metrics would be billed for every run.
+    Properties:
+      ClusterName: observatorygrid-analysis
+      CapacityProviders: [FARGATE, FARGATE_SPOT]
+      DefaultCapacityProviderStrategy:
+        - CapacityProvider: FARGATE_SPOT
+          Weight: 1
+
+  # Section 6: no file names, header values or coordinates are logged (the task code's rule).
+  LogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: /observatorygrid/analysis
+      RetentionInDays: !Ref LogRetentionDays
+
+  # Pulls the image and writes the logs: nothing else.
+  ExecutionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: { Service: ecs-tasks.amazonaws.com }
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals:
+                aws:SourceAccount: !Ref AWS::AccountId
+      Policies:
+        - PolicyName: analysis-execution
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              # ecr:GetAuthorizationToken has no resource-level permissions, so it can only be on
+              # '*'. Approved exception (CLAUDE.md rule 3; docs/design/frame-analysis.md section 6):
+              # ECS needs the token to pull from the private repository; the pull itself stays
+              # limited to this repository by PullAnalysisImage.
+              - Sid: EcrAuthToken
+                Effect: Allow
+                Action: ecr:GetAuthorizationToken
+                Resource: '*'
+              - Sid: PullAnalysisImage
+                Effect: Allow
+                Action: [ecr:BatchGetImage, ecr:GetDownloadUrlForLayer, ecr:BatchCheckLayerAvailability]
+                Resource: !GetAtt Repository.Arn
+              - Sid: TaskLogs
+                Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                Resource: !Sub ${LogGroup.Arn}:*
+
+  # What the analyze and archive code may do (section 6): the response's objects, the
+  # observations key through S3, and ResponsesTable rows in REQ# partitions.
+  TaskRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: { Service: ecs-tasks.amazonaws.com }
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals:
+                aws:SourceAccount: !Ref AWS::AccountId
+              ArnLike:
+                aws:SourceArn: !Sub arn:${AWS::Partition}:ecs:${AWS::Region}:${AWS::AccountId}:*
+      Policies:
+        - PolicyName: analysis-task
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              # Reading frames, writing the archive (multipart, section 4) and deleting the
+              # originals once it is complete. PutObject covers the multipart calls.
+              - Sid: ObservationObjects
+                Effect: Allow
+                Action:
+                  - s3:GetObject
+                  - s3:PutObject
+                  - s3:DeleteObject
+                  - s3:AbortMultipartUpload
+                  - s3:ListMultipartUploadParts
+                Resource: !Sub
+                  - arn:${AWS::Partition}:s3:::${Bucket}/responses/*
+                  - Bucket: !ImportValue observatorygrid-observations-bucket
+              - Sid: ObservationsKeyViaS3
+                Effect: Allow
+                Action: [kms:Decrypt, kms:GenerateDataKey]
+                Resource: !ImportValue observatorygrid-observations-key-arn
+                Condition:
+                  StringEquals:
+                    kms:ViaService: !Sub s3.${AWS::Region}.amazonaws.com
+                  StringLike:
+                    kms:EncryptionContext:aws:s3:arn:
+                      - !Sub
+                        - arn:${AWS::Partition}:s3:::${Bucket}
+                        - Bucket: !ImportValue observatorygrid-observations-bucket
+                      - !Sub
+                        - arn:${AWS::Partition}:s3:::${Bucket}/responses/*
+                        - Bucket: !ImportValue observatorygrid-observations-bucket
+              # Per-file rows (ANALYSIS#<responseId>#<fileId>), the summary and status on the
+              # response, all under REQ#<requestId>. No Scan, no GetItem, no batch writes.
+              - Sid: AnalysisRows
+                Effect: Allow
+                Action: [dynamodb:UpdateItem, dynamodb:PutItem, dynamodb:Query]
+                Resource: !ImportValue observatorygrid-responses-table-arn
+                Condition:
+                  ForAllValues:StringLike:
+                    dynamodb:LeadingKeys: ['REQ#*']
+              - Sid: TableEncryptionViaDynamoDB
+                Effect: Allow
+                Action: [kms:Decrypt, kms:Encrypt, kms:GenerateDataKey, kms:DescribeKey]
+                Resource: !ImportValue observatorygrid-data-key-arn
+                Condition:
+                  StringEquals:
+                    kms:ViaService: !Sub dynamodb.${AWS::Region}.amazonaws.com
+
+  # Same image, different command (section 6): 2 vCPU, 8 GB, 50 GiB ephemeral storage, x86_64
+  # (ASTAP's amd64 build, T-079). The image's entrypoint takes the task name (T-080, T-083).
+  AnalyzeTaskDefinition:
+    Type: AWS::ECS::TaskDefinition
+    Properties:
+      Family: observatorygrid-analysis-analyze
+      RequiresCompatibilities: [FARGATE]
+      NetworkMode: awsvpc
+      Cpu: '2048'
+      Memory: '8192'
+      EphemeralStorage:
+        SizeInGiB: 50
+      RuntimePlatform:
+        CpuArchitecture: X86_64
+        OperatingSystemFamily: LINUX
+      ExecutionRoleArn: !GetAtt ExecutionRole.Arn
+      TaskRoleArn: !GetAtt TaskRole.Arn
+      ContainerDefinitions:
+        - Name: analysis
+          Image: !Sub ${Repository.RepositoryUri}:${ImageTag}
+          Essential: true
+          Command: [analyze]
+          Privileged: false
+          User: '10001'
+          Environment:
+            - Name: OBSERVATIONS_BUCKET
+              Value: !ImportValue observatorygrid-observations-bucket
+            - Name: RESPONSES_TABLE
+              Value: !ImportValue observatorygrid-responses-table-name
+          LogConfiguration:
+            LogDriver: awslogs
+            Options:
+              awslogs-group: !Ref LogGroup
+              awslogs-region: !Ref AWS::Region
+              awslogs-stream-prefix: analyze
+          # Spot gives two minutes' notice; the task stops at the next file boundary.
+          StopTimeout: 120
+
+  ArchiveTaskDefinition:
+    Type: AWS::ECS::TaskDefinition
+    Properties:
+      Family: observatorygrid-analysis-archive
+      RequiresCompatibilities: [FARGATE]
+      NetworkMode: awsvpc
+      Cpu: '2048'
+      Memory: '8192'
+      EphemeralStorage:
+        SizeInGiB: 50
+      RuntimePlatform:
+        CpuArchitecture: X86_64
+        OperatingSystemFamily: LINUX
+      ExecutionRoleArn: !GetAtt ExecutionRole.Arn
+      TaskRoleArn: !GetAtt TaskRole.Arn
+      ContainerDefinitions:
+        - Name: analysis
+          Image: !Sub ${Repository.RepositoryUri}:${ImageTag}
+          Essential: true
+          Command: [archive]
+          Privileged: false
+          User: '10001'
+          Environment:
+            - Name: OBSERVATIONS_BUCKET
+              Value: !ImportValue observatorygrid-observations-bucket
+            - Name: RESPONSES_TABLE
+              Value: !ImportValue observatorygrid-responses-table-name
+          LogConfiguration:
+            LogDriver: awslogs
+            Options:
+              awslogs-group: !Ref LogGroup
+              awslogs-region: !Ref AWS::Region
+              awslogs-stream-prefix: archive
+          StopTimeout: 120
+
+  # ---------------------------------------------------------------- Step Functions
+
+  StateMachineRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: { Service: states.amazonaws.com }
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals:
+                aws:SourceAccount: !Ref AWS::AccountId
+      Policies:
+        - PolicyName: analysis-state-machine
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              # The two task families (any revision), only in this cluster.
+              - Sid: RunAnalysisTasks
+                Effect: Allow
+                Action: ecs:RunTask
+                Resource:
+                  - !Sub arn:${AWS::Partition}:ecs:${AWS::Region}:${AWS::AccountId}:task-definition/observatorygrid-analysis-analyze:*
+                  - !Sub arn:${AWS::Partition}:ecs:${AWS::Region}:${AWS::AccountId}:task-definition/observatorygrid-analysis-archive:*
+                Condition:
+                  ArnEquals:
+                    ecs:cluster: !GetAtt Cluster.Arn
+              # runTask.sync waits for, and on timeout or abort stops, the tasks it started.
+              - Sid: WatchAnalysisTasks
+                Effect: Allow
+                Action: [ecs:DescribeTasks, ecs:StopTask]
+                Resource: !Sub arn:${AWS::Partition}:ecs:${AWS::Region}:${AWS::AccountId}:task/observatorygrid-analysis/*
+              - Sid: PassTaskRoles
+                Effect: Allow
+                Action: iam:PassRole
+                Resource: [!GetAtt ExecutionRole.Arn, !GetAtt TaskRole.Arn]
+                Condition:
+                  StringEquals:
+                    iam:PassedToService: ecs-tasks.amazonaws.com
+              # The managed rule through which runTask.sync learns that a task stopped.
+              - Sid: SyncTaskEvents
+                Effect: Allow
+                Action: [events:PutTargets, events:PutRule, events:DescribeRule]
+                Resource: !Sub arn:${AWS::Partition}:events:${AWS::Region}:${AWS::AccountId}:rule/StepFunctionsGetEventsForECSTaskRule
+              # MarkAnalysisFailed: the response item's status, under REQ#<requestId> only.
+              - Sid: MarkAnalysisFailed
+                Effect: Allow
+                Action: dynamodb:UpdateItem
+                Resource: !ImportValue observatorygrid-responses-table-arn
+                Condition:
+                  ForAllValues:StringLike:
+                    dynamodb:LeadingKeys: ['REQ#*']
+              - Sid: TableEncryptionViaDynamoDB
+                Effect: Allow
+                Action: [kms:Decrypt, kms:Encrypt, kms:GenerateDataKey, kms:DescribeKey]
+                Resource: !ImportValue observatorygrid-data-key-arn
+                Condition:
+                  StringEquals:
+                    kms:ViaService: !Sub dynamodb.${AWS::Region}.amazonaws.com
+
+  # One standard execution per response, named after the response id (the API starts it with
+  # input {"requestId": ..., "responseId": ...}), so a double submit cannot start two.
+  # Each task: Spot, retried once on Spot, then once on demand (section 6: retried twice);
+  # 6 hours each. Analysis failure marks the response analysis-failed and still archives.
+  # No CloudWatch execution logging or X-Ray: both need actions on Resource '*' (rule 3); the
+  # execution history (90 days) and FailedExecutionsAlarm cover failures.
+  StateMachine:
+    Type: AWS::StepFunctions::StateMachine
+    Properties:
+      StateMachineName: observatorygrid-analysis
+      StateMachineType: STANDARD
+      RoleArn: !GetAtt StateMachineRole.Arn
+      DefinitionSubstitutions:
+        Cluster: !GetAtt Cluster.Arn
+        AnalyzeTask: !Ref AnalyzeTaskDefinition
+        ArchiveTask: !Ref ArchiveTaskDefinition
+        SubnetA: !Ref PrivateSubnetA
+        SubnetB: !Ref PrivateSubnetB
+        SecurityGroup: !Ref TaskSecurityGroup
+        ResponsesTable: !ImportValue observatorygrid-responses-table-name
+      Definition:
+        Comment: Analyze a submitted response's frames, then archive it (docs/design/frame-analysis.md section 6)
+        StartAt: Analyze
+        # Two 6-hour tasks, each tried up to three times, plus waits.
+        TimeoutSeconds: 129600
+        States:
+          Analyze:
+            Type: Task
+            Resource: arn:aws:states:::ecs:runTask.sync
+            Parameters:
+              Cluster: ${Cluster}
+              TaskDefinition: ${AnalyzeTask}
+              CapacityProviderStrategy:
+                - CapacityProvider: FARGATE_SPOT
+                  Weight: 1
+              NetworkConfiguration:
+                AwsvpcConfiguration:
+                  Subnets: ['${SubnetA}', '${SubnetB}']
+                  SecurityGroups: ['${SecurityGroup}']
+                  AssignPublicIp: DISABLED
+              Overrides:
+                ContainerOverrides:
+                  - Name: analysis
+                    Environment:
+                      - Name: REQUEST_ID
+                        Value.$: $.requestId
+                      - Name: RESPONSE_ID
+                        Value.$: $.responseId
+            TimeoutSeconds: 21600
+            ResultPath: null
+            Retry:
+              # A Spot interruption stops the task (States.TaskFailed); no Spot capacity is an ECS error.
+              - ErrorEquals: [States.TaskFailed, ECS.AmazonECSException]
+                IntervalSeconds: 60
+                MaxAttempts: 1
+                BackoffRate: 2
+            Catch:
+              - ErrorEquals: [States.Timeout]
+                ResultPath: $.analyzeError
+                Next: AnalysisFailed
+              - ErrorEquals: [States.ALL]
+                ResultPath: $.analyzeError
+                Next: AnalyzeOnDemand
+            Next: Archive
+          AnalyzeOnDemand:
+            Type: Task
+            Resource: arn:aws:states:::ecs:runTask.sync
+            Parameters:
+              Cluster: ${Cluster}
+              TaskDefinition: ${AnalyzeTask}
+              CapacityProviderStrategy:
+                - CapacityProvider: FARGATE
+                  Weight: 1
+              NetworkConfiguration:
+                AwsvpcConfiguration:
+                  Subnets: ['${SubnetA}', '${SubnetB}']
+                  SecurityGroups: ['${SecurityGroup}']
+                  AssignPublicIp: DISABLED
+              Overrides:
+                ContainerOverrides:
+                  - Name: analysis
+                    Environment:
+                      - Name: REQUEST_ID
+                        Value.$: $.requestId
+                      - Name: RESPONSE_ID
+                        Value.$: $.responseId
+            TimeoutSeconds: 21600
+            ResultPath: null
+            Catch:
+              - ErrorEquals: [States.ALL]
+                ResultPath: $.analyzeError
+                Next: AnalysisFailed
+            Next: Archive
+          AnalysisFailed:
+            Type: Pass
+            Result: true
+            ResultPath: $.analysisFailed
+            Next: MarkAnalysisFailed
+          # Only from submitted or analyzing: a response removed meanwhile keeps its status.
+          MarkAnalysisFailed:
+            Type: Task
+            Resource: arn:aws:states:::dynamodb:updateItem
+            Parameters:
+              TableName: ${ResponsesTable}
+              Key:
+                pk:
+                  S.$: States.Format('REQ#{}', $.requestId)
+                sk:
+                  S.$: States.Format('RESP#{}', $.responseId)
+              UpdateExpression: 'SET #status = :failed, #updatedAt = :now'
+              ConditionExpression: '#status IN (:submitted, :analyzing)'
+              ExpressionAttributeNames:
+                '#status': status
+                '#updatedAt': updatedAt
+              ExpressionAttributeValues:
+                ':failed': { S: analysis-failed }
+                ':submitted': { S: submitted }
+                ':analyzing': { S: analyzing }
+                ':now':
+                  S.$: $$.State.EnteredTime
+            ResultPath: null
+            Retry:
+              - ErrorEquals: [DynamoDB.ConditionalCheckFailedException]
+                MaxAttempts: 0
+              - ErrorEquals: [States.ALL]
+                IntervalSeconds: 5
+                MaxAttempts: 3
+                BackoffRate: 2
+            Catch:
+              - ErrorEquals: [States.ALL]
+                ResultPath: $.markError
+                Next: Archive
+            Next: Archive
+          # Files are archived whether the analysis finished or failed (section 6).
+          Archive:
+            Type: Task
+            Resource: arn:aws:states:::ecs:runTask.sync
+            Parameters:
+              Cluster: ${Cluster}
+              TaskDefinition: ${ArchiveTask}
+              CapacityProviderStrategy:
+                - CapacityProvider: FARGATE_SPOT
+                  Weight: 1
+              NetworkConfiguration:
+                AwsvpcConfiguration:
+                  Subnets: ['${SubnetA}', '${SubnetB}']
+                  SecurityGroups: ['${SecurityGroup}']
+                  AssignPublicIp: DISABLED
+              Overrides:
+                ContainerOverrides:
+                  - Name: analysis
+                    Environment:
+                      - Name: REQUEST_ID
+                        Value.$: $.requestId
+                      - Name: RESPONSE_ID
+                        Value.$: $.responseId
+            TimeoutSeconds: 21600
+            ResultPath: null
+            Retry:
+              - ErrorEquals: [States.TaskFailed, ECS.AmazonECSException]
+                IntervalSeconds: 60
+                MaxAttempts: 1
+                BackoffRate: 2
+            Catch:
+              - ErrorEquals: [States.Timeout]
+                ResultPath: $.archiveError
+                Next: ArchiveFailed
+              - ErrorEquals: [States.ALL]
+                ResultPath: $.archiveError
+                Next: ArchiveOnDemand
+            Next: Outcome
+          ArchiveOnDemand:
+            Type: Task
+            Resource: arn:aws:states:::ecs:runTask.sync
+            Parameters:
+              Cluster: ${Cluster}
+              TaskDefinition: ${ArchiveTask}
+              CapacityProviderStrategy:
+                - CapacityProvider: FARGATE
+                  Weight: 1
+              NetworkConfiguration:
+                AwsvpcConfiguration:
+                  Subnets: ['${SubnetA}', '${SubnetB}']
+                  SecurityGroups: ['${SecurityGroup}']
+                  AssignPublicIp: DISABLED
+              Overrides:
+                ContainerOverrides:
+                  - Name: analysis
+                    Environment:
+                      - Name: REQUEST_ID
+                        Value.$: $.requestId
+                      - Name: RESPONSE_ID
+                        Value.$: $.responseId
+            TimeoutSeconds: 21600
+            ResultPath: null
+            Catch:
+              - ErrorEquals: [States.ALL]
+                ResultPath: $.archiveError
+                Next: ArchiveFailed
+            Next: Outcome
+          # An analysis that failed fails the execution after archiving, so the alarm fires.
+          Outcome:
+            Type: Choice
+            Choices:
+              - Variable: $.analysisFailed
+                IsPresent: true
+                Next: AnalysisFailedEnd
+            Default: Done
+          Done:
+            Type: Succeed
+          AnalysisFailedEnd:
+            Type: Fail
+            Error: AnalysisFailed
+            Cause: The analysis task failed; the response is marked analysis-failed and was archived.
+          ArchiveFailed:
+            Type: Fail
+            Error: ArchiveFailed
+            Cause: The archive task failed; the response's files are still in S3 Standard.
+
+  # ---------------------------------------------------------------- Alarm
+
+  # There was no operator topic before this stack (the ticket assumed one): this is it.
+  # deploy.py analysis --operator-email subscribes the operations address (README).
+  OperatorTopic:
+    Type: AWS::SNS::Topic
+    # checkov:skip=CKV_AWS_26:Not KMS-encrypted: CloudWatch alarms cannot publish to a topic under the AWS-managed SNS key, and a customer key would need a key policy granting cloudwatch.amazonaws.com; the messages hold only the alarm's name, state and the state machine's ARN.
+    Properties:
+      TopicName: observatorygrid-operator
+      DisplayName: ObservatoryGrid operator alerts
+
+  OperatorTopicPolicy:
+    Type: AWS::SNS::TopicPolicy
+    Properties:
+      Topics: [!Ref OperatorTopic]
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: CloudWatchAlarms
+            Effect: Allow
+            Principal: { Service: cloudwatch.amazonaws.com }
+            Action: sns:Publish
+            Resource: !Ref OperatorTopic
+            Condition:
+              StringEquals:
+                aws:SourceAccount: !Ref AWS::AccountId
+          - Sid: RequireTLS
+            Effect: Deny
+            Principal: '*'
+            Action: sns:Publish
+            Resource: !Ref OperatorTopic
+            Condition:
+              Bool:
+                aws:SecureTransport: 'false'
+
+  OperatorEmailSubscription:
+    Type: AWS::SNS::Subscription
+    Condition: HasOperatorEmail
+    Properties:
+      TopicArn: !Ref OperatorTopic
+      Protocol: email
+      Endpoint: !Ref OperatorEmail
+
+  # Any failed, timed-out or aborted execution in five minutes.
+  FailedExecutionsAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: observatorygrid-analysis-failed-executions
+      AlarmDescription: >-
+        A frame-analysis execution failed, timed out or was aborted (Step Functions
+        observatorygrid-analysis). Check its execution history; an admin can re-run it.
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      Threshold: 1
+      EvaluationPeriods: 1
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref OperatorTopic]
+      Metrics:
+        - Id: total
+          Expression: FILL(failed, 0) + FILL(timedout, 0) + FILL(aborted, 0)
+          Label: Failed, timed-out and aborted executions
+          ReturnData: true
+        - Id: failed
+          ReturnData: false
+          MetricStat:
+            Metric:
+              Namespace: AWS/States
+              MetricName: ExecutionsFailed
+              Dimensions:
+                - Name: StateMachineArn
+                  Value: !Ref StateMachine
+            Period: 300
+            Stat: Sum
+        - Id: timedout
+          ReturnData: false
+          MetricStat:
+            Metric:
+              Namespace: AWS/States
+              MetricName: ExecutionsTimedOut
+              Dimensions:
+                - Name: StateMachineArn
+                  Value: !Ref StateMachine
+            Period: 300
+            Stat: Sum
+        - Id: aborted
+          ReturnData: false
+          MetricStat:
+            Metric:
+              Namespace: AWS/States
+              MetricName: ExecutionsAborted
+              Dimensions:
+                - Name: StateMachineArn
+                  Value: !Ref StateMachine
+            Period: 300
+            Stat: Sum
+
+Outputs:
+  RepositoryUri:
+    Description: Where deploy.py analysis-image pushes the image.
+    Value: !GetAtt Repository.RepositoryUri
+  StateMachineArn:
+    Description: Pass to the API stack as AnalysisStateMachineArn (deploy.py api does).
+    Value: !Ref StateMachine
+    Export:
+      Name: observatorygrid-analysis-state-machine-arn
+  ClusterName:
+    Value: !Ref Cluster
+  LogGroupName:
+    Value: !Ref LogGroup
+  OperatorTopicArn:
+    Value: !Ref OperatorTopic

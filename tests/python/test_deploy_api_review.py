@@ -15,7 +15,8 @@ spec.loader.exec_module(deploy)
 NEW_RESOURCES = ["ObservationsBucket", "ObservationsBucketPolicy", "ObservationsKey",
                  "alias/observatorygrid-observations", "ResponsesTable", "ResponsesRole",
                  "ObservationInspectRole", "ResponsesSweepRole", "ResponsesFunction",
-                 "ObservationInspectFunction", "ResponsesSweepFunction", "ResponsesSweepSchedule"]
+                 "ObservationInspectFunction", "ResponsesSweepFunction", "ResponsesSweepSchedule",
+                 "ResponsesStartAnalysis"]
 
 
 class ApiReviewChecks(unittest.TestCase):

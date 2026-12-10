@@ -67,6 +67,18 @@ Parameters:
     Description: >-
       The public GitHub repository (owner/name) whose issue URLs the Inbox
       accepts on a message (section 2, decision 2).
+  AnalysisStateMachineArn:
+    Type: String
+    Default: ''
+    AllowedPattern: '^$|^arn:aws[a-z-]*:states:[a-z0-9-]+:[0-9]{12}:stateMachine:observatorygrid-analysis$'
+    Description: >-
+      The frame-analysis state machine (analysis stack's StateMachineArn;
+      docs/design/frame-analysis.md section 6). ResponsesFunction may start
+      executions of it and nothing else. Empty until the analysis stack exists;
+      deploy.py api passes it once it does.
+
+Conditions:
+  HasAnalysisStateMachine: !Not [!Equals [!Ref AnalysisStateMachineArn, '']]
 
 Resources:
   # ---------------------------------------------------------------- KMS keys
@@ -1138,6 +1150,19 @@ Resources:
                   # ForAllValues is true when the key is absent; Null requires it present.
                   'Null':
                     dynamodb:Attributes: 'false'
+              # ...and so do the observer's comments on it: text kept, authorSub pseudonymized
+              # (T-073; same PartiQL UPDATE, which never creates an item).
+              - Sid: ErasureCommentsRewrite
+                Effect: Allow
+                Action: dynamodb:PartiQLUpdate
+                Resource: !GetAtt ResponsesTable.Arn
+                Condition:
+                  ForAllValues:StringLike:
+                    dynamodb:LeadingKeys: ['REQ#*']
+                  ForAllValues:StringEquals:
+                    dynamodb:Attributes: [pk, sk, authorSub]
+                  'Null':
+                    dynamodb:Attributes: 'false'
               # ...other observers whose responses to a deleted researcher's request go
               # get the space back in their quota item (counters only).
               - Sid: ErasureResponseQuotas
@@ -1979,6 +2004,22 @@ Resources:
                   - !Sub arn:${AWS::Partition}:s3:::observatorygrid-observations-${AWS::AccountId}-${AWS::Region}
                   - !Sub arn:${AWS::Partition}:s3:::observatorygrid-observations-${AWS::AccountId}-${AWS::Region}/responses/*
 
+  # Submitting a response starts its analysis (docs/design/frame-analysis.md section 6): this one
+  # state machine only. A separate policy so it exists only once the analysis stack does.
+  ResponsesStartAnalysis:
+    Type: AWS::IAM::Policy
+    Condition: HasAnalysisStateMachine
+    Properties:
+      PolicyName: start-analysis
+      Roles: [!Ref ResponsesRole]
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: StartAnalysis
+            Effect: Allow
+            Action: states:StartExecution
+            Resource: !Ref AnalysisStateMachineArn
+
   ObservationInspectKeyAccess:
     Type: AWS::IAM::Policy
     Properties:
@@ -2479,6 +2520,7 @@ Resources:
           SITE_ORIGIN: !Sub https://${DomainName}
           EMAIL_FROM: !ImportValue observatorygrid-email-from
           EMAIL_CONFIGURATION_SET: !ImportValue observatorygrid-email-configuration-set
+          ANALYSIS_STATE_MACHINE_ARN: !Ref AnalysisStateMachineArn
 
   ObservationInspectFunction:
     Type: AWS::Lambda::Function
@@ -3670,6 +3712,30 @@ Resources:
       AuthorizationType: CUSTOM
       AuthorizerId: !Ref JweAuthorizer
       Target: !Sub integrations/${ResponsesIntegration}
+  ResponsesCommentsListRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: GET /api/responses/{id}/comments
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${ResponsesIntegration}
+  ResponsesCommentsPostRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: POST /api/responses/{id}/comments
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${ResponsesIntegration}
+  ResponsesCommentsDeleteRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: DELETE /api/responses/{id}/comments/{cid}
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${ResponsesIntegration}
   ResponsesRemoveRoute:
     Type: AWS::ApiGatewayV2::Route
     Properties:
@@ -3864,5 +3930,24 @@ Outputs:
     Value: !Ref CostsFetchFunction
   ResponsesTableName:
     Value: !Ref ResponsesTable
+    # Imported by the analysis stack (below).
+    Export:
+      Name: observatorygrid-responses-table-name
+  # Imported by the analysis stack (infrastructure/analysis.yaml): its task and state-machine roles
+  # and its endpoint policies name these. Removing or renaming one needs that stack changed first.
   ObservationsBucketName:
     Value: !Ref ObservationsBucket
+    Export:
+      Name: observatorygrid-observations-bucket
+  ObservationsKeyArn:
+    Value: !GetAtt ObservationsKey.Arn
+    Export:
+      Name: observatorygrid-observations-key-arn
+  ResponsesTableArn:
+    Value: !GetAtt ResponsesTable.Arn
+    Export:
+      Name: observatorygrid-responses-table-arn
+  DataKeyArn:
+    Value: !GetAtt DataKey.Arn
+    Export:
+      Name: observatorygrid-data-key-arn

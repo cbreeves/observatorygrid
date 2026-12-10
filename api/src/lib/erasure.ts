@@ -7,7 +7,7 @@ import { DeleteContactCommand } from '@aws-sdk/client-sesv2';
 import { AdminDeleteUserCommand, AdminUserGlobalSignOutCommand } from '@aws-sdk/client-cognito-identity-provider';
 import { DeleteCommand, ExecuteStatementCommand, QueryCommand, type QueryCommandInput, UpdateCommand } from '@aws-sdk/lib-dynamodb';
 import type { DocClient } from './authz.ts';
-import { deleteResponse, obsPk, QUOTA_SK, RESP_PREFIX, targetOf, type PurgeDeps } from './response-files.ts';
+import { commentPrefix, deleteResponse, obsPk, QUOTA_SK, RESP_PREFIX, targetOf, type PurgeDeps } from './response-files.ts';
 
 /** Anything with the SDK's `send`; stubbed in tests. */
 export interface Sender {
@@ -465,6 +465,26 @@ const responses: Eraser = {
         // Nothing was licensed (§9.1 clause 6): the response and its files go. The quota item goes below.
         await deleteResponse(files, targetOf(r), false);
         continue;
+      }
+      // The observer's comments on it keep their text; the author becomes the same pseudonym (T-073). Before the
+      // response itself: a retry finds the response by observerSub until the very last step.
+      for (const c of await queryAll(db, {
+        TableName: tables.responses,
+        KeyConditionExpression: 'pk = :pk AND begins_with(sk, :c)',
+        ExpressionAttributeValues: { ':pk': r.pk, ':c': commentPrefix(String(r.id)) },
+        ConsistentRead: true,
+      })) {
+        if (c.authorSub !== sub || typeof c.sk !== 'string') continue;
+        try {
+          await db.send(
+            new ExecuteStatementCommand({
+              Statement: `UPDATE "${tables.responses}" SET "authorSub" = ? WHERE "pk" = ? AND "sk" = ? AND "authorSub" = ?`,
+              Parameters: [await pseudonym(), c.pk, c.sk, sub],
+            }),
+          );
+        } catch (err) {
+          if (!isNamed(err, 'ConditionalCheckFailedException')) throw err;
+        }
       }
       try {
         await db.send(

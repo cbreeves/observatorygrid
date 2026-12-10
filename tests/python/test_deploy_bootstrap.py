@@ -97,7 +97,8 @@ RESPONSES_OBSERVER_ROUTES = ["POST /api/requests/{id}/responses", "GET /api/resp
                              "POST /api/responses/{id}/uploads/{uid}/complete", "DELETE /api/responses/{id}/uploads/{uid}",
                              "DELETE /api/responses/{id}/files/{fid}", "POST /api/responses/{id}/submit"]
 RESPONSES_RESEARCHER_ROUTES = ["GET /api/requests/{id}/responses", "POST /api/responses/{id}/received"]
-RESPONSES_SHARED_ROUTES = ["GET /api/responses/{id}"]
+RESPONSES_SHARED_ROUTES = ["GET /api/responses/{id}", "GET /api/responses/{id}/comments", "POST /api/responses/{id}/comments",
+                          "DELETE /api/responses/{id}/comments/{cid}"]
 RESPONSES_MODERATION_ROUTES = ["POST /api/responses/{id}/remove"]
 RESPONSES_ROUTES = RESPONSES_OBSERVER_ROUTES + RESPONSES_RESEARCHER_ROUTES + RESPONSES_SHARED_ROUTES + RESPONSES_MODERATION_ROUTES
 

@@ -34,6 +34,9 @@ let s3: FakeS3;
 let ids: number;
 let bodies: string[];
 let logs: string[];
+let clockNow: number;
+let sent: { to: string; subject: string; text: string }[];
+let mailFails = false;
 const original = { log: console.log, error: console.error };
 
 beforeEach(() => {
@@ -42,10 +45,13 @@ beforeEach(() => {
   ids = 0;
   bodies = [];
   logs = [];
+  clockNow = NOW;
+  sent = [];
+  mailFails = false;
   process.env.USAGE_TABLE = 'usage';
   setUsageWriter(async () => {});
-  console.log = (...args: unknown[]) => void logs.push(args.map(String).join(' '));
-  console.error = (...args: unknown[]) => void logs.push(args.map(String).join(' '));
+  console.log = (...args: unknown[]) => void logs.push(args.map((a) => (typeof a === 'string' ? a : JSON.stringify(a))).join(' '));
+  console.error = (...args: unknown[]) => void logs.push(args.map((a) => (typeof a === 'string' ? a : JSON.stringify(a))).join(' '));
   seed();
 });
 
@@ -63,7 +69,20 @@ function deps(): ResponsesDeps {
     s3,
     presign: (command, options) => getSignedUrl(signer, command as PutObjectCommand, options),
     bucket: BUCKET,
-    clock: () => NOW,
+    mailer: {
+      client: {
+        send: async (cmd: unknown) => {
+          if (mailFails) throw Object.assign(new Error('SES down'), { name: 'MessageRejected' });
+          const input = (cmd as { input: { Destination: { ToAddresses: string[] }; Content: { Simple: { Subject: { Data: string }; Body: { Text: { Data: string } } } } } }).input;
+          sent.push({ to: input.Destination.ToAddresses[0], subject: input.Content.Simple.Subject.Data, text: input.Content.Simple.Body.Text.Data });
+          return {};
+        },
+      },
+      from: 'ObservatoryGrid <no-reply@example.test>',
+      configurationSet: 'cfg',
+      siteOrigin: 'https://example.test',
+    },
+    clock: () => clockNow,
     newId: () => `00000000-0000-4000-8000-${String(++ids).padStart(12, '0')}`,
   };
 }
@@ -93,7 +112,10 @@ function commitment(id: string, sub: string, status = 'committed', name = 'Grace
 
 function seed() {
   db.tables.requests.push(request(REQ, OWNER), commitment(REQ, OBS), commitment(REQ, OTHER_OBS, 'committed', 'Edwin'), request(REQ2, RIVAL));
-  db.tables.profiles.push({ sub: OWNER, givenName: 'Ada', familyName: 'Lovelace', email: 'ada@example.org' });
+  db.tables.profiles.push(
+    { sub: OWNER, givenName: 'Ada', familyName: 'Lovelace', email: 'ada@example.org' },
+    { sub: OBS, givenName: 'Grace', familyName: 'Hopper', email: 'grace@example.org' },
+  );
   db.tables.applications.push(
     { pk: `USER#${OWNER}`, sk: 'APP#2026-11-01T00:00:00.000Z#a1', id: 'a1', status: 'rejected', createdAt: '2026-11-01T00:00:00.000Z', form: { institution: 'Old place', institutionKind: 'university' } },
     { pk: `USER#${OWNER}`, sk: 'APP#2026-11-20T00:00:00.000Z#a2', id: 'a2', status: 'approved', createdAt: '2026-11-20T00:00:00.000Z', form: { institution: 'University of Somewhere', institutionKind: 'university', supervisor: 'Hidden' } },
@@ -193,6 +215,7 @@ const SOME_UID = '00000000-0000-4000-8000-0000000000ff';
 function paramsFor(route: string, id: string, extra: Item = {}): Record<string, string> {
   const params: Record<string, string> = { id: route.startsWith('POST /api/requests/') || route.startsWith('GET /api/requests/') ? id.split('.')[0] : id };
   if (route.includes('{uid}')) params.uid = String(extra.uid ?? SOME_UID);
+  if (route.includes('{cid}')) params.cid = String(extra.cid ?? `${'1'.repeat(13)}-${SOME_UID}`);
   if (route.includes('{fid}')) params.fid = String(extra.fid ?? SOME_UID);
   return params;
 }
@@ -202,6 +225,7 @@ function bodyFor(route: string): Item | undefined {
   if (route.endsWith('/uploads')) return FRAME;
   if (route.endsWith('/parts') && route.startsWith('POST')) return { partNumbers: [1] };
   if (route.endsWith('/remove')) return { reason: 'abuse' };
+  if (route === 'POST /api/responses/{id}/comments') return { text: 'hello' };
   if (route === 'POST /api/requests/{id}/responses') return { night: { kind: 'window', index: 0 }, mode: 'frames' };
   if (route === 'PUT /api/responses/{id}') return { note: 'x' };
   return undefined;
@@ -209,16 +233,19 @@ function bodyFor(route: string): Item | undefined {
 
 // ------------------------------------------------------------ the flag and refusals on every route
 
-test('the routes are the design\'s §10 routes except comments, all behind the responses flag', () => {
+test('the routes are the design\'s §10 routes, all behind the responses flag', () => {
   assert.deepEqual(ALL_ROUTES, [
     'DELETE /api/responses/{id}',
+    'DELETE /api/responses/{id}/comments/{cid}',
     'DELETE /api/responses/{id}/files/{fid}',
     'DELETE /api/responses/{id}/uploads/{uid}',
     'GET /api/requests/{id}/responses',
     'GET /api/responses/mine',
     'GET /api/responses/{id}',
+    'GET /api/responses/{id}/comments',
     'GET /api/responses/{id}/uploads/{uid}/parts',
     'POST /api/requests/{id}/responses',
+    'POST /api/responses/{id}/comments',
     'POST /api/responses/{id}/license',
     'POST /api/responses/{id}/received',
     'POST /api/responses/{id}/remove',
@@ -867,4 +894,207 @@ test('logs carry no key, file name, name or note (the request line names only th
   await call('POST /api/responses/{id}/remove', { id }, { reason: 'Spam' }, asAdmin);
   const text = logs.join('\n');
   for (const secret of [`responses/${REQ}`, 'light_001', 'Grace', 'Secret site notes', 'Not observations']) assert.ok(!text.includes(secret), secret);
+});
+
+// ------------------------------------------------------------ comments and emails (T-073, design §7)
+
+const COMMENTS = 'GET /api/responses/{id}/comments';
+const POST_COMMENT = 'POST /api/responses/{id}/comments';
+const DELETE_COMMENT = 'DELETE /api/responses/{id}/comments/{cid}';
+const SECRET_TEXT = 'The tracking drifted around 02:10 UTC, see my notes';
+
+const post = (id: string, text: unknown, who: Caller) => call(POST_COMMENT, { id }, { text }, who);
+const thread = async (id: string, who: Caller) => (await call(COMMENTS, { id }, undefined, who)).body.comments as Item[];
+const commentRows = () => db.tables.responses.filter((i) => String(i.sk).startsWith('CMT#'));
+
+test('submitting emails the request owner a link only (no file names, no names)', async () => {
+  const id = await submitted();
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].to, 'ada@example.org');
+  assert.match(sent[0].text, new RegExp(`https://example\\.test/responses/${id.replace('.', '\\.')}`));
+  for (const secret of ['light_001', 'Grace', 'Hopper', 'WASP-12', 'Request 1']) {
+    assert.ok(!sent[0].text.includes(secret) && !sent[0].subject.includes(secret), secret);
+  }
+});
+
+test('a failing email never fails the submission or the comment, and logs only the error name', async () => {
+  mailFails = true;
+  const id = await submitted();
+  assert.equal(responseItem(id)!.status, 'submitted');
+  assert.equal((await post(id, SECRET_TEXT, asOwner)).status, 201);
+  assert.equal(commentRows().length, 1);
+  assert.ok(logs.some((l) => l.includes('MessageRejected')));
+  assert.ok(!logs.some((l) => l.includes('example.org') || l.includes(SECRET_TEXT)));
+});
+
+test('both parties post and read a thread, never seeing a sub; the text is stored as written (plain text)', async () => {
+  const id = await submitted();
+  const a = await post(id, '  <b>Thanks</b> for the frames  ', asOwner);
+  assert.equal(a.status, 201);
+  assert.equal((a.body.comment as Item).text, '<b>Thanks</b> for the frames');
+  assert.equal((a.body.comment as Item).role, 'researcher');
+  clockNow += 1000;
+  assert.equal((await post(id, 'Glad to help', asObs)).status, 201);
+  const seenByObs = await thread(id, asObs);
+  assert.deepEqual(seenByObs.map((c) => [c.role, c.mine, c.text]), [['researcher', false, '<b>Thanks</b> for the frames'], ['observer', true, 'Glad to help']]);
+  const seenByOwner = await thread(id, asOwner);
+  assert.deepEqual(seenByOwner.map((c) => c.mine), [true, false]);
+  assert.ok(![OBS, OWNER].some((sub) => JSON.stringify([seenByObs, seenByOwner]).includes(sub)));
+});
+
+test('third parties get 404 (or 403 without the permissions) on every comment route and nothing changes', async () => {
+  const id = await submitted();
+  const posted = (await post(id, SECRET_TEXT, asOwner)).body.comment as Item;
+  const snapshot = JSON.stringify(db.tables);
+  for (const [label, who, status] of [['other observer', asOtherObs, 404], ['other researcher', asRival, 404], ['plain user', asPlain, 403]] as [string, Caller, number][]) {
+    assert.equal((await call(COMMENTS, { id }, undefined, who)).status, status, label);
+    assert.equal((await post(id, 'hi', who)).status, status, label);
+    assert.equal((await call(DELETE_COMMENT, { id, cid: String(posted.id) }, undefined, who)).status, status, label);
+  }
+  // An admin is no party: no reading or posting; deleting is the moderation path below.
+  assert.equal((await call(COMMENTS, { id }, undefined, asAdmin)).status, 403);
+  assert.equal((await post(id, 'hi', asAdmin)).status, 403);
+  assert.equal(JSON.stringify(db.tables), snapshot);
+});
+
+test('the request owner cannot see a draft response\'s thread, and nobody comments before submit', async () => {
+  const id = await licensed();
+  assert.equal((await call(COMMENTS, { id }, undefined, asOwner)).status, 404);
+  assert.equal((await post(id, 'hi', asOwner)).status, 404);
+  const r = await post(id, 'hi', asObs);
+  assert.equal(r.status, 409);
+  assert.equal(r.body.error, 'not_submitted');
+  assert.equal(commentRows().length, 0);
+});
+
+test('a removed response takes no more comments but its thread can still be read', async () => {
+  const id = await submitted();
+  await post(id, 'one', asOwner);
+  await call('POST /api/responses/{id}/remove', { id }, { reason: 'Spam' }, asAdmin);
+  assert.equal((await post(id, 'two', asObs)).status, 409);
+  assert.equal((await thread(id, asObs)).length, 1);
+});
+
+test('text: required, at most 4000 characters, strings only, no unknown fields', async () => {
+  const id = await submitted();
+  for (const bad of [undefined, '', '   ', 5, null, { a: 1 }]) {
+    assert.equal((await post(id, bad, asObs)).status, 400, JSON.stringify(bad));
+  }
+  assert.equal((await post(id, 'x'.repeat(4001), asObs)).status, 400);
+  assert.equal((await call(POST_COMMENT, { id }, { text: 'ok', extra: 1 }, asObs)).status, 400);
+  assert.equal((await post(id, 'x'.repeat(4000), asObs)).status, 201);
+  assert.equal(commentRows().length, 1);
+  // Control characters are dropped.
+  const r = await post(id, 'a\u0000b\u0007c', asObs);
+  assert.equal((r.body.comment as Item).text, 'abc');
+});
+
+test('delete: the author within 15 minutes; later, or someone else\'s, is refused', async () => {
+  const id = await submitted();
+  const mine = (await post(id, 'mine', asObs)).body.comment as Item;
+  const theirs = (await post(id, 'theirs', asOwner)).body.comment as Item;
+  // Not the author: a party, so 403, and the comment stays.
+  assert.equal((await call(DELETE_COMMENT, { id, cid: String(theirs.id) }, undefined, asObs)).status, 403);
+  assert.equal((await call(DELETE_COMMENT, { id, cid: String(mine.id) }, undefined, asOwner)).status, 403);
+  // Exactly 15 minutes is still inside; one millisecond more is not.
+  clockNow += 15 * 60 * 1000;
+  assert.equal((await call(DELETE_COMMENT, { id, cid: String(mine.id) }, undefined, asObs)).status, 200);
+  clockNow += 1;
+  const late = await call(DELETE_COMMENT, { id, cid: String(theirs.id) }, undefined, asOwner);
+  assert.equal(late.status, 403);
+  assert.equal(late.body.error, 'window_closed');
+  assert.deepEqual((await thread(id, asObs)).map((c) => c.text), ['theirs']);
+  // Gone or malformed ids are 404.
+  assert.equal((await call(DELETE_COMMENT, { id, cid: String(mine.id) }, undefined, asObs)).status, 404);
+  assert.equal((await call(DELETE_COMMENT, { id, cid: 'nope' }, undefined, asObs)).status, 404);
+  assert.equal(db.tables.authz.length, 0, 'authors deleting their own are not audited');
+});
+
+test('an admin with requests:moderate deletes any comment at any time, audited without the text', async () => {
+  const id = await submitted();
+  const c = (await post(id, SECRET_TEXT, asObs)).body.comment as Item;
+  clockNow += 24 * 60 * 60 * 1000;
+  // Without the permission an admin is refused.
+  assert.equal((await call(DELETE_COMMENT, { id, cid: String(c.id) }, undefined, { sub: ADMIN, permissions: ['authenticated', 'admin'] })).status, 403);
+  assert.equal(commentRows().length, 1);
+  const r = await call(DELETE_COMMENT, { id, cid: String(c.id) }, undefined, asAdmin);
+  assert.equal(r.status, 200);
+  assert.equal(commentRows().length, 0);
+  assert.equal(db.tables.authz.length, 1);
+  const entry = db.tables.authz[0];
+  assert.equal(entry.action, 'response.comment.delete');
+  assert.equal(entry.actorSub, ADMIN);
+  assert.ok(!JSON.stringify(entry).includes(SECRET_TEXT));
+  assert.equal((await call(DELETE_COMMENT, { id, cid: String(c.id) }, undefined, asAdmin)).status, 404);
+});
+
+test('comment emails: the other party, a link only, no comment text, file name or name', async () => {
+  const id = await submitted();
+  sent.length = 0;
+  await post(id, SECRET_TEXT, asOwner);
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].to, 'grace@example.org');
+  assert.match(sent[0].text, new RegExp(`https://example\\.test/responses/${id.replace('.', '\\.')}`));
+  for (const secret of [SECRET_TEXT, 'tracking', 'light_001', 'Ada', 'Lovelace', 'WASP-12', 'Request 1']) {
+    assert.ok(!sent[0].text.includes(secret) && !sent[0].subject.includes(secret), secret);
+  }
+  clockNow += 1000;
+  await post(id, SECRET_TEXT, asObs);
+  assert.deepEqual(sent.map((m) => m.to), ['grace@example.org', 'ada@example.org']);
+});
+
+test('rate limit: one email per response per recipient per hour; each recipient has their own hour', async () => {
+  const id = await submitted();
+  sent.length = 0;
+  await post(id, 'one', asOwner); // observer emailed
+  clockNow += 1000;
+  await post(id, 'two', asOwner); // within the hour: no email
+  clockNow += 1000;
+  await post(id, 'reply', asObs); // researcher emailed (own hour)
+  clockNow += 1000;
+  await post(id, 'again', asObs); // no
+  assert.deepEqual(sent.map((m) => m.to), ['grace@example.org', 'ada@example.org']);
+  assert.equal(commentRows().length, 4, 'every comment is saved');
+  // 59 minutes 59 seconds after the first email: still limited; one hour on: emailed again.
+  clockNow = NOW + 60 * 60 * 1000 - 1000;
+  await post(id, 'three', asOwner);
+  assert.equal(sent.length, 2);
+  clockNow = NOW + 60 * 60 * 1000;
+  await post(id, 'four', asOwner);
+  assert.deepEqual(sent.map((m) => m.to), ['grace@example.org', 'ada@example.org', 'grace@example.org']);
+  // Another response has its own limit.
+  db.tables.profiles.push({ sub: OTHER_OBS, givenName: 'Edwin', email: 'edwin@example.org' });
+  const other = await submitted(asOtherObs);
+  sent.length = 0;
+  await post(other, 'hello', asOwner);
+  assert.equal(sent.length, 1);
+});
+
+test('rate limit: concurrent comments send one email', async () => {
+  const id = await submitted();
+  sent.length = 0;
+  const results = await Promise.all([post(id, 'a', asOwner), post(id, 'b', asOwner), post(id, 'c', asOwner)]);
+  assert.ok(results.every((r) => r.status === 201));
+  assert.equal(sent.length, 1);
+  assert.equal(commentRows().length, 3);
+});
+
+test('a recipient without an address is skipped quietly; the comment stands', async () => {
+  const id = await submitted();
+  db.tables.profiles = db.tables.profiles.filter((p) => p.sub !== OBS);
+  sent.length = 0;
+  assert.equal((await post(id, 'hi', asOwner)).status, 201);
+  assert.equal(sent.length, 0);
+  assert.equal(commentRows().length, 1);
+});
+
+test('the thread is capped', async () => {
+  const id = await submitted();
+  const [requestId, key] = id.split('.');
+  for (let i = 0; i < 500; i++) {
+    db.tables.responses.push({ pk: `REQ#${requestId}`, sk: `CMT#${key}#${String(i).padStart(13, '0')}#x${i}`, id: `x${i}`, authorSub: OBS, role: 'observer', text: 't', createdAt: '2026-12-21T00:00:00.000Z' });
+  }
+  const r = await post(id, 'one more', asObs);
+  assert.equal(r.status, 409);
+  assert.equal(r.body.error, 'thread_full');
 });
