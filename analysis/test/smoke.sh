@@ -6,7 +6,7 @@
 # DSLR raw (DNG) and AVI conversions checked pixel by pixel. Never pushes the image, never uses AWS.
 #   analysis/test/smoke.sh [smoke.py options, e.g. --keep or --only solve]
 # Exits 0 with a "skipped" line when Docker isn't available (tools/check.sh --area analysis).
-# WITH_D50=1 builds the image with ASTAP's D50 star database (Dockerfile; Gaia license question, T-079).
+# WITH_D50=0 builds the image without ASTAP's D50 star database (the solve step then skips).
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 IMAGE="observatorygrid-analysis:local"
@@ -16,6 +16,6 @@ if ! command -v docker >/dev/null 2>&1 || ! docker info >/dev/null 2>&1; then
 fi
 "$ROOT/analysis/bootstrap.sh" >/dev/null
 start=$SECONDS
-docker build --quiet --platform linux/amd64 --build-arg "WITH_D50=${WITH_D50:-0}" -t "$IMAGE" "$ROOT/analysis" >/dev/null
+docker build --quiet --platform linux/amd64 --build-arg "WITH_D50=${WITH_D50:-1}" -t "$IMAGE" "$ROOT/analysis" >/dev/null
 echo "image $IMAGE built or up to date ($((SECONDS - start)) s)"
 exec "$ROOT/analysis/.venv/bin/python" -I -B "$ROOT/analysis/test/smoke.py" --image "$IMAGE" "$@"

@@ -95,3 +95,15 @@ class TopDownTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class GaiaExtractTest(unittest.TestCase):
+    """The committed Gaia DR3 fixture stays the small extract recorded in analysis/THIRD-PARTY.md."""
+
+    def test_extract_is_small_and_covers_the_field(self):
+        stars = starfield.load_catalogue()
+        self.assertLessEqual(len(stars), 500)
+        self.assertTrue(np.all(np.isfinite(stars)))
+        self.assertGreaterEqual(starfield.in_frame(FIELD, stars), 100)
+        with open(starfield.GAIA_M67) as f:
+            self.assertEqual(f.readline().strip(), "ra,dec,g")

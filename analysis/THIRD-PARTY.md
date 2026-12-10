@@ -5,10 +5,10 @@ Installed in the `analysis/` container image only, at build time, under the CLAU
 with pinned versions and checksums, **never committed, never imported or linked, and the image is
 never distributed outside the AWS account**. Facts as found on **2026-12-09** (T-079).
 
-> **Open question (T-079 blocked):** the Gaia data license page now says *CC BY-NC 3.0 IGO*, not the
-> "open and free to use" wording the design assumed. That covers the ASTAP star database (a Gaia DR3
-> extract) and the planned test extract. Until the human decides, the D50 database is **not** built
-> into the image by default (`WITH_D50=0`) and no Gaia extract is committed. See "Gaia DR3" below.
+> **Gaia DR3 condition:** the ASTAP star database and the test extract are Gaia DR3 data under
+> *CC BY-NC 3.0 IGO*, admitted for non-commercial use by the human's decision of 2026-12-09.
+> **Before ObservatoryGrid charges for anything, ESA's written authorisation must be recorded below**
+> ("Gaia DR3"). Status on 2026-12-09: requested, not yet received.
 
 ## Base image
 
@@ -38,21 +38,21 @@ ASTAP's ARM build works", so the image is amd64 until someone proves the ARM bui
 | License as found | the program's own help text: "(C) 2018, 2025 by Han Kleijn. License MPL 2.0, Webpage: www.hnsky.org"; the SourceForge project page: "License: Mozilla Public License 2.0 (MPL 2.0)". Older Debian records said GPL. Treated under the rule 1 exception regardless (separate executable, never committed). |
 | Credit | "Plate solving by ASTAP, Han Kleijn, hnsky.org" |
 
-## ASTAP D50 star database (not installed by default)
+## ASTAP D50 star database
 
 | | |
 | --- | --- |
 | Version | `d50_star_database.zip`, files dated 2023-12-04; 1,476 `d50_*.1476` files, 912 MB unpacked |
 | Source | `https://downloads.sourceforge.net/project/astap-program/star_databases/d50_star_database.zip` |
 | SHA-256 | `ca89a958ca0808185f0e546541b4ac73addc40fee4ad8bdd8bb79981c1dd8b43` (zip) |
-| Installed as | `/opt/astap/d50_*.1476`, only with `docker build --build-arg WITH_D50=1` |
+| Installed as | `/opt/astap/d50_*.1476`, by default (`--build-arg WITH_D50=0` leaves it out) |
 | Why D50 | 5,000 stars/deg², documented by ASTAP for fields 0.2° < FOV < 6°, which covers our 0.2°–5°. D80 (8,000 stars/deg², ~1.3 GB) only adds fields down to 0.15°. |
 | License as found | no license file in the zip; it is an extract of **Gaia DR3**, so the Gaia terms below apply to its content |
 | Credit | "Star data: ESA/Gaia/DPAC (Gaia DR3), compiled for ASTAP by Han Kleijn" |
 
 HyperLEDA galaxy files offered by ASTAP are **not** installed (non-commercial terms).
 
-## Gaia DR3 (inside the D50 database; the planned test extract)
+## Gaia DR3 (inside the D50 database; the test extract)
 
 License as found on 2026-12-09:
 
@@ -65,16 +65,28 @@ License as found on 2026-12-09:
   Product, including any use or application that directly or indirectly generates a financial gain, a
   detailed request for authorisation/licence shall be made by the User by sending email to
   data.licences@esa.int."
-- The Gaia DR3 documentation still carries the older sentence: "The Gaia data are open and free to
-  use, provided credit is given to 'ESA/Gaia/DPAC'."
+- The Gaia DR3 documentation still carries the older sentence (repeated in ASTAP's database readme):
+  "The Gaia data are open and free to use, provided credit is given to 'ESA/Gaia/DPAC'."
 
-Non-commercial terms are excluded by CLAUDE.md rule 1, and ObservatoryGrid's use may count as
-commercial ("directly or indirectly generates a financial gain"). **Needs the human's decision**
-(T-079 progress log). Credit, whatever the outcome: "ESA/Gaia/DPAC".
+**Decision (human, 2026-12-09):** Gaia DR3 data is admitted under the CLAUDE.md rule 1 exception as
+its single non-commercially licensed item, for non-commercial use, with the credit "ESA/Gaia/DPAC".
+ObservatoryGrid charges nothing today, but planned pay-per-use researcher downloads
+(`docs/design/request-responses.md` decision 7) would at least indirectly draw on analysis results that
+use Gaia data. **Condition:** before ObservatoryGrid charges for anything (pay-per-use downloads or any
+other fee), ESA's written authorisation must be recorded here. If ESA declines, the human reassesses
+(another catalogue, or no charging). Every other non-commercial source (e.g. HyperLEDA) stays excluded.
 
-Planned test extract (not committed): `analysis/test/fixtures/gaia_dr3_m67.csv`, 500 stars, fetched
-once from the Gaia archive's TAP service (`https://gea.esac.esa.int/tap-server/tap/sync`, `LANG=ADQL`,
-`FORMAT=csv`) with:
+| ESA authorisation | |
+| --- | --- |
+| Requested | 2026-12-09, by the human, from data.licences@esa.int |
+| Received | — (not yet; record the date, reference and scope here when it arrives) |
+
+Credit: **"ESA/Gaia/DPAC"**.
+
+Test extract (committed): `analysis/test/fixtures/gaia_dr3_m67.csv`, 500 stars (columns `ra`, `dec`,
+`g`; G from 7.54 to 14.42), SHA-256 `f13116126bea8fbd9194fedae625ece80e6ff165ea84df3dd51c0e4ce56ceee1`,
+fetched once on 2026-12-09 from the Gaia archive's TAP service
+(`https://gea.esac.esa.int/tap-server/tap/sync`, `REQUEST=doQuery`, `LANG=ADQL`, `FORMAT=csv`) with:
 
 ```sql
 SELECT TOP 500 ra, dec, phot_g_mean_mag AS g FROM gaiadr3.gaia_source

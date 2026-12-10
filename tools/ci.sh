@@ -11,7 +11,7 @@
 # (the ticket runner uses it for its saved CI logs). While iterating on a change, use
 # tools/check.sh, which only checks the areas you changed; run this once at the end.
 # The analysis image's container smoke test (analysis/test/smoke.sh) is not part of this gate: its first
-# build downloads several hundred MB (about 900 MB more with WITH_D50=1); run it with tools/check.sh --area analysis (T-079).
+# build downloads about 1.3 GB including the D50 star database; run it with tools/check.sh --area analysis (T-079).
 # Nothing here talks to AWS.
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."

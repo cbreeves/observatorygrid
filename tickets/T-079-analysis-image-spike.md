@@ -2,7 +2,7 @@
 id: T-079
 title: Analysis image: ASTAP CLI, star database, Siril and FFmpeg pinned, credits recorded, headless solve and conversions proven
 milestone: M11 Frame analysis
-status: todo
+status: done
 depends: [T-053]
 size: M
 model: opus
@@ -31,7 +31,7 @@ Design: `docs/design/frame-analysis.md` §5 (the exception, its conditions, cred
 
 ## Acceptance criteria
 - [x] Image builds locally from pinned, checksummed downloads; nothing GPL is committed.
-- [ ] The synthetic frame solves within tolerance.
+- [x] The synthetic frame solves within tolerance.
 - [x] XISF (all listed variants), DSLR raw and AVI conversions proven headless; XISF pixel-exact.
 - [x] Third-party facts and credits recorded.
 - [x] `tools/ci.sh` passes.
@@ -43,7 +43,7 @@ tools/ci.sh
 ```
 
 ## Follow-ups
-- After the Gaia decision: commit `analysis/test/fixtures/gaia_dr3_m67.csv` (query in `analysis/THIRD-PARTY.md`), record its terms there and in `LICENSING.md`'s third-party section, make `WITH_D50=1` the default (or pick another catalogue), and run `WITH_D50=1 tools/check.sh --area analysis` to prove the solve.
+- **Gaia DR3 / charging:** the pay-per-use download design (`docs/design/request-responses.md` decision 7), and any other fee, must not proceed until ESA's written authorisation for Gaia data is recorded in `analysis/THIRD-PARTY.md` ("ESA authorisation" table; requested by the human from data.licences@esa.int on 2026-12-09).
 - ARM64: prove ASTAP's aarch64 CLI (`v2025.07.16`, SHA-256 `36779b65…528ae`) on an arm64 machine or with emulation (qemu-user-static needs sudo here); design §6 prefers ARM64.
 - `local-infra/.venv` and `tools/bin` show as untracked in this worktree (they're symlinks, and `.gitignore`'s `local-infra/.venv/` and `tools/bin/` patterns with a trailing slash don't match symlinks).
 - The base is Debian unstable pinned to a snapshot date: move to a stable release once one ships a Siril ≥ 1.4.5 that reads XISF headlessly.
@@ -80,3 +80,23 @@ The next run:
 3. Adds a Follow-up: the pay-per-use download design (request-responses.md decision 7) must not proceed until ESA's authorisation for Gaia data is recorded in `analysis/THIRD-PARTY.md`.
 4. Fetches and commits the Gaia DR3 extract (scope 4, with the exact query), makes D50 installed by default in `analysis/Dockerfile`, and proves the solve: `tools/check.sh --area analysis` (5″ / 1 %).
 5. Finishes the remaining acceptance criteria, runs the Verify commands and `tools/ci.sh`, and marks the ticket done.
+
+### 2026-12-10 — done: Gaia decision applied, extract committed, D50 default, solve proven
+Continued from the committed partial work and the human's decision of 2026-12-09.
+
+**Done**
+- Rule 1's exception amended in `CLAUDE.md` and `docs/design/frame-analysis.md` §5: Gaia DR3 data (D50 database and the test extract) is the single admitted non-commercially licensed item (CC BY-NC 3.0 IGO, credit "ESA/Gaia/DPAC"), for non-commercial use; ESA's written authorisation must be recorded in `analysis/THIRD-PARTY.md` before ObservatoryGrid charges for anything; HyperLEDA and every other non-commercial source stay excluded.
+- `analysis/THIRD-PARTY.md` and `LICENSING.md` (new "Gaia DR3 data" subsection under Third-party material): both ESA statements quoted and dated (DR3 documentation's "open and free to use…" and the licence page's CC BY-NC 3.0 IGO with the commercial-use clause), the decision, the condition, and an "ESA authorisation" table (requested 2026-12-09, not yet received).
+- `analysis/test/fixtures/gaia_dr3_m67.csv`: 500 stars (ra, dec, g; G 7.54–14.42), fetched once on 2026-12-09 from `https://gea.esac.esa.int/tap-server/tap/sync` with the ADQL query recorded in `analysis/THIRD-PARTY.md`; SHA-256 recorded there. New unit test `GaiaExtractTest` keeps it ≤ 500 stars and covering the field.
+- `analysis/Dockerfile`: `WITH_D50` now defaults to 1 (`smoke.sh` too); README, `smoke.py` messages and the `tools/ci.sh` comment updated. A missing fixture is now a smoke failure, not a skip.
+- Follow-up added: pay-per-use downloads (request-responses.md decision 7) or any fee must wait for ESA's authorisation.
+
+**Verification**
+- `docker build` with D50 (SHA-256 check passed, 1,476 files): OK.
+- `analysis/test/smoke.sh`: solve OK — solved in 0.4 s, 386 catalogue stars in frame, hints off by ~0.2° and 2 %: **center off 0.09″ (≤ 5″), scale off 0.000 % (≤ 1 %)**; XISF 14 files pixel-exact; DNG → CFA FITS pixel-exact (BAYERPAT RGGB); AVI Y800/BGR24 pixel-exact.
+- `tools/check.sh --area analysis`: check OK (22 analysis tests; smoke 8 s with a cached image).
+- `tools/ci.sh`: CI OK (162 + 22 Python tests; licenses 198 npm + 202 python OK; iac-security 181 passed).
+
+**Deviations**
+- The smoke test stays out of `tools/ci.sh`: with a cached image it runs in about 8 s, but the first build downloads about 1.3 GB and takes over 10 minutes, so it lives in `tools/check.sh --area analysis`.
+

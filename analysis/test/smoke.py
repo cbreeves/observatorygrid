@@ -4,7 +4,7 @@
 Proves, with the network switched off in the container, a read-only root file system and an
 unprivileged user:
   1. astap_cli solves a synthetic frame rendered from a Gaia DR3 extract
-     (analysis/test/fixtures/gaia_dr3_m67.csv; skipped while it is absent), given offset hints, with
+     (analysis/test/fixtures/gaia_dr3_m67.csv; skipped if the image has no D50), given offset hints, with
      the center within 5″ and the pixel scale within 1 % of the truth;
   2. siril-cli converts XISF (mono and color; UInt8, UInt16, Float32; uncompressed and zlib, lz4,
      lz4hc, zstd, with and without byte shuffling; a multi-image file) to FITS, pixel-exact;
@@ -137,15 +137,12 @@ def astap_version(c: Container) -> str:
 
 def check_solve(c: Container) -> str:
     version = astap_version(c)
-    # T-079 is blocked on the Gaia data license (CC BY-NC 3.0 IGO, found 2026-12-09): neither the
-    # extract nor (by default) the D50 database is installed until the human decides; see the ticket.
     if not starfield.GAIA_M67.exists():
-        raise SmokeSkipped(f"astap_cli {version} runs; solve not tried: {starfield.GAIA_M67.relative_to(ROOT)} "
-                           "is absent (Gaia data license question, T-079 blocked)")
+        raise _fail(f"{starfield.GAIA_M67.relative_to(ROOT)} is missing")
     has_d50 = c.run("sh", "-c", "test -f /opt/astap/d50_0101.1476", timeout=60).returncode == 0
     if not has_d50:
         raise SmokeSkipped(f"astap_cli {version} runs; solve not tried: the image has no D50 database "
-                           "(build with WITH_D50=1; Gaia data license question, T-079 blocked)")
+                           "(built with WITH_D50=0)")
     stars = starfield.load_catalogue()
     frame = starfield.render(FIELD, stars)
     starfield.write_fits(c.work / "frame.fits", frame)

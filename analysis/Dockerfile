@@ -7,7 +7,7 @@
 # the AWS account. Versions, sources, checksums, licenses and credits: analysis/THIRD-PARTY.md.
 #
 # Build (local):  docker build -t observatorygrid-analysis:local analysis/
-#   with the D50 star database (see below):  --build-arg WITH_D50=1
+#   without the D50 star database (see below):  --build-arg WITH_D50=0
 # Architecture: linux/amd64 (THIRD-PARTY.md "Architecture"); the ASTAP pins below are amd64 builds.
 #
 # Base: Debian unstable ("sid") slim, pinned by digest, with apt reading only a fixed
@@ -23,13 +23,13 @@ ARG DEBIAN_SNAPSHOT=20261208T000000Z
 # Stage 1: download and verify ASTAP's command-line solver and the D50 star database. curl and unzip
 # stay in this stage; only the verified, unpacked files are copied into the final image.
 #
-# WITH_D50 defaults to 0: the D50 database is an extract of Gaia DR3, and the Gaia data license found
-# on 2026-12-09 is CC BY-NC 3.0 IGO (commercial use needs ESA's authorisation), which CLAUDE.md rule 1
-# excludes until the human decides (T-079 blocked; analysis/THIRD-PARTY.md). Without it astap_cli is
-# installed but cannot solve. Don't push an image built with WITH_D50=1 before that decision.
+# WITH_D50 defaults to 1. The D50 database is an extract of Gaia DR3 (CC BY-NC 3.0 IGO), admitted by
+# the human's decision of 2026-12-09 (CLAUDE.md rule 1, docs/design/frame-analysis.md §5) for
+# non-commercial use only: ESA's written authorisation must be recorded in analysis/THIRD-PARTY.md
+# before ObservatoryGrid charges for anything. WITH_D50=0 builds an image whose astap_cli cannot solve.
 FROM ${BASE_IMAGE} AS fetch
 ARG DEBIAN_SNAPSHOT
-ARG WITH_D50=0
+ARG WITH_D50=1
 
 # ASTAP command-line solver, amd64, file "v2025.07.16" (reports "CLI-2025.07.14"), from the project's
 # official SourceForge downloads ("older/" holds the versioned files, which don't change).

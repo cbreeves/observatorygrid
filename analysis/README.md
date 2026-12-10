@@ -5,7 +5,7 @@ credits: [`THIRD-PARTY.md`](THIRD-PARTY.md). The analysis package itself comes i
 directory so far holds the image definition (T-079) and its tests.
 
 ```
-Dockerfile          the image: ASTAP CLI (+ D50 star database with WITH_D50=1), siril-cli, ffmpeg
+Dockerfile          the image: ASTAP CLI + D50 star database (WITH_D50=0 omits it), siril-cli, ffmpeg
 THIRD-PARTY.md      versions, sources, checksums, licenses as found, credits
 bootstrap.sh        analysis/.venv with requirements.txt (pinned; license-checked by tools/ci.sh)
 test/test_*.py      unit tests (tools/ci.sh "analysis tests", tools/check.sh --area analysis)
@@ -18,14 +18,16 @@ pushes the image to the account's private ECR repository with `deploy.py analysi
 
 ## Build and smoke test
 
-The D50 star database is left out unless `WITH_D50=1` (a Dockerfile build argument): it is a Gaia DR3
-extract, and the Gaia license is an open question (`THIRD-PARTY.md`, T-079). Without it, and without
-the Gaia test extract, the smoke test's solve step only proves `astap_cli` runs, and says it skipped.
+The D50 star database (about 900 MB) is installed by default; `WITH_D50=0` (a Dockerfile build
+argument, also read by `smoke.sh`) leaves it out, and the smoke test's solve step then only proves
+`astap_cli` runs and says it skipped. The database and the test extract `test/fixtures/gaia_dr3_m67.csv`
+are Gaia DR3 data, admitted for non-commercial use only: ESA's authorisation must be recorded in
+`THIRD-PARTY.md` before ObservatoryGrid charges for anything (CLAUDE.md rule 1).
 
 ```bash
 docker build -t observatorygrid-analysis:local analysis/   # first build: several hundred MB of downloads, minutes
 analysis/test/smoke.sh                                     # or: tools/check.sh --area analysis
-WITH_D50=1 analysis/test/smoke.sh                          # with the D50 star database (+900 MB)
+WITH_D50=0 analysis/test/smoke.sh                          # without the D50 star database (no solve)
 analysis/test/smoke.sh --only xisf --keep                  # one check, keep build/analysis-smoke-*/
 ```
 
