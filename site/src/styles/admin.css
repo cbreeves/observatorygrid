@@ -143,3 +143,27 @@
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+
+/* The Inbox tab. */
+.tab-badge {
+  display: inline-block;
+  min-width: 1.5rem;
+  margin-left: var(--space-2);
+  padding: 0 var(--space-2);
+  border-radius: 999px;
+  background: var(--accent);
+  color: #000;
+  font-size: var(--font-xs);
+  font-weight: 600;
+  text-align: center;
+}
+
+.admin-replies {
+  display: grid;
+  gap: var(--space-3);
+  padding-left: var(--space-5);
+}
+
+.admin-replies li {
+  overflow-wrap: anywhere;
+}

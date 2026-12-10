@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
-import { useState, type ComponentType } from 'react';
+import { useCallback, useEffect, useState, type ComponentType } from 'react';
+import { useAuth } from '../auth/AuthContext';
 import { useNavItems } from '../features/NavRenderers';
 import { PageHeader, Tabs, tabDomId } from '../ui';
 import { usePageTitle } from '../usePageTitle';
 import AuditTab from './AuditTab';
 import FeaturesTab from './FeaturesTab';
+import { INBOX_CHANGED } from './inbox';
+import InboxTab from './InboxTab';
 import PermissionsTab from './PermissionsTab';
 import ResearchersTab from './ResearchersTab';
 import RolesTab from './RolesTab';
@@ -22,11 +25,27 @@ const COMPONENTS: Record<string, ComponentType> = {
   audit: AuditTab,
   usage: UsageTab,
   researchers: ResearchersTab,
+  inbox: InboxTab,
 };
+
+/** The number of `new` messages, for the Inbox tab's badge; null when the tab isn't shown. Read again when the inbox changes. */
+function useInboxCount(shown: boolean): number | null {
+  const { call } = useAuth();
+  const [count, setCount] = useState<number | null>(null);
+  const load = useCallback(() => call<{ new: number }>('/admin/inbox/count').then((r) => setCount(r.new), () => setCount(null)), [call]);
+  useEffect(() => {
+    if (!shown) return;
+    void load();
+    window.addEventListener(INBOX_CHANGED, load);
+    return () => window.removeEventListener(INBOX_CHANGED, load);
+  }, [shown, load]);
+  return shown ? count : null;
+}
 
 export default function AdminPage() {
   usePageTitle('Admin');
   const visible = useNavItems('admin').flatMap((n) => (COMPONENTS[n.to] ? [{ id: n.to, label: n.label, Component: COMPONENTS[n.to] }] : []));
+  const inboxCount = useInboxCount(visible.some((t) => t.id === 'inbox'));
   const [chosen, setChosen] = useState<string | null>(() => new URLSearchParams(window.location.search).get('tab'));
   const current = visible.find((t) => t.id === chosen) ?? visible[0];
 
@@ -44,7 +63,7 @@ export default function AdminPage() {
       ) : (
         <>
           <Tabs
-            tabs={visible.map((t) => ({ id: t.id, label: t.label }))}
+            tabs={visible.map((t) => ({ id: t.id, label: t.label, badge: t.id === 'inbox' ? (inboxCount ?? 0) : 0 }))}
             selected={current.id}
             onSelect={choose}
             label="Admin sections"
