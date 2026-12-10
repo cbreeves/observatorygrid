@@ -6,6 +6,8 @@ import { useAuth } from '../auth/AuthContext';
 import { ApiError } from '../auth/api';
 import { usePageTitle } from '../usePageTitle';
 import { ErrorNote, PageHeader, Stack } from '../ui';
+import { Tip } from '../ui/Tip';
+import type { GlossaryKey } from '../help/glossary';
 import type { EquipmentData } from '../equipment/types';
 import Checklist from './Checklist';
 import CommitDialog from './CommitDialog';
@@ -88,7 +90,7 @@ export default function RequestDetailPage() {
           </ul>
         </section>
         <section aria-label="Time">
-          <h2>Time</h2>
+          <h2>Time <Tip term={`time-${request.time.mode}` as GlossaryKey} /></h2>
           <ul>{timeLines(request.time).map((l) => <li key={l}>{l}</li>)}</ul>
           {request.reportBy && <p>Wanted by {request.reportBy}.</p>}
         </section>
@@ -108,7 +110,7 @@ export default function RequestDetailPage() {
         </section>
 
         <section aria-label="Commitment">
-          <h2>Your commitment</h2>
+          <h2>Your commitment <Tip term="commitment" /></h2>
           {holds ? (
             <>
               <p>
@@ -135,7 +137,7 @@ export default function RequestDetailPage() {
         </section>
 
         <section aria-label="Checklist">
-          <h2>Checklist</h2>
+          <h2>Checklist <Tip term="pair" /></h2>
           {detail.pairs.length === 0 && <p className="muted">You have no imaging train and site yet. <Link to="/equipment">Add your equipment</Link>.</p>}
           {detail.pairs.map((p) => (
             <Checklist key={`${p.trainId}/${p.siteId}`} pair={p} returnTo={returnTo} label={`${trainName(p.trainId)} at ${siteName(p.siteId)}: ${OUTCOME_LABEL[p.outcome]}`} />

@@ -6,6 +6,7 @@ import { useAuth } from '../auth/AuthContext';
 import { ApiError } from '../auth/api';
 import { usePageTitle } from '../usePageTitle';
 import { ErrorNote, PageHeader } from '../ui';
+import { Tip } from '../ui/Tip';
 import { both } from './format';
 import { caseLabel } from './RequestsPage';
 import type { CommittedRow } from './types';
@@ -34,9 +35,9 @@ export default function CommitmentsPage() {
         <ul className="plain-list">
           {rows.map((c) => (
             <li key={c.requestId} className="request-row" data-status={c.status}>
-              <h3><Link to={`/requests/${c.requestId}`}>{c.request.title}</Link></h3>
+              <h2><Link to={`/requests/${c.requestId}`}>{c.request.title}</Link></h2>
               <p>
-                {caseLabel(c.request.scienceCase)} · <strong>{STATUS[c.status]}</strong> · request {c.request.status}
+                {caseLabel(c.request.scienceCase)} · <strong>{STATUS[c.status]}</strong>{c.status === 'needs-recheck' && <> <Tip term="needs-recheck" /></>} · request {c.request.status}
               </p>
               <p className="muted">Committed {both(c.committedAt)}{c.responses > 0 ? ` · ${c.responses} response${c.responses === 1 ? '' : 's'} submitted` : ''}</p>
               {c.status === 'needs-recheck' && (

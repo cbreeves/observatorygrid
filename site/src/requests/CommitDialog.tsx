@@ -5,6 +5,7 @@ import { useState } from 'react';
 import { useAuth } from '../auth/AuthContext';
 import { ApiError } from '../auth/api';
 import { Dialog, ErrorNote, Field, Stack } from '../ui';
+import { Tip } from '../ui/Tip';
 import type { RequirementResult } from '../../../shared/requests';
 import type { EquipmentData } from '../equipment/types';
 import { windowText } from './format';
@@ -93,14 +94,14 @@ export default function CommitDialog({ detail, equipment, existing, onClose, onD
           </Field>
         )}
         <section aria-label="What the researcher will see">
-          <h3>What the researcher will see</h3>
+          <h3>What the researcher will see <Tip term="commit-shared" /></h3>
           <ul>
             <li>Your display name: {existing?.displayName ?? 'the name in your profile'}</li>
             <li>The key numbers of this train:</li>
           </ul>
           {train && <KeyNumbers summary={train.summary} />}
           <p>
-            Your location, rounded to about 1°:{' '}
+            Your location, rounded to about 1° <Tip term="rounded-location" />:{' '}
             <strong>{site?.location ? `${roundDeg(site.location.latitude)}°, ${roundDeg(site.location.longitude)}°` : 'not available'}</strong>.
             Your exact location and your equipment list are never shared.
           </p>
