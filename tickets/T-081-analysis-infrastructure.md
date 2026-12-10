@@ -2,7 +2,7 @@
 id: T-081
 title: Analysis infrastructure: private VPC and endpoints, ECR, ECS, task roles, state machine, deploy steps
 milestone: M11 Frame analysis
-status: blocked
+status: todo
 depends: [T-071]
 size: L
 model: opus
@@ -106,3 +106,12 @@ ECS can't pull the image from the private repository without `ecr:GetAuthorizati
    to `ExecutionRole` and to `EcrApiEndpoint`'s policy (with `Principal: {AWS: !GetAtt ExecutionRole.Arn}`), and updates the test that requires its absence.
 
 Nothing was deployed. No `aws` command reached the account.
+
+### 2026-12-10 — human decision: `ecr:GetAuthorizationToken` exception approved (unblocks the run)
+The human approved the exception requested above. It is now named in `docs/design/frame-analysis.md` §6 and in CLAUDE.md rule 3's list (this interactive session added both): **`ecr:GetAuthorizationToken` on `*` for the analysis `ExecutionRole`, and the same action in the `ecr.api` endpoint policy with the principal `ExecutionRole`** (the action has no resource-level permissions; needed to pull from the private ECR repository). The same session merged `react-site-and-cloudformation` into this branch: in `deploy.py` and `infrastructure/README.md` the `costs-fetch` step comes before `analysis` and `analysis-image`, and the README's "Frame analysis" section is now **step 9** (step 8 is the platform costs fetch).
+
+The next run:
+1. Adds the `EcrAuthToken` statement to `ExecutionRole` with the comment citing the §6 exception, and the same action to `EcrApiEndpoint`'s policy (`Principal: {AWS: !GetAtt ExecutionRole.Arn}`).
+2. Replaces the test that requires the action's absence with one that allows exactly this action on `*`, only on `ExecutionRole` and the `ecr.api` endpoint policy, and still refuses any other `*` action or resource in `analysis.yaml`.
+3. Updates the README's change-set review items for the `analysis` step (and `deploy.py`'s matching list, rule 6) to name the exception.
+4. Runs `deploy.py lint`, `deploy.py analysis analysis-image --dry-run` (no AWS), the Verify commands and `tools/ci.sh`; marks the ticket done.
