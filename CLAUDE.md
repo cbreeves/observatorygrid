@@ -21,6 +21,8 @@ api/             TypeScript Lambda handlers (src/handlers), shared code (src/lib
 shared/          plain TypeScript used by both api/ and site/ (researcher form rules), imported by relative
                  path; no dependencies; its tests (shared/test) run with `npm --prefix api test`
 infrastructure/  CloudFormation templates and deploy.py (see its README)
+analysis/        frame-analysis container image (Dockerfile; GPL tools only under rule 1's exception,
+                 THIRD-PARTY.md), its own venv (bootstrap.sh, requirements.txt) and tests (test/)
 design/          design assets (app icon)
 tests/python/    tests of the repo tooling (tools/)
 tools/           env.sh, ci.sh, check.sh, bootstrap-venv.sh, bootstrap-security.sh, security and license

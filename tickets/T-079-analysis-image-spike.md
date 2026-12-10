@@ -2,7 +2,7 @@
 id: T-079
 title: Analysis image: ASTAP CLI, star database, Siril and FFmpeg pinned, credits recorded, headless solve and conversions proven
 milestone: M11 Frame analysis
-status: todo
+status: blocked
 depends: [T-053]
 size: M
 model: opus
@@ -30,11 +30,11 @@ Design: `docs/design/frame-analysis.md` §5 (the exception, its conditions, cred
 - The analysis package itself (T-080); AWS resources (T-081).
 
 ## Acceptance criteria
-- [ ] Image builds locally from pinned, checksummed downloads; nothing GPL is committed.
+- [x] Image builds locally from pinned, checksummed downloads; nothing GPL is committed.
 - [ ] The synthetic frame solves within tolerance.
-- [ ] XISF (all listed variants), DSLR raw and AVI conversions proven headless; XISF pixel-exact.
-- [ ] Third-party facts and credits recorded.
-- [ ] `tools/ci.sh` passes.
+- [x] XISF (all listed variants), DSLR raw and AVI conversions proven headless; XISF pixel-exact.
+- [x] Third-party facts and credits recorded.
+- [x] `tools/ci.sh` passes.
 
 ## Verify
 ```bash
@@ -43,6 +43,28 @@ tools/ci.sh
 ```
 
 ## Follow-ups
--
+- After the Gaia decision: commit `analysis/test/fixtures/gaia_dr3_m67.csv` (query in `analysis/THIRD-PARTY.md`), record its terms there and in `LICENSING.md`'s third-party section, make `WITH_D50=1` the default (or pick another catalogue), and run `WITH_D50=1 tools/check.sh --area analysis` to prove the solve.
+- ARM64: prove ASTAP's aarch64 CLI (`v2025.07.16`, SHA-256 `36779b65…528ae`) on an arm64 machine or with emulation (qemu-user-static needs sudo here); design §6 prefers ARM64.
+- `local-infra/.venv` and `tools/bin` show as untracked in this worktree (they're symlinks, and `.gitignore`'s `local-infra/.venv/` and `tools/bin/` patterns with a trailing slash don't match symlinks).
+- The base is Debian unstable pinned to a snapshot date: move to a stable release once one ships a Siril ≥ 1.4.5 that reads XISF headlessly.
 
 ## Progress log
+
+### 2026-12-09 — blocked: Gaia data license is CC BY-NC 3.0 IGO (scope 8)
+Continued from an interrupted run (its work was uncommitted in this worktree; reviewed and kept).
+
+**Done**
+- `analysis/Dockerfile`: `debian:sid-slim` pinned by digest, apt pinned to snapshot.debian.org `20261208T000000Z`; `siril 1.4.5+ds-1+b1` (with `libxisf0 0.2.15-1`, `libraw25 0.22.3-2`) and `ffmpeg 7:9.1-3` pinned; `astap_cli` v2025.07.16 (amd64) downloaded with SHA-256 check in a fetch stage; D50 database (SHA-256 pinned) only with `--build-arg WITH_D50=1`, **default off** because of the Gaia question below; unprivileged user, no HyperLEDA. Base choice: trixie's Siril 1.2.6 has no XISF reader and its `siril-cli` needs a display; forky's Siril 1.4.2 segfaults on XISF; sid's 1.4.5 works.
+- Architecture amd64: ASTAP's aarch64 CLI exists but couldn't be run here (no arm64 emulation; installing it needs sudo). Follow-up.
+- Database: D50 (fields 0.2°–6°) over D80. Hints, outputs (`.ini`/`.wcs`) and timeouts documented in `analysis/README.md`; `smoke.py` (`parse_ini`, `compare_solution`) implements reading them, with unit tests.
+- `analysis/THIRD-PARTY.md`: versions, sources, checksums, licenses as found (quoted, dated) and credits; facts mirrored into `docs/design/frame-analysis.md` §5. ASTAP CLI states MPL-2.0. A grep of all 392 installed packages' copyright files found no AGPL/SSPL/BUSL/non-commercial terms; FFmpeg is Debian's `--enable-gpl` build (no nonfree).
+- `analysis/test/smoke.sh` + `smoke.py`: runs every tool with `--network none`, read-only root, all capabilities dropped, unprivileged. Our own minimal XISF, DNG and AVI writers (`analysis/test/synth/`, checked by independent parsers in `test_synth.py`) and a star-field renderer.
+- `tools/check.sh --area analysis`, `tools/ci.sh` (`analysis venv`, `analysis tests`; smoke not in ci.sh: the first build takes about 11 minutes), Bandit and the license check cover `analysis/`. `analysis/` has its own venv (`analysis/bootstrap.sh`) because astropy 8 needs packaging ≥ 25 and Checkov in `tools/.venv` needs packaging < 24. `analysis/` added to the CLAUDE.md Layout.
+
+**Verification**
+- `tools/check.sh --area analysis`: OK — 21 analysis tests; smoke: XISF 14 files pixel-exact (mono UInt8/UInt16/Float32, RGB UInt16, uncompressed, zlib, lz4, lz4hc, zstd, each with and without byte shuffling, multi-image: Siril opens the first image), DNG → CFA FITS pixel-exact with `BAYERPAT RGGB`, AVI (Y800 and BGR24) → raw frames on a pipe pixel-exact; `astap_cli CLI-2025.07.14` runs headless; **solve skipped** (no Gaia extract, no D50).
+- `tools/ci.sh`: CI OK (136 + 21 Python tests, licenses 195 npm + 202 python OK).
+
+**Blocker — the human must decide (ticket scope 8, CLAUDE.md rule 1)**
+The Gaia data license, as found on 2026-12-09 at https://www.cosmos.esa.int/web/gaia-users/license, reads: "Gaia data are distributed under the CC BY-NC 3.0 IGO license." ESA's archive terms (https://www.cosmos.esa.int/web/esdc/terms-and-conditions) add that "prior to any commercial use … including any use or application that directly or indirectly generates a financial gain" a licence must be requested from data.licences@esa.int. The ticket assumed "open and free to use, provided credit is given to 'ESA/Gaia/DPAC'" (still in the DR3 documentation). This affects both the test extract (scope 4; not committed) and the ASTAP D50 database, which is a Gaia DR3 extract (not installed by default). Options: (a) get written authorisation from ESA (data.licences@esa.int) for ObservatoryGrid's use and record it; (b) decide and record that the use is non-commercial and amend rule 1's exception (in `docs/design/frame-analysis.md` §5 and CLAUDE.md) to admit Gaia data on that basis; (c) choose a star catalogue with permissive terms. Then: commit the extract with the query in `analysis/THIRD-PARTY.md`, enable D50, and run `WITH_D50=1 tools/check.sh --area analysis` to prove the solve (5″ / 1 %).
+

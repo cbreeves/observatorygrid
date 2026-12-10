@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: Apache-2.0
+# Python packages for analysis/ (T-079). Installed into analysis/.venv by analysis/bootstrap.sh for the
+# analysis tests and the container smoke test, and license-checked like every other dependency
+# (tools/check_licenses.py, the tools/ci.sh `licenses` step). Not installed in the image yet (T-080).
+# Pinned, including the transitive ones, so the tests are reproducible.
+numpy==2.5.5                              # BSD-3-Clause (and bundled MIT/0BSD/Zlib/CC0 parts)
+astropy==8.0.3                            # BSD-3-Clause; WCS and FITS for the synthetic frames
+pyerfa==2.0.1.5                           # BSD-3-Clause; astropy dependency
+astropy-iers-data==0.2026.12.7.0.34.41    # BSD-3-Clause; astropy dependency
+packaging==26.4                           # Apache-2.0 OR BSD-2-Clause; astropy dependency
+PyYAML==6.0.4                             # MIT; astropy dependency
+lz4==4.4.5                                # BSD-3-Clause; XISF lz4/lz4hc test files
+zstandard==0.26.0                         # BSD-3-Clause; XISF zstd test files
