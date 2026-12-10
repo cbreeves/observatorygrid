@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // /equipment (docs/design/equipment.md §7): inventory, imaging trains, sites and the observer profile.
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { Link, useSearchParams } from 'react-router';
 import { useAuth } from '../auth/AuthContext';
 import { ApiError } from '../auth/api';
 import { usePageTitle } from '../usePageTitle';
@@ -9,6 +10,7 @@ import type { ItemKind } from '../../../shared/equipment';
 import InventoryTab from './InventoryTab';
 import ProfileTab from './ProfileTab';
 import SitesTab from './SitesTab';
+import { safeReturn } from '../requests/format';
 import TrainsTab from './TrainsTab';
 import type { EquipmentData, Nav, Target } from './types';
 
@@ -40,6 +42,32 @@ export default function EquipmentPage() {
     void reload();
   }, [reload]);
 
+  // A fix link from a request's checklist (T-066): ?edit=item|site|train|profile|add&id=…&kind=…&return=/requests/…
+  const [params] = useSearchParams();
+  const returnTo = safeReturn(params.get('return'));
+  const applied = useRef(false);
+  useEffect(() => {
+    if (!data || applied.current) return;
+    const what = params.get('edit');
+    if (!what) return;
+    applied.current = true;
+    const id = params.get('id');
+    if (what === 'item' && id) {
+      const item = data.items.find((i) => i.id === id);
+      if (item) { setEditingItem({ kind: item.kind, id }); setTab('inventory'); }
+    } else if (what === 'add') {
+      const kind = params.get('kind') as ItemKind | null;
+      if (kind) { setEditingItem({ kind }); setTab('inventory'); }
+    } else if (what === 'site' && id) {
+      setEditingSite(id);
+      setTab('sites');
+    } else if (what === 'train') {
+      setTab('trains');
+    } else if (what === 'profile') {
+      setTab('profile');
+    }
+  }, [data, params]);
+
   const nav: Nav = {
     edit(target: Target) {
       if (target.tab === 'inventory') {
@@ -56,6 +84,7 @@ export default function EquipmentPage() {
 
   return (
     <>
+      {returnTo && <p><Link to={returnTo}>← Back to the request</Link></p>}
       <PageHeader title="Equipment" description="Your equipment, imaging trains and observing sites. Only you can see them." />
       <Tabs tabs={TABS} selected={tab} onSelect={setTab} label="Equipment sections" idPrefix="equipment-tab" panelId="equipment-panel" />
       <div id="equipment-panel" role="tabpanel" aria-labelledby={tabDomId('equipment-tab', tab)} className="tab-panel">

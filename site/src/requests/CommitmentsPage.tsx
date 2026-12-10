@@ -1,90 +1,54 @@
 // SPDX-License-Identifier: Apache-2.0
-// /requests/:id/commitments (docs/design/science-requests.md §6, §2 decision 3): who committed, with what. Only the
-// fields the API shares with the researcher: display name, train summary, location rounded to 1°, window, status.
+// /requests/committed: the observer's commitments and their status (no "mark delivered": responding is T-075).
 import { useEffect, useState } from 'react';
-import { Link, useParams } from 'react-router';
+import { Link } from 'react-router';
 import { useAuth } from '../auth/AuthContext';
 import { ApiError } from '../auth/api';
 import { usePageTitle } from '../usePageTitle';
-import { ErrorNote, PageHeader, Stack } from '../ui';
-import { regionText, trainText, type OwnerRequest, type SharedCommitment } from './view';
+import { ErrorNote, PageHeader } from '../ui';
+import { both } from './format';
+import { caseLabel } from './RequestsPage';
+import type { CommittedRow } from './types';
 
-const STATUS_TEXT: Record<SharedCommitment['status'], string> = {
-  committed: 'Committed',
-  'needs-recheck': 'Asked to re-check',
-  withdrawn: 'Withdrawn',
-};
-
-const when = (iso: string) => iso.slice(0, 16).replace('T', ' ');
+const STATUS = { committed: 'Committed', 'needs-recheck': 'Needs a re-check', withdrawn: 'Withdrawn' } as const;
 
 export default function CommitmentsPage() {
-  const { id = '' } = useParams();
-  usePageTitle('Commitments');
+  usePageTitle('My commitments');
   const { call } = useAuth();
-  const [request, setRequest] = useState<OwnerRequest | null>(null);
-  const [rows, setRows] = useState<SharedCommitment[] | null>(null);
-  const [wanted, setWanted] = useState<number | undefined>();
+  const [rows, setRows] = useState<CommittedRow[] | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    let live = true;
-    Promise.all([
-      call<{ request: OwnerRequest }>(`/requests/${encodeURIComponent(id)}`),
-      call<{ commitments: SharedCommitment[]; observersWanted: number }>(`/requests/${encodeURIComponent(id)}/commitments`),
-    ])
-      .then(([r, c]) => {
-        if (!live) return;
-        setRequest(r.request);
-        setRows(c.commitments);
-        setWanted(c.observersWanted);
-      })
-      .catch((err) => live && setError(err instanceof ApiError ? err.message : 'Could not load the commitments.'));
-    return () => {
-      live = false;
-    };
-  }, [call, id]);
+    call<{ commitments: CommittedRow[] }>('/requests/committed')
+      .then((r) => setRows(r.commitments))
+      .catch((err) => setError(err instanceof ApiError ? err.message : 'Could not load your commitments.'));
+  }, [call]);
 
-  const active = rows?.filter((c) => c.status !== 'withdrawn').length ?? 0;
   return (
-    <Stack gap={4}>
-      <PageHeader title={request ? `Commitments to “${request.title}”` : 'Commitments'} description="Observers who committed to this request. Locations are rounded to the nearest degree; exact locations and equipment lists are never shared." />
-      <p><Link to="/requests/mine">← My requests</Link></p>
+    <>
+      <PageHeader title="My commitments" description="The requests you have committed to." actions={<Link to="/requests">Find requests</Link>} />
       {error && <ErrorNote>{error}</ErrorNote>}
       {!rows && !error && <p className="muted">Loading…</p>}
-      {rows && (
-        <>
-          <p className="muted">{active} of {wanted ?? '?'} observers wanted.</p>
-          {rows.length === 0 ? (
-            <p className="muted">Nobody has committed yet.</p>
-          ) : (
-            <table className="table">
-              <caption>Commitments, earliest first</caption>
-              <thead>
-                <tr>
-                  <th scope="col">Observer</th>
-                  <th scope="col">Equipment</th>
-                  <th scope="col">Region</th>
-                  <th scope="col">Window</th>
-                  <th scope="col">Status</th>
-                  <th scope="col">Responses</th>
-                </tr>
-              </thead>
-              <tbody>
-                {rows.map((c, i) => (
-                  <tr key={i} data-status={c.status}>
-                    <th scope="row">{c.displayName}</th>
-                    <td>{trainText(c.summary)}</td>
-                    <td>{regionText(c.location)}</td>
-                    <td>{c.window ? `${when(c.window.startUtc)} to ${when(c.window.endUtc)} UTC` : 'Any'}</td>
-                    <td>{STATUS_TEXT[c.status]}{c.status === 'needs-recheck' && c.recheckSince ? ` since ${when(c.recheckSince)} UTC` : ''}</td>
-                    <td className="num">{c.responses ?? 0}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          )}
-        </>
+      {rows && rows.length === 0 && <p className="muted">You have no commitments yet. <Link to="/requests">Find requests</Link>.</p>}
+      {rows && rows.length > 0 && (
+        <ul className="plain-list">
+          {rows.map((c) => (
+            <li key={c.requestId} className="request-row" data-status={c.status}>
+              <h3><Link to={`/requests/${c.requestId}`}>{c.request.title}</Link></h3>
+              <p>
+                {caseLabel(c.request.scienceCase)} · <strong>{STATUS[c.status]}</strong> · request {c.request.status}
+              </p>
+              <p className="muted">Committed {both(c.committedAt)}{c.responses > 0 ? ` · ${c.responses} response${c.responses === 1 ? '' : 's'} submitted` : ''}</p>
+              {c.status === 'needs-recheck' && (
+                <p>
+                  The researcher changed this request{c.request.changedAt ? ` on ${both(c.request.changedAt)}` : c.recheckSince ? ` on ${both(c.recheckSince)}` : ''}.{' '}
+                  <Link to={`/requests/${c.requestId}`}>See what changed and re-check</Link>.
+                </p>
+              )}
+            </li>
+          ))}
+        </ul>
       )}
-    </Stack>
+    </>
   );
 }

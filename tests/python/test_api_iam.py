@@ -398,8 +398,9 @@ class RequestsRoleRights(unittest.TestCase):
         self.assertEqual([t["Arn"] for t in rule["Properties"]["Targets"]], [{"Fn::GetAtt": ["RequestsFunction", "Arn"]}])
         from_events = {k: v for k, v in resources.items()
                        if v["Type"] == "AWS::Lambda::Permission" and v["Properties"]["Principal"] == "events.amazonaws.com"}
-        # One permission per schedule: the requests expiry and the responses retention sweep (T-071).
-        self.assertEqual(list(from_events), ["RequestsScheduleInvokePermission", "ResponsesSweepInvokePermission"])
+        # One permission per schedule: the requests expiry, the costs fetch (CostsFetchRights) and the
+        # responses retention sweep (T-071).
+        self.assertEqual(sorted(from_events), ["CostsFetchScheduleInvokePermission", "RequestsScheduleInvokePermission", "ResponsesSweepInvokePermission"])
         props = from_events["RequestsScheduleInvokePermission"]["Properties"]
         self.assertEqual(props["FunctionName"], {"Ref": "RequestsFunction"})
         self.assertEqual(props["SourceArn"], {"Fn::GetAtt": ["RequestsExpirySchedule", "Arn"]})
@@ -412,6 +413,87 @@ class RequestsRoleRights(unittest.TestCase):
     def test_usage_read_may_read_its_metrics(self):
         names = self.template["Resources"]["UsageReadFunction"]["Properties"]["Environment"]["Variables"]["FUNCTION_NAMES"]
         self.assertIn('"requests":"${RequestsFunction}"', names["Fn::Sub"])
+
+
+class CostsRights(unittest.TestCase):
+    """Platform costs (docs/design/platform-costs.md §4; CLAUDE.md rule 3): the approved exception
+    (ce:GetCostAndUsage and ce:GetCostForecast on "*") is on CostsFetchRole only, read-only, with its
+    comment; everything else of that role is scoped; GET /api/costs runs without any Cost Explorer right."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.template = plain(cfn_yaml.load(str(TEMPLATE)))
+        cls.text = TEMPLATE.read_text()
+
+    def statements(self, role):
+        props = self.template["Resources"][role]["Properties"]
+        return [s for policy in props["Policies"] for s in policy["PolicyDocument"]["Statement"]]
+
+    def test_only_the_fetch_role_has_cost_explorer_actions(self):
+        for lid, res in self.template["Resources"].items():
+            if res["Type"] != "AWS::IAM::Role":
+                continue
+            for s in self.statements(lid) if "Policies" in res["Properties"] else []:
+                ce = [a for a in as_list(s["Action"]) if a.lower().startswith("ce:")]
+                if lid == "CostsFetchRole" and s["Sid"] == "CostExplorerRead":
+                    self.assertEqual(ce, ["ce:GetCostAndUsage", "ce:GetCostForecast"])
+                else:
+                    self.assertEqual(ce, [], f"{lid}/{s['Sid']}")
+
+    def test_the_exception_is_the_only_wildcard_of_the_fetch_role(self):
+        for s in self.statements("CostsFetchRole"):
+            self.assertEqual(s["Effect"], "Allow", s["Sid"])
+            for action in as_list(s["Action"]):
+                self.assertNotIn("*", action, s["Sid"])
+            wildcard = "*" in as_list(s["Resource"])
+            self.assertEqual(wildcard, s["Sid"] == "CostExplorerRead", s["Sid"])
+        self.assertEqual(as_list(next(s for s in self.statements("CostsFetchRole") if s["Sid"] == "CostExplorerRead")["Resource"]), ["*"])
+
+    def test_the_fetch_role_is_otherwise_scoped(self):
+        by_sid = {s["Sid"]: s for s in self.statements("CostsFetchRole")}
+        self.assertEqual(sorted(by_sid), ["CostExplorerRead", "CountUsers", "CountVisits", "Logs", "WriteSnapshots"])
+        self.assertEqual(sorted(as_list(by_sid["WriteSnapshots"]["Action"])), ["dynamodb:GetItem", "dynamodb:PutItem"])
+        self.assertEqual(by_sid["WriteSnapshots"]["Resource"], {"Fn::GetAtt": ["CostsTable", "Arn"]})
+        self.assertEqual(as_list(by_sid["CountVisits"]["Action"]), ["dynamodb:Query"])
+        self.assertEqual(by_sid["CountVisits"]["Resource"], {"Fn::GetAtt": ["UsageTable", "Arn"]})
+        self.assertEqual(as_list(by_sid["CountUsers"]["Action"]), ["cognito-idp:DescribeUserPool"])
+        self.assertEqual(by_sid["CountUsers"]["Resource"], {"Fn::ImportValue": "observatorygrid-user-pool-arn"})
+
+    def test_the_exception_carries_its_comment(self):
+        block = self.text.split("- Sid: CostExplorerRead", 1)[1].split("Resource: '*'", 1)[0]
+        self.assertIn("CLAUDE.md rule 3", block)
+        self.assertIn("docs/design/platform-costs.md section 4", block)
+
+    def test_the_read_function_only_reads_the_snapshot(self):
+        by_sid = {s["Sid"]: s for s in self.statements("CostsRole")}
+        self.assertEqual(sorted(by_sid), ["Logs", "ReadSnapshot", "UsageCounters"])
+        self.assertEqual(as_list(by_sid["ReadSnapshot"]["Action"]), ["dynamodb:GetItem"])
+        self.assertEqual(by_sid["ReadSnapshot"]["Resource"], {"Fn::GetAtt": ["CostsTable", "Arn"]})
+        for s in by_sid.values():
+            self.assertNotEqual(s["Resource"], "*", s["Sid"])
+        resources = self.template["Resources"]
+        self.assertEqual(resources["CostsFunction"]["Properties"]["Role"], {"Fn::GetAtt": ["CostsRole", "Arn"]})
+        self.assertEqual(resources["CostsFetchFunction"]["Properties"]["Role"], {"Fn::GetAtt": ["CostsFetchRole", "Arn"]})
+        self.assertEqual(resources["CostsIntegration"]["Properties"]["IntegrationUri"], {"Fn::GetAtt": ["CostsFunction", "Arn"]})
+
+    def test_the_daily_schedule_invokes_only_the_fetch(self):
+        resources = self.template["Resources"]
+        rule = resources["CostsFetchSchedule"]
+        self.assertEqual(rule["Type"], "AWS::Events::Rule")
+        self.assertEqual(rule["Properties"]["ScheduleExpression"], "cron(0 7 * * ? *)")
+        self.assertEqual([t["Arn"] for t in rule["Properties"]["Targets"]], [{"Fn::GetAtt": ["CostsFetchFunction", "Arn"]}])
+        props = resources["CostsFetchScheduleInvokePermission"]["Properties"]
+        self.assertEqual(props["FunctionName"], {"Ref": "CostsFetchFunction"})
+        self.assertEqual(props["SourceArn"], {"Fn::GetAtt": ["CostsFetchSchedule", "Arn"]})
+        # The fetch is not reachable through the HTTP API.
+        for res in resources.values():
+            if res["Type"] == "AWS::Lambda::Permission" and res["Properties"]["Principal"] == "apigateway.amazonaws.com":
+                self.assertNotEqual(res["Properties"]["FunctionName"], {"Ref": "CostsFetchFunction"})
+
+    def test_the_table_has_ttl_and_pitr(self):
+        p = self.template["Resources"]["CostsTable"]["Properties"]
+        self.assertEqual(p["TimeToLiveSpecification"], {"AttributeName": "expiresAt", "Enabled": True})
+        self.assertTrue(p["PointInTimeRecoverySpecification"]["PointInTimeRecoveryEnabled"])
 
 
 class EquipmentRoleRights(unittest.TestCase):
