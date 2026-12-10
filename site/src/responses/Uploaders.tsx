@@ -5,7 +5,8 @@ import { useRef, useState, type DragEvent } from 'react';
 import {
   CALIBRATION_CATEGORIES, CATEGORIES, FILE_EXTENSIONS, GROUP_HINTS, validateUpload, type Category,
 } from '../../../shared/responses';
-import { Cluster, ErrorNote, Field, Group, Stack } from '../ui';
+import { Cluster, ErrorNote, Field, Group, Stack, Tip } from '../ui';
+import type { GlossaryKey } from '../help/glossary';
 import { formatBytes, SECTION_LABEL } from './format';
 import { suggest } from './suggest';
 import type { FileView, UploadView } from './types';
@@ -21,6 +22,9 @@ export interface UploaderProps {
   onDeleteFile(f: FileView): void;
   onCancelUnfinished(u: UploadView): void;
 }
+
+/** The tip beside each section's heading (every category but Other has one). */
+const SECTION_TIP: Partial<Record<Category, GlossaryKey>> = { science: 'light-frame', bias: 'bias', dark: 'dark', flat: 'flat', 'dark-flat': 'dark-flat' };
 
 const ACCEPT = FILE_EXTENSIONS.join(',');
 
@@ -108,7 +112,7 @@ export function ZipUploader({ files, unfinished, items, controller, onDeleteFile
       <Stack gap={3}>
         <p className="muted">Upload one .zip with your frames and calibration files inside. Zips that contain programs or scripts are refused.</p>
         {!has && (
-          <Field id="zip-file" label="Zip file" hint="Large files upload in 64 MB parts and can be paused and resumed.">
+          <Field id="zip-file" label="Zip file" tip="multipart" hint="Large files upload in 64 MB parts and can be paused and resumed.">
             <input type="file" accept=".zip" onChange={(e) => { add(e.target.files?.[0]); e.target.value = ''; }} />
           </Field>
         )}
@@ -158,15 +162,19 @@ function Section({ category, files, items, controller, onDeleteFile }: {
   const headingId = `section-${category}`;
   return (
     <section className="upload-section" aria-labelledby={headingId} onDragOver={(e) => e.preventDefault()} onDrop={onDrop}>
-      <h3 id={headingId}>{SECTION_LABEL[category]}</h3>
+      <Cluster gap={1}>
+        <h3 id={headingId}>{SECTION_LABEL[category]}</h3>
+        {SECTION_TIP[category] && <Tip term={SECTION_TIP[category]} />}
+      </Cluster>
       <Stack gap={2}>
         <Cluster gap={3}>
-          <Field id={`group-${category}`} label="Group" hint={`${GROUP_HINTS[category]}. Left empty, it is suggested from the file headers.`}>
+          <Field id={`group-${category}`} label="Group" tip="upload-group" hint={`${GROUP_HINTS[category]}. Left empty, it is suggested from the file headers.`}>
             <input type="text" value={group} maxLength={80} onChange={(e) => setGroup(e.target.value)} />
           </Field>
           {calibration && (
             <label className="checkbox"><input type="checkbox" checked={master} onChange={(e) => setMaster(e.target.checked)} /><span>These are master frames</span></label>
           )}
+          {calibration && <Tip term="master-frames" />}
           <button type="button" className="button button-secondary" onClick={() => input.current?.click()}>Add files…</button>
           <input ref={input} type="file" multiple accept={ACCEPT} className="visually-hidden" aria-label={`Add ${SECTION_LABEL[category]} files`} tabIndex={-1}
             onChange={(e) => { void addAll([...(e.target.files ?? [])]); e.target.value = ''; }} />

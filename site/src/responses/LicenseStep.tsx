@@ -6,7 +6,7 @@ import { useEffect, useState } from 'react';
 import { useAuth } from '../auth/AuthContext';
 import { ApiError } from '../auth/api';
 import { OBSERVATION_LICENSE } from '../../../shared/legal/observationLicense';
-import { CheckField, ErrorNote, Group, Stack } from '../ui';
+import { CheckField, ErrorNote, Group, Stack, Tip } from '../ui';
 import type { DetailResult } from '../requests/types';
 import type { ResponseView } from './types';
 
@@ -51,7 +51,7 @@ export default function LicenseStep({ response, onAccepted, onStale }: { respons
     >
       <Stack gap={3}>
         <p className="notice" role="note">
-          <strong>File headers may contain your exact location and your name.</strong> Astronomical files often record the observing
+          <strong>File headers may contain your exact location and your name.</strong> <Tip term="file-headers" /> Astronomical files often record the observing
           site’s coordinates and the observer’s name. ObservatoryGrid doesn’t change your files, and the researcher will be able to
           see what your headers say. If you don’t want that, remove those values before uploading. We warn you about files that have them.
         </p>
@@ -63,7 +63,7 @@ export default function LicenseStep({ response, onAccepted, onStale }: { respons
         <div className="license-text" role="region" aria-label="Observation License text" tabIndex={0}>
           {OBSERVATION_LICENSE.text.split(/\n{2,}/).map((p, i) => <p key={i}>{p}</p>)}
         </div>
-        <p className="muted">Version {OBSERVATION_LICENSE.version}, in effect from {OBSERVATION_LICENSE.effective}. After you submit, the license can’t be withdrawn.</p>
+        <p className="muted"><Tip term="observation-license" /> Version {OBSERVATION_LICENSE.version}, in effect from {OBSERVATION_LICENSE.effective}. After you submit, the license can’t be withdrawn.</p>
         <p className="muted">{ANALYSIS_CREDIT}</p>
         <CheckField label="I have read the Observation License and accept it for the files I upload in this response.">
           <input type="checkbox" checked={agreed} onChange={(e) => setAgreed(e.target.checked)} />
