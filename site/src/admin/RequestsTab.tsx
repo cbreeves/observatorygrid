@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 // Requests tab (docs/design/science-requests.md §9): the published requests (and recent ones that are no longer),
 // and unpublishing one with a reason the researcher sees.
-import { useState } from 'react';
+import { Fragment, useState } from 'react';
 import { REQUEST_STATUSES } from '../../../shared/requests/types';
 import { TEMPLATES } from '../../../shared/requests/templates';
+import { Gate } from '../features/access';
 import { Dialog, Field, Stack, Toolbar } from '../ui';
+import ResponsesPanel from './ResponsesPanel';
 import type { AdminRequest, AdminRequestList } from './requests';
 import { ErrorNote, errorText, useAdmin, useLoad } from './shared';
 
@@ -19,6 +21,7 @@ export default function RequestsTab() {
   const [rows, setRows] = useState<Record<string, AdminRequest>>({});
   const [status, setStatus] = useState('');
   const [target, setTarget] = useState<AdminRequest | null>(null);
+  const [open, setOpen] = useState<string | null>(null);
 
   const requests = (list.data?.requests ?? []).map((r) => rows[r.id] ?? r).filter((r) => !status || r.status === status);
 
@@ -64,7 +67,8 @@ export default function RequestsTab() {
           </thead>
           <tbody>
             {requests.map((r) => (
-              <tr key={r.id} data-status={r.status}>
+              <Fragment key={r.id}>
+              <tr data-status={r.status}>
                 <th scope="row">{r.title}</th>
                 <td>{TEMPLATES[r.scienceCase]?.label ?? r.scienceCase}</td>
                 <td>{r.ownerName ?? '—'}</td>
@@ -75,6 +79,11 @@ export default function RequestsTab() {
                 <td>{day(r.publishedAt)}</td>
                 <td>{r.commitments ?? '—'}</td>
                 <td>
+                  <Gate item="admin.responses">
+                    <button type="button" className="button button-quiet button-sm" aria-expanded={open === r.id} aria-label={`Responses to ${r.title}`} onClick={() => setOpen(open === r.id ? null : r.id)}>
+                      Responses
+                    </button>
+                  </Gate>
                   {r.status === 'published' && (
                     <button type="button" className="button button-quiet button-sm" aria-label={`Unpublish ${r.title}`} onClick={() => setTarget(r)}>
                       Unpublish
@@ -82,6 +91,12 @@ export default function RequestsTab() {
                   )}
                 </td>
               </tr>
+              {open === r.id && (
+                <tr>
+                  <td colSpan={7}><Gate item="admin.responses"><ResponsesPanel requestId={r.id} title={r.title} /></Gate></td>
+                </tr>
+              )}
+              </Fragment>
             ))}
           </tbody>
         </table>

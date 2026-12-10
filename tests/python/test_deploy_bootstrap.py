@@ -89,7 +89,7 @@ REQUESTS_OBSERVER_ROUTES = ["GET /api/requests/search", "GET /api/requests/commi
                             "POST /api/requests/{id}/commitments", "PUT /api/requests/{id}/commitments",
                             "POST /api/requests/{id}/commitments/withdraw", "GET /api/requests/{id}/researcher"]
 REQUESTS_SHARED_ROUTES = ["GET /api/requests/{id}"]
-MODERATION_ROUTES = ["GET /api/admin/requests", "POST /api/admin/requests/{id}/unpublish"]
+MODERATION_ROUTES = ["GET /api/admin/requests", "GET /api/admin/requests/{id}/responses", "POST /api/admin/requests/{id}/unpublish"]
 RESPONSES_OBSERVER_ROUTES = ["POST /api/requests/{id}/responses", "GET /api/responses/mine",
                              "PUT /api/responses/{id}", "DELETE /api/responses/{id}",
                              "POST /api/responses/{id}/license", "POST /api/responses/{id}/uploads",

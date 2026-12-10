@@ -382,6 +382,18 @@ async function listForRequest(deps: ResponsesDeps, principal: Principal, request
   return json(200, { responses: shown.map(researcherView) });
 }
 
+/**
+ * Moderation (requests:moderate): every response to a request that has been submitted, or was removed, as metadata
+ * only: never files, comments or the observer's sub (§5). Drafts are the observer's own and stay out.
+ */
+async function listForModeration(deps: ResponsesDeps, requestId: string | undefined): Promise<Result> {
+  if (!requestId || !UUID.test(requestId)) throw new HttpError(404, 'not_found', 'No such request.');
+  const all = (await itemsWithPrefix(purgeDeps(deps), requestId, RESP_PREFIX)) as unknown as StoredResponse[];
+  const shown = all.filter((r) => r.submittedAt !== undefined || r.status === 'removed');
+  shown.sort((a, b) => String(a.submittedAt ?? a.createdAt).localeCompare(String(b.submittedAt ?? b.createdAt)) || a.id.localeCompare(b.id));
+  return json(200, { responses: shown.map(sharedView) });
+}
+
 // ------------------------------------------------------------ update and delete (before submit)
 
 async function update(deps: ResponsesDeps, principal: Principal, id: string | undefined, body: Raw): Promise<Result> {
@@ -1206,6 +1218,7 @@ export function responsesRoutes(deps: () => ResponsesDeps): Routes {
       auth: 'authenticated', flag: 'responses', body: false,
       handle: ({ principal, event }) => deleteComment(d(), principal, pathParam(event, 'id'), pathParam(event, 'cid')),
     },
+    'GET /api/admin/requests/{id}/responses': moderator({ handle: ({ event }) => listForModeration(d(), pathParam(event, 'id')) }),
     'POST /api/responses/{id}/remove': moderator({ handle: ({ principal, event, body }) => detailed(() => moderate(d(), principal, pathParam(event, 'id'), body)) }),
   };
 }

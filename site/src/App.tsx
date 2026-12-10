@@ -27,6 +27,8 @@ import CommitmentsPage from './requests/CommitmentsPage';
 import MyRequestsPage from './requests/MyRequestsPage';
 import RequestCommitmentsPage from './requests/RequestCommitmentsPage';
 import RequestDetailPage from './requests/RequestDetailPage';
+import RequestResponsesPage from './responses/RequestResponsesPage';
+import ResponsePage from './responses/ResponsePage';
 import RequestWizard from './requests/RequestWizard';
 import RequestsPage from './requests/RequestsPage';
 import ResearcherPage from './researcher/ResearcherPage';
@@ -160,6 +162,8 @@ export default function App() {
         <Route path="/requests/new" element={<RequestsRoute item="requests.mine"><RequestWizard /></RequestsRoute>} />
         <Route path="/requests/:id/edit" element={<RequestsRoute item="requests.mine"><RequestWizard /></RequestsRoute>} />
         <Route path="/requests/:id/commitments" element={<RequestsRoute item="requests.mine"><RequestCommitmentsPage /></RequestsRoute>} />
+        <Route path="/requests/:id/responses" element={<RequestsRoute item="request-responses"><RequestResponsesPage /></RequestsRoute>} />
+        <Route path="/responses/:id" element={<RequestsRoute item="request-responses"><ResponsePage /></RequestsRoute>} />
         <Route path="/requests/:id" element={<RequestsRoute item="find-requests"><RequestDetailPage /></RequestsRoute>} />
         <Route path="/costs" element={<CostsRoute />} />
         <Route path="/admin" element={<AdminRoute />} />

@@ -137,7 +137,8 @@ test('a failed fetch does not throw', async () => {
 // /help and /help/:id are behind the `help` flag and not counted yet (T-086 follow-up: add them to the API allow-list when help is released).
 // /contact is behind the `contact` flag and not counted yet (T-110 follow-up: add it to the API allow-list when the form is released).
 // /requests/mine, /requests/new, /requests/:id/edit and /requests/:id/commitments are behind the `requests` flag and not counted yet (T-065 follow-up: decide with T-068 whether to count them; the ids make the :id ones unfit as they are).
-const NOT_COUNTED = ['/admin', '/dev/ui', '/help', '/help/:id', '/contact', '/requests/mine', '/requests/new', '/requests/:id/edit', '/requests/:id/commitments'];
+// /requests/:id/responses and /responses/:id are behind the `responses` flag, and carry ids: not counted either (T-076).
+const NOT_COUNTED = ['/requests/:id/responses', '/responses/:id', '/admin', '/dev/ui', '/help', '/help/:id', '/contact', '/requests/mine', '/requests/new', '/requests/:id/edit', '/requests/:id/commitments'];
 
 test('/researcher views are counted by pattern', () => {
   mount('/researcher?x=secret');

@@ -2,6 +2,7 @@
 // /requests/mine (docs/design/science-requests.md §9): the researcher's requests, with the actions each status allows.
 import { useCallback, useEffect, useState } from 'react';
 import { Link } from 'react-router';
+import { Gate } from '../features/access';
 import { useAuth } from '../auth/AuthContext';
 import { ApiError } from '../auth/api';
 import { usePageTitle } from '../usePageTitle';
@@ -125,6 +126,11 @@ export default function MyRequestsPage() {
                         {r.status === 'draft' && <ActionButton r={r} action="delete" ask={ask} busy={busy} />}
                         {r.status !== 'draft' && (
                           <Link className="button button-quiet button-sm" to={`/requests/${r.id}/commitments`} aria-label={`Commitments to ${r.title}`}>Commitments</Link>
+                        )}
+                        {r.status !== 'draft' && (
+                          <Gate item="request-responses">
+                            <Link className="button button-quiet button-sm" to={`/requests/${r.id}/responses`} aria-label={`Responses to ${r.title}`}>Responses</Link>
+                          </Gate>
                         )}
                       </div>
                     </td>
