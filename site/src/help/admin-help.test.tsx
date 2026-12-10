@@ -31,7 +31,8 @@ test('the seven administration articles exist, in the Administration area, for t
     expect(a!.access, id).toBeTruthy();
     expect(a!.routes).toEqual(['/admin']);
   }
-  expect(ARTICLES.filter((a) => a.area === 'Administration').map((a) => a.id).sort()).toEqual([...ADMIN_IDS].sort());
+  // 'admin-inbox' (T-113) is also in the area; its own test is contact-help.test.tsx.
+  expect(ARTICLES.filter((a) => a.area === 'Administration').map((a) => a.id).sort()).toEqual([...ADMIN_IDS, 'admin-inbox'].sort());
 });
 
 test('an ordinary signed-in user, a visitor and a not-ready visitor see none of them', () => {
