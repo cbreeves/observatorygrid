@@ -38,6 +38,9 @@ import submittingAndComments from './articles/submitting-and-comments.html?raw';
 import whatResearchersSee from './articles/what-researchers-see.html?raw';
 import responseRetention from './articles/response-retention.html?raw';
 import reviewingResponses from './articles/reviewing-responses.html?raw';
+import readingTheAnalysis from './articles/reading-the-analysis.html?raw';
+import plateSolving from './articles/plate-solving.html?raw';
+import archiving from './articles/archiving.html?raw';
 
 export const AREAS = [
   'Getting started',
@@ -77,6 +80,8 @@ const RESEARCHER_REQUESTS_ACCESS: Access = { feature: 'requests', permission: 'r
 
 /** The observer's response screens: the same rule as the My responses navigation item (responses flag, observer permission). */
 const RESPONSES_ACCESS: Access = { feature: 'responses', permission: 'observer' };
+/** The analysis on the response page, which both parties see: the responses flag and a signed-in user (the page itself is gated by the parties' own permissions). */
+const ANALYSIS_ACCESS: Access = { feature: 'responses', permission: 'authenticated' };
 /** The researcher's response screens: the same rule as the Responses to my requests item (responses flag, requests:create). */
 const RESEARCHER_RESPONSES_ACCESS: Access = { feature: 'responses', permission: 'requests:create' };
 
@@ -426,6 +431,36 @@ export const ARTICLES: HelpArticle[] = [
     routes: ['/requests/:id/responses', '/responses/:id'],
     access: RESEARCHER_RESPONSES_ACCESS,
     html: reviewingResponses,
+  },
+  {
+    id: 'reading-the-analysis',
+    title: 'Reading the analysis',
+    area: 'Reading the analysis',
+    summary: 'Each column of the results table by frame type, the summary, "not solved" reasons, flags and header mismatches, calibration and request fit.',
+    keywords: ['analysis','results','table','fwhm','hfr','eccentricity','snr','background','hot pixel','vignetting','flat','bias','dark','flags','mismatch','not solved','calibration','csv'],
+    routes: ['/responses/:id'],
+    access: ANALYSIS_ACCESS,
+    html: readingTheAnalysis,
+  },
+  {
+    id: 'plate-solving',
+    title: 'Plate solving',
+    area: 'Reading the analysis',
+    summary: 'How we find where each frame points, how hints are used, and the credit to ASTAP and ESA/Gaia/DPAC.',
+    keywords: ['plate solve','plate solution','astap','gaia','field center','rotation','scale','hints','ra','dec','wcs','siril','ffmpeg'],
+    routes: ['/responses/:id'],
+    access: ANALYSIS_ACCESS,
+    html: plateSolving,
+  },
+  {
+    id: 'archiving',
+    title: 'Archiving',
+    area: 'Reading the analysis',
+    summary: 'What happens to your files after the analysis: one archive per response, with the analysis and license.',
+    keywords: ['archive','tar','manifest','glacier','storage','license','status','archived'],
+    routes: ['/responses/:id'],
+    access: ANALYSIS_ACCESS,
+    html: archiving,
   },
 ];
 

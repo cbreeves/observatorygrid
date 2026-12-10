@@ -7,7 +7,8 @@ import { useAuth } from '../auth/AuthContext';
 import { ApiError } from '../auth/api';
 import type { AnalysisReport, AnalysisRow, AnalysisSummary, ResponseStatus } from '../../../shared/responses';
 import { CalibrationPanel, FitReport } from './QualityPanels';
-import { CheckField, ErrorNote, Group, Stack, Tabs, tabDomId, type TabItem } from '../ui';
+import { CheckField, ErrorNote, Group, Stack, Tabs, Tip, tabDomId, type TabItem } from '../ui';
+import type { GlossaryKey } from '../help/glossary';
 import {
   FLAG_TEXT, TAB_LABEL, TAB_ORDER, analysisCsv, markersOf, columnsFor, creditLines, medianOf, sortRows, tabOf, type Column, type TabType,
 } from './analysisTable';
@@ -39,6 +40,14 @@ async function fetchAll(call: <T>(path: string) => Promise<T>, id: string): Prom
   }
   return { rows, cursor, status: last?.status ?? 'analyzing', progress: last?.progress ?? null };
 }
+
+/** Terms that the columns of a tab use: one tip each, in a line above the table (not in the sortable headings). */
+const TAB_TERMS: Partial<Record<TabType, [string, GlossaryKey][]>> = {
+  science: [['Plate solution', 'plate-solution'], ['Field center', 'field-center'], ['Rotation', 'rotation'], ['FWHM', 'fwhm'], ['HFR', 'hfr'], ['Eccentricity', 'eccentricity'], ['SNR', 'snr'], ['Background', 'background']],
+  dark: [['Hot pixels', 'hot-pixel']],
+  'dark-flat': [['Hot pixels', 'hot-pixel']],
+  flat: [['Vignetting', 'vignetting']],
+};
 
 export function downloadCsv(text: string, name: string): void {
   const url = URL.createObjectURL(new Blob([text], { type: 'text/csv;charset=utf-8' }));
@@ -81,6 +90,12 @@ function ResultsTable({ type, rows: all }: { type: TabType; rows: AnalysisRow[] 
   const hasNumeric = cols.some((c) => c.numeric);
   return (
     <div className="analysis-scroll">
+      {TAB_TERMS[type] && (
+        <p className="muted" data-testid="analysis-terms">
+          Terms:{' '}
+          {TAB_TERMS[type].map(([label, key]) => <span key={key}>{label} <Tip term={key} />{' '}</span>)}
+        </p>
+      )}
       {flagged > 0 && (
         <CheckField label={`Hide flagged frames (${flagged})`}>
           <input type="checkbox" checked={hide} onChange={(e) => setHide(e.target.checked)} />
@@ -168,7 +183,7 @@ export default function AnalysisResults({ responseId, status, summary = null, re
 
   return (
     <Group
-      title="Analysis"
+      title={<>Analysis <Tip term="analysis-results" /></>}
       actions={rows.length > 0 ? <button type="button" className="button button-secondary" onClick={() => downloadCsv(analysisCsv(rows), `analysis-${responseId}.csv`)}>Export CSV</button> : undefined}
     >
       <Stack gap={3}>
