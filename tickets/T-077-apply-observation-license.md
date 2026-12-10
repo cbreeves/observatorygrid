@@ -2,7 +2,7 @@
 id: T-077
 title: Apply the approved Observation License, Terms, Privacy Policy and LICENSING.md text
 milestone: M10 Request responses
-status: todo
+status: done
 depends: [T-069, T-060]
 size: S
 model: sonnet
@@ -26,8 +26,8 @@ Approved text: `docs/design/request-responses.md` §9 as left by T-069. T-060 ap
 - Changing the wording (T-069 owns it).
 
 ## Acceptance criteria
-- [ ] Scope 1–4.
-- [ ] `tools/ci.sh` passes.
+- [x] Scope 1–4.
+- [x] `tools/ci.sh` passes.
 
 ## Verify
 ```bash
@@ -39,3 +39,5 @@ tools/ci.sh
 -
 
 ## Progress log
+
+- 2026-12-10: Applied the text T-069 approved (unchanged from the design draft, so the license version stays 2026-12-09). `shared/legal/observationLicense.ts`: `draft: false`, effective 2026-12-10. New public page `/legal/observation-license` (`site/src/legal/ObservationLicensePage.tsx`) shows the module's text and version; linked from Terms §11 (now "Science requests and your observations", §9.2 wording). Privacy Policy: "Responses to science requests" row and the researcher sharing line (§9.3). `LEGAL.effective` bumped to 2026-12-10 for both documents. `LICENSING.md` gained the §9.4 paragraph. Tests: new `ObservationLicense.test.tsx`; updated `EquipmentPolicy.test.tsx` (heading, date) and `shared/test/responses-model.test.ts` (draft→approved, new effective date), which asserted the old draft state. Deviation: added the new route to the usage beacon routes and the API page allow-list, because a test requires every public route to be counted (like `/privacy/researchers`). Verify: `npm --prefix site test` (run within `tools/ci.sh`), `tools/ci.sh` → CI OK.
