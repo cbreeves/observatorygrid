@@ -21,6 +21,10 @@ import observingSites from './articles/observing-sites.html?raw';
 import observerProfile from './articles/observer-profile.html?raw';
 import contactingUs from './articles/contacting-us.html?raw';
 import adminInbox from './articles/admin-inbox.html?raw';
+import creatingARequest from './articles/creating-a-request.html?raw';
+import creditPolicies from './articles/credit-policies.html?raw';
+import reviewingCommitments from './articles/reviewing-commitments.html?raw';
+import adminModeratingRequests from './articles/admin-moderating-requests.html?raw';
 
 export const AREAS = [
   'Getting started',
@@ -52,6 +56,9 @@ export interface HelpArticle {
 
 /** The equipment pages: the same rule as their navigation item (observers flag, observer permission). */
 const EQUIPMENT_ACCESS: Access = { feature: 'observers', permission: 'observer' };
+
+/** Researchers' request screens: the same rule as the My requests navigation item (requests flag, requests:create). */
+const REQUESTS_ACCESS: Access = { feature: 'requests', permission: 'requests:create' };
 
 export const ARTICLES: HelpArticle[] = [
   {
@@ -230,6 +237,46 @@ export const ARTICLES: HelpArticle[] = [
     access: { feature: 'contact', permission: 'inbox:manage' },
     html: adminInbox,
   },
+  {
+    id: 'creating-a-request',
+    title: 'Creating a request',
+    area: 'Creating requests',
+    summary: 'The wizard step by step: science case templates, requirements and strengths, time modes, observing constraints, occultation paths, lifecycle and editing.',
+    keywords: ['request', 'wizard', 'template', 'science case', 'requirement', 'hard', 'preferred', 'windows', 'campaign', 'asap', 'constraints', 'occultation', 'path', 'publish', 'draft', 'limit', 'edit'],
+    routes: ['/requests/mine', '/requests/new', '/requests/:id/edit'],
+    access: REQUESTS_ACCESS,
+    html: creatingARequest,
+  },
+  {
+    id: 'credit-policies',
+    title: 'Credit policies',
+    area: 'Creating requests',
+    summary: 'Co-authorship, acknowledgement or no credit: what each promises observers, and external reports.',
+    keywords: ['credit', 'co-authorship', 'acknowledgement', 'authorship', 'aavso', 'mpc', 'exoclock', 'report'],
+    routes: ['/requests/new', '/requests/:id/edit'],
+    access: REQUESTS_ACCESS,
+    html: creditPolicies,
+  },
+  {
+    id: 'reviewing-commitments',
+    title: 'Reviewing commitments',
+    area: 'Creating requests',
+    summary: 'What you see about each observer who committed, the statuses, and what to do when you change a request.',
+    keywords: ['commitment', 'observer', 'needs re-check', 'withdrawn', 'region', 'responses', 'location', 'privacy'],
+    routes: ['/requests/:id/commitments'],
+    access: REQUESTS_ACCESS,
+    html: reviewingCommitments,
+  },
+  {
+    id: 'admin-moderating-requests',
+    title: 'Moderating requests',
+    area: 'Administration',
+    summary: 'When to unpublish a request, what to write in the reason, and what the researcher then sees.',
+    keywords: ['moderate', 'unpublish', 'requests', 'reason', 'researcher', 'draft'],
+    routes: ['/admin'],
+    access: { feature: 'requests', permission: 'requests:moderate' },
+    html: adminModeratingRequests,
+  },
 ];
 
 type State = AccessState & { ready: boolean };
@@ -240,9 +287,18 @@ export function accessibleArticles(state: State, articles: HelpArticle[] = ARTIC
   return articles.filter((a) => canSee(a.access, state));
 }
 
+/** A route is an exact path, or a pattern whose `:name` segments match any one segment (`/requests/:id/edit`). */
+function routeMatches(route: string, path: string): boolean {
+  if (route === path) return true;
+  if (!route.includes(':')) return false;
+  const a = route.split('/');
+  const b = path.split('/');
+  return a.length === b.length && a.every((seg, i) => (seg.startsWith(':') ? b[i] !== '' : seg === b[i]));
+}
+
 export function articlesForRoute(path: string, list: HelpArticle[]): HelpArticle[] {
   const p = path.length > 1 ? path.replace(/\/+$/, '') : path;
-  return list.filter((a) => a.routes.includes(p));
+  return list.filter((a) => a.routes.some((r) => routeMatches(r, p)));
 }
 
 const plain = (html: string) => html.replace(/<[^>]*>/g, ' ');
