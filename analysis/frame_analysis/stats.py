@@ -21,6 +21,14 @@ Star measurement (shared by FWHM, HFR, eccentricity, SNR and star count):
    SNR = flux / √(flux/GAIN + n_pix·noise²) in ADU, with GAIN = 1 e⁻/ADU because the gain is not known
    from the pixels.
 5. Stars with a peak at or above SATURATED_PEAK × saturation are counted but left out of the medians.
+6. Elongation direction (T-099): each star's major-axis angle, counter-clockwise from +x (y up, FITS row order).
+   Only when the median eccentricity of the unsaturated stars is at least ELONGATION_MIN_ECCENTRICITY (round
+   stars have no direction) and there are at least ELONGATION_MIN_STARS of them: the mean of their doubled angles
+   as unit vectors; its length (1: all parallel, 0: no common direction) must reach ELONGATION_MIN_COHERENCE for a
+   direction to be reported (so coma or tilt, which vary across the field, give none).
+   Bright-star flux (the transparency check): the median aperture flux of the BRIGHT_STARS brightest unsaturated
+   stars. Clouds dim every star and the faint ones drop out, so a median over all detected stars could even rise.
+7. Trails (T-099): trails.py, on the same background-subtracted image.
 """
 from __future__ import annotations
 
@@ -49,6 +57,10 @@ MAD_TO_SIGMA = 1.4826
 HFR_SUBPIXELS = 4  # each pixel split 4×4 for the half-flux radius
 # The standard deviation of a normal distribution cut at ±3σ is 0.98658σ; clipped_stats divides by it.
 CLIP_STD_CORRECTION = 1.0 / 0.98658
+ELONGATION_MIN_ECCENTRICITY = 0.3
+ELONGATION_MIN_STARS = 5
+ELONGATION_MIN_COHERENCE = 0.5
+BRIGHT_STARS = 20
 
 
 # ---------------------------------------------------------------------------------------------- basic
@@ -188,6 +200,7 @@ class Star:
     snr: float
     peak: float  # including background, ADU
     saturated: bool
+    angle: float = 0.0  # major axis, degrees counter-clockwise from +x, [0, 180)
 
     @property
     def fwhm(self) -> float:
@@ -204,6 +217,7 @@ class StarField:
     noise: float
     stars: list[Star]
     candidates: int
+    trails: int = 0
 
 
 def detect_candidates(resid: np.ndarray, noise: float) -> list[tuple[int, int, float]]:
@@ -299,8 +313,9 @@ def measure_star(resid: np.ndarray, raw: np.ndarray, y: int, x: int, noise: floa
     if m is None:
         return None
     cx, cy, cov = m
-    evals = np.linalg.eigvalsh(cov)
+    evals, evecs = np.linalg.eigh(cov)
     s_minor, s_major = math.sqrt(max(evals[0], 0.0)), math.sqrt(max(evals[1], 0.0))
+    angle = math.degrees(math.atan2(evecs[1, 1], evecs[0, 1])) % 180.0
     if s_minor < MIN_STAR_SIGMA or s_major > BOX / 3:
         return None
     sigma = math.sqrt(s_major * s_minor)
@@ -320,15 +335,31 @@ def measure_star(resid: np.ndarray, raw: np.ndarray, y: int, x: int, noise: floa
     window = raw[y - 2:y + 3, x - 2:x + 3]
     peak = float(np.nanmax(window)) if np.isfinite(window).any() else float("nan")
     return Star(x=x - BOX + cx, y=y - BOX + cy, sigma_major=s_major, sigma_minor=s_minor, flux=flux, hfr=hfr,
-                snr=snr, peak=peak, saturated=bool(peak >= SATURATED_PEAK * saturation))
+                snr=snr, peak=peak, saturated=bool(peak >= SATURATED_PEAK * saturation), angle=angle)
 
 
-def find_stars(pixels: np.ndarray, saturation: float) -> StarField:
+def find_stars(pixels: np.ndarray, saturation: float, *, find_trails: bool = False) -> StarField:
     bkg, noise, tiles = background(pixels)
     resid = np.nan_to_num(pixels - bkg).astype(np.float64)
     cands = detect_candidates(resid, noise)
     stars = [s for y, x, _ in cands if (s := measure_star(resid, pixels, y, x, noise, saturation)) is not None]
-    return StarField(background_median=float(np.median(tiles)), noise=noise, stars=stars, candidates=len(cands))
+    field = StarField(background_median=float(np.median(tiles)), noise=noise, stars=stars, candidates=len(cands))
+    if find_trails:
+        from . import trails
+
+        field.trails = trails.count(resid, noise, stars, _median([s.fwhm for s in stars if not s.saturated]))
+    return field
+
+
+def elongation_angle(stars: list[Star]) -> float | None:
+    """The stars' common major-axis direction (degrees, [0, 180)), or None (step 6 of the module notes)."""
+    if len(stars) < ELONGATION_MIN_STARS or np.median([s.eccentricity for s in stars]) < ELONGATION_MIN_ECCENTRICITY:
+        return None
+    doubled = np.deg2rad([2.0 * s.angle for s in stars])
+    c, sn = float(np.mean(np.cos(doubled))), float(np.mean(np.sin(doubled)))
+    if math.hypot(c, sn) < ELONGATION_MIN_COHERENCE:
+        return None
+    return math.degrees(math.atan2(sn, c)) / 2.0 % 180.0
 
 
 def _median(values: list[float]) -> float | None:
@@ -338,7 +369,7 @@ def _median(values: list[float]) -> float | None:
 
 def science_stats(pixels: np.ndarray, saturation: float) -> tuple[dict, StarField]:
     """The science section without the solve (added by the caller), and the stars for the solver's use."""
-    field = find_stars(pixels, saturation)
+    field = find_stars(pixels, saturation, find_trails=True)
     good = [s for s in field.stars if not s.saturated]
     v = finite(pixels)
     return {
@@ -350,6 +381,9 @@ def science_stats(pixels: np.ndarray, saturation: float) -> tuple[dict, StarFiel
         "backgroundMedian": field.background_median,
         "backgroundNoise": field.noise,
         "medianSnr": _median([s.snr for s in good]),
+        "brightStarFlux": _median(sorted((s.flux for s in good), reverse=True)[:BRIGHT_STARS]),
+        "elongationAngleDeg": elongation_angle(good),
+        "trails": field.trails,
         "saturatedFraction": float(np.count_nonzero(v >= saturation) / v.size),
     }, field
 

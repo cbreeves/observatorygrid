@@ -3836,6 +3836,15 @@ Resources:
       AuthorizationType: CUSTOM
       AuthorizerId: !Ref JweAuthorizer
       Target: !Sub integrations/${ResponsesIntegration}
+  # Moderation's metadata list of a request's responses: admin (every /api/admin route) in the route map.
+  ResponsesModerationListRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: GET /api/admin/requests/{id}/responses
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${ResponsesIntegration}
   ResponsesRemoveRoute:
     Type: AWS::ApiGatewayV2::Route
     Properties:

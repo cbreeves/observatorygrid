@@ -70,3 +70,45 @@
 .add-requirement {
   align-items: end;
 }
+
+/* ------------------------------------------------------------ Responses (T-075) */
+
+.license-text {
+  max-height: 24rem;
+  padding: var(--space-3);
+  overflow-y: auto;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--code-bg);
+}
+
+.notice {
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--accent);
+  border-radius: var(--radius);
+}
+
+.upload-section {
+  padding: var(--space-3);
+  border: 1px dashed var(--border);
+  border-radius: var(--radius);
+}
+
+.upload-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+  align-items: center;
+  padding: var(--space-1) 0;
+  font-size: var(--font-sm);
+}
+
+.upload-name {
+  flex: 1 1 12rem;
+  overflow-wrap: anywhere;
+}
+
+.comment-text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}

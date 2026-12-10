@@ -8,7 +8,7 @@
 //
 // Versioned: a change to the shape bumps ANALYSIS_SCHEMA_VERSION, and rows record the version they were written with.
 
-export const ANALYSIS_SCHEMA_VERSION = 2;
+export const ANALYSIS_SCHEMA_VERSION = 3;
 
 export const FRAME_TYPES = ['science', 'bias', 'dark', 'flat', 'dark-flat', 'other'] as const;
 export type FrameType = (typeof FRAME_TYPES)[number];
@@ -43,9 +43,29 @@ export const SOLVE_REASON_CODES = [
 ] as const;
 export type SolveReasonCode = (typeof SOLVE_REASON_CODES)[number];
 
-/** Per-row flags where header hints disagree with the measurements. */
-export const ROW_FLAGS = ['image-type-mismatch', 'header-wcs-mismatch'] as const;
+/**
+ * Per-row flags. Where header hints disagree with the measurements: `image-type-mismatch`, `header-wcs-mismatch`.
+ * Quality (§3.3, T-099; thresholds in analysis/frame_analysis/quality.py): `clouds` (star count and star flux drop
+ * against the set while the background does not fall), `trail` (a satellite or aircraft trail), `elongated` (stars
+ * elongated: tracking or guiding), `drift` (the field moved from the previous solved frame), `focus` (FWHM well above
+ * the set's best), `duplicate` (the same file or the same pixels as an earlier row).
+ */
+export const QUALITY_FLAGS = ['clouds', 'trail', 'elongated', 'drift', 'focus', 'duplicate'] as const;
+export type QualityFlag = (typeof QUALITY_FLAGS)[number];
+export const ROW_FLAGS = ['image-type-mismatch', 'header-wcs-mismatch', ...QUALITY_FLAGS] as const;
 export type RowFlag = (typeof ROW_FLAGS)[number];
+
+/** Calibration completeness (§3.4): the state of one check of a science group. */
+export const CALIBRATION_CHECK_STATES = [
+  'matched', // calibration frames fit the lights
+  'scalable', // darks: none of the lights' exposure, but darks to scale with a bias
+  'not-needed', // flat calibration: the flats are masters
+  'mismatched', // frames exist but don't fit (temperature, exposure, size, binning or colour layout)
+  'missing', // none
+  'unknown', // can't be checked: e.g. the lights' exposure isn't in their headers, or there are no flats yet
+] as const;
+export type CalibrationCheckState = (typeof CALIBRATION_CHECK_STATES)[number];
+export const COMPLETENESS_STATES = ['complete', 'incomplete', 'unknown'] as const;
 
 export const SAMPLE_TYPES = ['uint8', 'int8', 'uint16', 'int16', 'uint32', 'int32', 'uint64', 'int64', 'float32', 'float64'] as const;
 export type SampleType = (typeof SAMPLE_TYPES)[number];
@@ -123,6 +143,14 @@ export interface ScienceStats {
   backgroundMedian: number;
   backgroundNoise: number;
   medianSnr: number | null;
+  /** Median aperture flux of the brightest unsaturated stars (at most 20), background removed, ADU: the
+   * transparency check (faint stars drop out under cloud, so a median over all stars would rise). */
+  brightStarFlux: number | null;
+  /** Direction of the stars' major axis, degrees counter-clockwise from the image's +x axis (0–180); null when the
+   * stars don't agree on one (round stars, or elongation that varies across the field). */
+  elongationAngleDeg: number | null;
+  /** Linear features found by the Hough transform on the background-subtracted, star-masked image. */
+  trails: number;
   saturatedFraction: number;
   solve: SolveResult;
 }
@@ -209,6 +237,28 @@ export interface HeaderHints {
   imageType: string | null;
   /** The header carries a celestial WCS (used only as a solve hint, and compared with our solution). */
   wcs: boolean;
+  /** CCD-TEMP (else SET-TEMP), °C: the calibration completeness check (§3.4). */
+  sensorTemperatureC: number | null;
+  /** XBINNING×YBINNING, e.g. `2x2`. */
+  binning: string | null;
+}
+
+/**
+ * Set-level quality measures (§3.3), filled once every frame of the response is analyzed (null before, and for rows
+ * that weren't analyzed). The set is the single (not stacked, not video) science frames of the same target, filter,
+ * exposure and size; values that need a set are null without one.
+ */
+export interface QualityStats {
+  /** Star count, median star flux and background median ÷ the set's medians. */
+  starCountRatio: number | null;
+  starFluxRatio: number | null;
+  backgroundRatio: number | null;
+  /** FWHM ÷ the set's smallest FWHM. */
+  fwhmRatioToBest: number | null;
+  /** Distance of the solved field center from the previous solved frame of the same target (capture order). */
+  driftArcsec: number | null;
+  /** The earlier row this one duplicates: its entry or name, and part. */
+  duplicateOf: string | null;
 }
 
 export interface AnalysisRow {
@@ -244,6 +294,7 @@ export interface AnalysisRow {
   channels: ChannelStats[] | null;
   stack: StackInfo | null;
   video: VideoStats | null;
+  quality: QualityStats | null;
   flags: RowFlag[];
 }
 
@@ -269,6 +320,39 @@ export interface DarkSignal {
   frames: number;
 }
 
+export interface CalibrationCheck {
+  status: CalibrationCheckState;
+  /** Calibration frames that fit, and how many of them are masters. */
+  frames: number;
+  masters: number;
+  /** Plain words: why it doesn't fit, or a note on what couldn't be compared; null when nothing to say. */
+  message: string | null;
+}
+
+/**
+ * Calibration completeness of one science group (§3.4): the single science frames of the same target, filter,
+ * binning, size, colour layout, exposure (±1 %) and sensor temperature (±2 °C). Exposure, temperature and binning
+ * come from the headers, and are named so; the size and layout are measured.
+ */
+export interface CompletenessGroup {
+  target: string | null;
+  filter: string | null;
+  binningFromHeader: string | null;
+  exposureSecondsFromHeader: number | null;
+  temperatureCFromHeader: number | null;
+  width: number;
+  height: number;
+  layout: (typeof COLOR_LAYOUTS)[number];
+  frames: number;
+  status: (typeof COMPLETENESS_STATES)[number];
+  darks: CalibrationCheck;
+  flats: CalibrationCheck;
+  /** Dark-flats or a bias for the flats. */
+  flatCalibration: CalibrationCheck;
+  /** What would fix it, one sentence each; empty when complete. */
+  fixes: string[];
+}
+
 export interface AnalysisSummary {
   schemaVersion: typeof ANALYSIS_SCHEMA_VERSION;
   rows: number;
@@ -285,7 +369,11 @@ export interface AnalysisSummary {
     darkSignal: DarkSignal | null;
     /** Master calibration frames per type (§3.2). */
     masters: Record<'bias' | 'dark' | 'flat' | 'dark-flat', number>;
+    /** Per science group (§3.4). */
+    completeness: CompletenessGroup[];
   };
+  /** Rows carrying each quality flag (§3.3). */
+  flagged: Record<QualityFlag, number>;
   /** Stacked lights (§3.2), and video files (one row each). */
   stacked: number;
   videos: number;
@@ -324,7 +412,8 @@ export const ANALYSIS_CSV_COLUMNS = [
   'image.width', 'image.height', 'image.sampleType', 'image.saturationAdu', 'image.median', 'image.mean', 'image.std',
   'image.min', 'image.max',
   'science.starCount', 'science.fwhmPx', 'science.fwhmArcsec', 'science.hfrPx', 'science.eccentricity',
-  'science.backgroundMedian', 'science.backgroundNoise', 'science.medianSnr', 'science.saturatedFraction',
+  'science.backgroundMedian', 'science.backgroundNoise', 'science.medianSnr', 'science.brightStarFlux',
+  'science.elongationAngleDeg', 'science.trails', 'science.saturatedFraction',
   'science.solve.status', 'science.solve.reason.code', 'science.solve.reason.message', 'science.solve.hintSource',
   'science.solve.raDeg', 'science.solve.decDeg', 'science.solve.rotationDeg', 'science.solve.scaleArcsecPerPx',
   'science.solve.fovWidthDeg', 'science.solve.fovHeightDeg', 'science.solve.targetInField',
@@ -332,11 +421,13 @@ export const ANALYSIS_CSV_COLUMNS = [
   'dark.noiseAdu', 'dark.hotPixels', 'dark.hotPixelFraction', 'dark.hotThresholdAdu',
   'flat.medianPercentOfSaturation', 'flat.cornerToCenter', 'flat.clippedFraction',
   'headerHints.dateObs', 'headerHints.exposureSeconds', 'headerHints.filter', 'headerHints.imageType',
-  'headerHints.wcs',
+  'headerHints.wcs', 'headerHints.sensorTemperatureC', 'headerHints.binning',
   'video.frames', 'video.framesFromHeader', 'video.sampleEvery', 'video.sampledFrames', 'video.timestamps',
   'video.timeSource', 'video.frameRateFromTimestamps', 'video.frameRateFromHeader', 'video.durationSeconds',
   'video.statusChannel', 'video.gpsFixFrames',
   'channels',
+  'quality.starCountRatio', 'quality.starFluxRatio', 'quality.backgroundRatio', 'quality.fwhmRatioToBest',
+  'quality.driftArcsec', 'quality.duplicateOf',
   'flags',
 ] as const;
 
@@ -364,7 +455,9 @@ export const ANALYSIS_JSON_SCHEMA: Json = {
     }),
     science: object({
       starCount: count, fwhmPx: nNum, fwhmArcsec: nNum, hfrPx: nNum, eccentricity: nNum,
-      backgroundMedian: num, backgroundNoise: num, medianSnr: nNum, saturatedFraction: fraction, solve: ref('solve'),
+      backgroundMedian: num, backgroundNoise: num, medianSnr: nNum, brightStarFlux: nNum,
+      elongationAngleDeg: { type: ['number', 'null'], minimum: 0, maximum: 180 }, trails: count,
+      saturatedFraction: fraction, solve: ref('solve'),
     }),
     bias: object({ readNoiseAdu: nNum, noiseAdu: num, rowPatternAdu: num, columnPatternAdu: num }),
     dark: object({ noiseAdu: num, hotPixels: count, hotPixelFraction: fraction, hotThresholdAdu: num }),
@@ -383,6 +476,22 @@ export const ANALYSIS_JSON_SCHEMA: Json = {
     }),
     headerHints: object({
       dateObs: nStr, exposureSeconds: nNum, filter: nStr, imageType: nStr, wcs: { type: 'boolean' },
+      sensorTemperatureC: nNum, binning: { type: ['string', 'null'], pattern: '^[0-9]{1,2}x[0-9]{1,2}$' },
+    }),
+    quality: object({
+      starCountRatio: nNum, starFluxRatio: nNum, backgroundRatio: nNum, fwhmRatioToBest: nNum,
+      driftArcsec: { type: ['number', 'null'], minimum: 0 }, duplicateOf: nStr,
+    }),
+    calibrationCheck: object({
+      status: { enum: [...CALIBRATION_CHECK_STATES] }, frames: count, masters: count,
+      message: { type: ['string', 'null'], maxLength: 500 },
+    }),
+    completeness: object({
+      target: nStr, filter: nStr, binningFromHeader: nStr, exposureSecondsFromHeader: nNum,
+      temperatureCFromHeader: nNum, width: count, height: count, layout: { enum: [...COLOR_LAYOUTS] },
+      frames: count, status: { enum: [...COMPLETENESS_STATES] },
+      darks: ref('calibrationCheck'), flats: ref('calibrationCheck'), flatCalibration: ref('calibrationCheck'),
+      fixes: { type: 'array', items: { type: 'string', maxLength: 500 } },
     }),
     row: object({
       schemaVersion: { const: ANALYSIS_SCHEMA_VERSION },
@@ -399,7 +508,7 @@ export const ANALYSIS_JSON_SCHEMA: Json = {
       image: nullable('image'), science: nullable('science'), bias: nullable('bias'), dark: nullable('dark'),
       flat: nullable('flat'), headerHints: nullable('headerHints'),
       color: nullable('color'), channels: { anyOf: [{ type: 'array', items: ref('channel') }, { type: 'null' }] },
-      stack: nullable('stack'), video: nullable('video'),
+      stack: nullable('stack'), video: nullable('video'), quality: nullable('quality'),
       flags: { type: 'array', items: { enum: [...ROW_FLAGS] } },
     }),
     group: object({
@@ -418,7 +527,9 @@ export const ANALYSIS_JSON_SCHEMA: Json = {
         medianReadNoiseAdu: nNum,
         darkSignal: nullable('darkSignal'),
         masters: object(Object.fromEntries(['bias', 'dark', 'flat', 'dark-flat'].map((t) => [t, count]))),
+        completeness: { type: 'array', items: ref('completeness') },
       }),
+      flagged: object(Object.fromEntries(QUALITY_FLAGS.map((f) => [f, count]))),
       stacked: count, videos: count,
     }),
     document: object({

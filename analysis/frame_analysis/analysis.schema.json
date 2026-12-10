@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://observatorygrid.space/schemas/analysis.json",
   "title": "ObservatoryGrid frame analysis",
-  "x-schemaVersion": 2,
+  "x-schemaVersion": 3,
   "x-csvColumns": [
     "fileId",
     "entry",
@@ -42,6 +42,9 @@
     "science.backgroundMedian",
     "science.backgroundNoise",
     "science.medianSnr",
+    "science.brightStarFlux",
+    "science.elongationAngleDeg",
+    "science.trails",
     "science.saturatedFraction",
     "science.solve.status",
     "science.solve.reason.code",
@@ -70,6 +73,8 @@
     "headerHints.filter",
     "headerHints.imageType",
     "headerHints.wcs",
+    "headerHints.sensorTemperatureC",
+    "headerHints.binning",
     "video.frames",
     "video.framesFromHeader",
     "video.sampleEvery",
@@ -82,6 +87,12 @@
     "video.statusChannel",
     "video.gpsFixFrames",
     "channels",
+    "quality.starCountRatio",
+    "quality.starFluxRatio",
+    "quality.backgroundRatio",
+    "quality.fwhmRatioToBest",
+    "quality.driftArcsec",
+    "quality.duplicateOf",
     "flags"
   ],
   "$ref": "#/$defs/document",
@@ -298,6 +309,9 @@
         "backgroundMedian",
         "backgroundNoise",
         "medianSnr",
+        "brightStarFlux",
+        "elongationAngleDeg",
+        "trails",
         "saturatedFraction",
         "solve"
       ],
@@ -341,6 +355,24 @@
             "number",
             "null"
           ]
+        },
+        "brightStarFlux": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "elongationAngleDeg": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0,
+          "maximum": 180
+        },
+        "trails": {
+          "type": "integer",
+          "minimum": 0
         },
         "saturatedFraction": {
           "type": "number",
@@ -620,7 +652,9 @@
         "exposureSeconds",
         "filter",
         "imageType",
-        "wcs"
+        "wcs",
+        "sensorTemperatureC",
+        "binning"
       ],
       "properties": {
         "dateObs": {
@@ -649,6 +683,201 @@
         },
         "wcs": {
           "type": "boolean"
+        },
+        "sensorTemperatureC": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "binning": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[0-9]{1,2}x[0-9]{1,2}$"
+        }
+      }
+    },
+    "quality": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "starCountRatio",
+        "starFluxRatio",
+        "backgroundRatio",
+        "fwhmRatioToBest",
+        "driftArcsec",
+        "duplicateOf"
+      ],
+      "properties": {
+        "starCountRatio": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "starFluxRatio": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "backgroundRatio": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "fwhmRatioToBest": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "driftArcsec": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "duplicateOf": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "calibrationCheck": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "status",
+        "frames",
+        "masters",
+        "message"
+      ],
+      "properties": {
+        "status": {
+          "enum": [
+            "matched",
+            "scalable",
+            "not-needed",
+            "mismatched",
+            "missing",
+            "unknown"
+          ]
+        },
+        "frames": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "masters": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "message": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 500
+        }
+      }
+    },
+    "completeness": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "target",
+        "filter",
+        "binningFromHeader",
+        "exposureSecondsFromHeader",
+        "temperatureCFromHeader",
+        "width",
+        "height",
+        "layout",
+        "frames",
+        "status",
+        "darks",
+        "flats",
+        "flatCalibration",
+        "fixes"
+      ],
+      "properties": {
+        "target": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "filter": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "binningFromHeader": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "exposureSecondsFromHeader": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "temperatureCFromHeader": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "width": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "height": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "layout": {
+          "enum": [
+            "mono",
+            "cfa",
+            "rgb"
+          ]
+        },
+        "frames": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "status": {
+          "enum": [
+            "complete",
+            "incomplete",
+            "unknown"
+          ]
+        },
+        "darks": {
+          "$ref": "#/$defs/calibrationCheck"
+        },
+        "flats": {
+          "$ref": "#/$defs/calibrationCheck"
+        },
+        "flatCalibration": {
+          "$ref": "#/$defs/calibrationCheck"
+        },
+        "fixes": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "maxLength": 500
+          }
         }
       }
     },
@@ -680,11 +909,12 @@
         "channels",
         "stack",
         "video",
+        "quality",
         "flags"
       ],
       "properties": {
         "schemaVersion": {
-          "const": 2
+          "const": 3
         },
         "fileId": {
           "type": "string",
@@ -884,12 +1114,28 @@
             }
           ]
         },
+        "quality": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/quality"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "flags": {
           "type": "array",
           "items": {
             "enum": [
               "image-type-mismatch",
-              "header-wcs-mismatch"
+              "header-wcs-mismatch",
+              "clouds",
+              "trail",
+              "elongated",
+              "drift",
+              "focus",
+              "duplicate"
             ]
           }
         }
@@ -996,12 +1242,13 @@
         "byType",
         "groups",
         "calibration",
+        "flagged",
         "stacked",
         "videos"
       ],
       "properties": {
         "schemaVersion": {
-          "const": 2
+          "const": 3
         },
         "rows": {
           "type": "integer",
@@ -1076,7 +1323,8 @@
             "flatFilters",
             "medianReadNoiseAdu",
             "darkSignal",
-            "masters"
+            "masters",
+            "completeness"
           ],
           "properties": {
             "darkExposuresSecondsFromHeader": {
@@ -1134,6 +1382,50 @@
                   "minimum": 0
                 }
               }
+            },
+            "completeness": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/completeness"
+              }
+            }
+          }
+        },
+        "flagged": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "clouds",
+            "trail",
+            "elongated",
+            "drift",
+            "focus",
+            "duplicate"
+          ],
+          "properties": {
+            "clouds": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "trail": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "elongated": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "drift": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "focus": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "duplicate": {
+              "type": "integer",
+              "minimum": 0
             }
           }
         },
@@ -1157,7 +1449,7 @@
       ],
       "properties": {
         "schemaVersion": {
-          "const": 2
+          "const": 3
         },
         "summary": {
           "$ref": "#/$defs/summary"

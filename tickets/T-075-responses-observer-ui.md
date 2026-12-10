@@ -2,7 +2,7 @@
 id: T-075
 title: Observer UI: new response, license step, uploaders, review, submit, my responses
 milestone: M10 Request responses
-status: todo
+status: done
 depends: [T-072, T-073, T-066]
 size: L
 model: sonnet
@@ -29,9 +29,9 @@ Design: `docs/design/request-responses.md` §1 (flow), §3 (categories), §4 (up
 - Researcher views (T-076).
 
 ## Acceptance criteria
-- [ ] Scope 1–7; new dependencies pass the license check.
-- [ ] `npm --prefix site run lint:css` passes.
-- [ ] `tools/ci.sh` passes.
+- [x] Scope 1–7; new dependencies pass the license check.
+- [x] `npm --prefix site run lint:css` passes.
+- [x] `tools/ci.sh` passes.
 
 ## Verify
 ```bash
@@ -40,6 +40,18 @@ tools/ci.sh
 ```
 
 ## Follow-ups
--
+- Uppy's Dashboard UI (`@uppy/dashboard`) was not used: the screens are built from `site/src/ui` primitives around headless `@uppy/core` + `@uppy/aws-s3`. Nothing to do unless the design wants the Dashboard.
+- The review shows the per-response quota only; the API doesn't return the observer's 1 TB usage. A later ticket could expose `usedBytes`.
+- The hidden file inputs of "Add files…" and "Choose file to continue" are keyboard-reachable only through their buttons / label; a real-browser keyboard check belongs in T-078.
+- Help articles for the response flow (T-092 area) and the researcher views (T-076).
 
 ## Progress log
+
+### 2026-12-10 (Sonnet)
+The earlier interrupted run left no changes (clean worktree), so the ticket was done from scratch.
+- Added `site/src/responses/`: `NewResponseDialog` (night/window and mode with one-line explanations; opened from My commitments, behind the `my-responses` nav entry so the `responses` flag gates it), `LicenseStep` (full text from `shared/legal/observationLicense.ts`, header-location/name notice, credit policy, grantees, the ASTAP/Gaia/Siril/FFmpeg credit line; accept records the version; the uploader isn't rendered before it), `Uploaders` (zip; frames sections Science/Bias/Darks/Flats/Dark-flats/Other with groups suggested from headers via the T-070 `inspectFile` on the first block read in the browser; per-file progress, pause/resume (multipart), retry, cancel, delete before submit; unfinished uploads re-listed from the API after a reload and continued by choosing the same file again; nothing in browser storage), `uploader.ts` (headless Uppy `@uppy/core` 4.5.3 + `@uppy/aws-s3` 4.3.2 driven by our endpoints; 64 MiB parts, 4 at a time), `Review` (totals vs the 200 GB quota, warnings per file incl. location/name in header, blockers, Submit with irrevocability confirmation), `NoteForm` (note and links), `ResponsePage` (/responses/:id: mode switch with delete-files confirmation, delete response, submitted view with files and warnings), `Comments` (post/delete, text only), `MyResponsesPage` (/responses).
+- Routes `/responses`, `/responses/:id` and nav item `my-responses` (flag `responses`, permission `observer`); beacon routes and `api/src/lib/usage-pages.ts` updated together.
+- Dependencies (npm, all MIT; `licenses` step passes): `@uppy/core` 4.5.3, `@uppy/aws-s3` 4.3.2, and their `@uppy/utils` 6.2.2, `@uppy/companion-client` 4.5.2, `@uppy/store-default` 4.3.2 (plus transitive packages, all accepted by the check). Uppy 6 was rejected: its aws-s3 plugin signs every S3 request itself (no callbacks for our server-created multipart uploads).
+- Tests: `site/src/responses/responses.test.tsx` (19): license gating, accept/stale version, mode switch confirmation, warnings, submit disabled with blockers and confirmation, comments post/delete (incl. text not HTML, 15-minute window), My responses, new response, S3 callbacks, nav, axe.
+- Verification: `npm --prefix site test` 434 passed; `npm --prefix site run lint:css` ok; `tools/ci.sh` CI OK.
+- Not verified against real S3 (no AWS): the Uppy-to-S3 transfer itself; the callbacks are tested with a stubbed API. T-078 should upload one small file and one multi-part file.

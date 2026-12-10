@@ -381,7 +381,7 @@ and says what to do. It reads the table name from the API stack's
    `authenticated` (they serve the observer, the request owner and, for
    deleting, admins with `requests:moderate`; the responses function decides); and
    `POST /api/responses/{id}/remove` and `POST /api/responses/{id}/analysis/rerun`
-   → `requests:moderate`.
+   → `requests:moderate`. `GET /api/admin/requests/{id}/responses` (a request's responses as metadata, for the admin Requests tab) is under `/api/admin`, so it requires `admin` like the other moderation routes.
    `POST /api/contact` is public and needs no requirement;
 3. adds the user to `admin`, sets their `tokensValidAfter` to now, writes an
    audit entry (actor `bootstrap`) and increments `CONFIG/VERSION`;
