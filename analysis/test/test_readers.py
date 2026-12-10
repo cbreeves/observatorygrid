@@ -112,7 +112,10 @@ class ReaderTest(unittest.TestCase):
             ({"BITPIX": 16, "NAXIS": 2, "NAXIS1": -5, "NAXIS2": 10}, {"unreadable"}),
             ({"BITPIX": 16, "NAXIS": 2, "NAXIS1": 200000, "NAXIS2": 200000}, {"too-large"}),
             ({"BITPIX": 16, "NAXIS": 2, "NAXIS1": 10, "NAXIS2": 10000}, {"truncated"}),
-            ({"BITPIX": 16, "NAXIS": 3, "NAXIS1": 4, "NAXIS2": 4, "NAXIS3": 3}, {"unsupported-layout"}),
+            # Cubes are read since T-098 (planes, or RGB for three): hostile ones still fail before allocating.
+            ({"BITPIX": 16, "NAXIS": 3, "NAXIS1": 100, "NAXIS2": 100, "NAXIS3": 10**6}, {"truncated"}),
+            ({"BITPIX": 16, "NAXIS": 4, "NAXIS1": 4, "NAXIS2": 4, "NAXIS3": 3, "NAXIS4": 2}, {"unsupported-layout"}),
+            ({"BITPIX": 16, "NAXIS": 3, "NAXIS1": 4, "NAXIS2": 4, "NAXIS3": 0}, {"empty"}),
             ({"BITPIX": 16, "NAXIS": 1, "NAXIS1": 16}, {"unsupported-layout"}),
             ({"BITPIX": 16, "NAXIS": 0}, {"unsupported-layout"}),
             ({"BITPIX": 16, "NAXIS": 2, "NAXIS1": 0, "NAXIS2": 4}, {"empty", "unsupported-layout"}),
@@ -133,11 +136,8 @@ class ReaderTest(unittest.TestCase):
         fits.PrimaryHDU(data).writeto(p)
         np.testing.assert_array_equal(self.frame(p).pixels, data[0].astype(np.float32))
 
-    def test_several_images_and_no_image_wait_for_t098(self):
+    def test_no_image_fails_and_a_lone_extension_is_read(self):
         a = self.rng.integers(0, 1000, (8, 8), dtype=np.int16)
-        p = self.dir / "mef.fits"
-        fits.HDUList([fits.PrimaryHDU(a), fits.ImageHDU(a)]).writeto(p)
-        self.assertEqual(self.fail_code(p), "unsupported-layout")
         t = self.dir / "table.fits"
         fits.HDUList([fits.PrimaryHDU(), fits.BinTableHDU.from_columns([fits.Column("x", "E", array=[1.0])])]).writeto(t)
         self.assertEqual(self.fail_code(t), "unsupported-layout")
@@ -158,7 +158,8 @@ class ReaderTest(unittest.TestCase):
             readers.MAX_PIXELS = old
 
     def test_other_formats_are_skipped_with_a_reason(self):
-        for name in ("a.xisf", "b.ser", "c.adv", "d.avi", "e.CR2", "f.dng", "notes.txt", "x.bin", "a.png"):
+        # XISF, SER, ADV, AVI and raw are read since T-098 (test_video_convert); these remain unsupported.
+        for name in ("notes.txt", "x.bin", "a.png", "b.jpg", "c.tif"):
             with self.subTest(name):
                 p = self.dir / name
                 p.write_bytes(b"\0" * 100)

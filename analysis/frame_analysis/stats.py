@@ -84,10 +84,11 @@ def clipped_stats(a: np.ndarray, sigma: float = CLIP_SIGMA, passes: int = 5) -> 
 
 
 def image_stats(pixels: np.ndarray, sample_type: str, saturation: float) -> dict:
+    """Every analyzed frame; PIXELS is (h, w), or (3, h, w) for RGB (statistics over all three planes)."""
     v = finite(pixels)
     return {
-        "width": int(pixels.shape[1]),
-        "height": int(pixels.shape[0]),
+        "width": int(pixels.shape[-1]),
+        "height": int(pixels.shape[-2]),
         "sampleType": sample_type,
         "saturationAdu": float(saturation),
         "median": float(np.median(v)),
@@ -353,9 +354,21 @@ def science_stats(pixels: np.ndarray, saturation: float) -> tuple[dict, StarFiel
     }, field
 
 
-def bias_stats(pixels: np.ndarray) -> dict:
+def bias_stats(pixels: np.ndarray, *, master: bool = False) -> dict:
+    """Noise (sigma-clipped σ), which for a single frame is the read noise; and the fixed pattern: the clipped
+    spread of the row medians and of the column medians. A master's noise is the read noise ÷ √N, so it gives no
+    read-noise estimate (design §3.2)."""
     _, std = clipped_stats(pixels)
-    return {"readNoiseAdu": std}
+    rows = np.nanmedian(pixels, axis=1)
+    cols = np.nanmedian(pixels, axis=0)
+    _, row_pattern = clipped_stats(rows) if rows.size > 1 else (0.0, 0.0)
+    _, col_pattern = clipped_stats(cols) if cols.size > 1 else (0.0, 0.0)
+    return {"readNoiseAdu": None if master else std, "noiseAdu": std,
+            "rowPatternAdu": _finite_or_zero(row_pattern), "columnPatternAdu": _finite_or_zero(col_pattern)}
+
+
+def _finite_or_zero(x: float) -> float:
+    return float(x) if math.isfinite(x) else 0.0
 
 
 def dark_stats(pixels: np.ndarray) -> dict:

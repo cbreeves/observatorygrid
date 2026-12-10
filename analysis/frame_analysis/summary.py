@@ -1,7 +1,9 @@
 # SPDX-License-Identifier: Apache-2.0
 """The response's summary (docs/design/frame-analysis.md §3): counts per type; per target and filter the frames,
 integration (from the header's exposure, and named so), median FWHM, HFR and SNR and the solved fraction; and a
-calibration overview with the darks' signal against exposure. Nothing that could identify the observer's site."""
+calibration overview with the darks' signal against exposure and the masters per type; the counts of stacked lights
+and videos. A stacked light's EXPTIME is often the total of its frames, so stacked lights count as frames of their
+group but not towards its integration. Nothing that could identify the observer's site."""
 from __future__ import annotations
 
 import statistics
@@ -57,7 +59,7 @@ def summarize(rows: list[dict[str, Any]]) -> dict[str, Any]:
     group_rows = []
     for (target, filt), members in sorted(groups.items(), key=lambda kv: (kv[0][0] or "", kv[0][1] or "")):
         exposures = [m["headerHints"]["exposureSeconds"] for m in members
-                     if m["headerHints"] and m["headerHints"]["exposureSeconds"] is not None]
+                     if m["headerHints"] and m["headerHints"]["exposureSeconds"] is not None and not m.get("stack")]
         sci = [m["science"] for m in members]
         group_rows.append({
             "target": target, "filter": filt, "frames": len(members),
@@ -83,9 +85,14 @@ def summarize(rows: list[dict[str, Any]]) -> dict[str, Any]:
             "darkExposuresSecondsFromHeader": sorted({float(r["headerHints"]["exposureSeconds"]) for r in darks
                                                       if r["headerHints"]["exposureSeconds"] is not None}),
             "flatFilters": sorted({f for r in flats if (f := _filter(r))}),
-            "medianReadNoiseAdu": _median([r["bias"]["readNoiseAdu"] for r in analyzed if r["frameType"] == "bias"]),
+            "medianReadNoiseAdu": _median([r["bias"]["readNoiseAdu"] for r in analyzed
+                                           if r["frameType"] == "bias" and r["bias"]]),
             "darkSignal": dark_signal(rows),
+            "masters": {t: sum(1 for r in analyzed if r["frameType"] == t and (r.get("stack") or {}).get("kind")
+                               == "master") for t in ("bias", "dark", "flat", "dark-flat")},
         },
+        "stacked": sum(1 for r in analyzed if (r.get("stack") or {}).get("kind") == "stacked"),
+        "videos": sum(1 for r in analyzed if r.get("video")),
     }
     schema.validate(summary, "summary")
     return summary
