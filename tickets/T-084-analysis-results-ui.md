@@ -2,7 +2,7 @@
 id: T-084
 title: Results table UI for observer and researcher, with credits
 milestone: M11 Frame analysis
-status: todo
+status: done
 depends: [T-082, T-075, T-076]
 size: M
 model: sonnet
@@ -26,8 +26,8 @@ Design: `docs/design/frame-analysis.md` §7. UI rules: `docs/design/ui.md`, `sit
 - Downloads of imagery.
 
 ## Acceptance criteria
-- [ ] Scope 1–4.
-- [ ] `tools/ci.sh` passes.
+- [x] Scope 1–4.
+- [x] `tools/ci.sh` passes.
 
 ## Verify
 ```bash
@@ -36,6 +36,9 @@ tools/ci.sh
 ```
 
 ## Follow-ups
--
+- The admin re-run (`POST …/analysis/rerun`) has no UI; the failed-analysis note says an administrator can run it again.
+- Rows are all loaded client-side (100 per API page, 100 shown at a time); a response with tens of thousands of rows would want server-side sorting.
 
 ## Progress log
+
+- 2026-12-10: Added `site/src/responses/AnalysisResults.tsx` (tabs per frame type, sortable columns, summary row of medians, progress bar and 5 s polling while `analyzing`, reasons for unsolved/unanalyzed rows, flag texts incl. header disagreements, `analysis-failed` explanation, Export CSV, credits) and `analysisTable.ts` (columns per type, sorting, credits, CSV using `ANALYSIS_CSV_COLUMNS`; text starting `= + - @` is prefixed with `'`). Shown on the observer page (`ResponsePage`) and the researcher page (`ResearcherResponsePage`) for analyzing/analyzed/analysis-failed/archived. Siril and FFmpeg credit lines appear only when a row's `conversion` says so. Tests: `site/src/responses/analysis.test.tsx` (8: tabs/rows per type, cursor paging, sorting, progress+polling, failed note, credits, CSV, axe). Verify: `npm --prefix site test` (via check.sh) pass; `tools/ci.sh` CI OK. No deviations.
