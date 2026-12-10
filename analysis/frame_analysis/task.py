@@ -20,7 +20,10 @@ or the execution stopped by moderation) stops at the next unit boundary with exi
 and the next attempt resumes. Logs hold counts and error class names only: never a key, a file name, a header
 value or a coordinate (§6).
 
-`archive` is T-083's; until then it logs that it did nothing and exits 0, so the execution completes.
+`archive` (T-083, frame_analysis.archive): the response, if `analyzed` or `analysis-failed`, becomes one Glacier
+Instant Retrieval object (a tar of its files with the analysis, LICENSE.txt and manifest.json; in zip mode the zip
+copied in place with those beside it), then `archived`, then its originals are deleted. A failure aborts the upload
+and leaves the originals (exit 1); SIGTERM aborts it too (exit 3); Step Functions retries either.
 `check` imports the package and its dependencies and prints their versions (the container smoke test).
 """
 from __future__ import annotations
@@ -101,6 +104,8 @@ class Store(Protocol):
     def put_rows(self, file_id: str, unit: int, rows: list[dict[str, Any]]) -> None: ...
     def progress(self, files: int, files_done: int, rows: int) -> bool: ...
     def finish(self, summary: dict[str, Any], files: int, rows: int) -> bool: ...
+    def archive_file(self, file_id: str, pointer: dict[str, Any]) -> None: ...
+    def archived(self, archive: dict[str, Any]) -> bool: ...
 
 
 def _conditional_failed(err: Exception) -> bool:
@@ -210,6 +215,28 @@ class DynamoStore:
             {":analyzed": "analyzed", ":analyzing": "analyzing", ":at": at,
              ":sum": json.dumps(result, ensure_ascii=False, allow_nan=False, separators=(",", ":")),
              ":p": {"files": files, "filesDone": files, "rows": rows}},
+        )
+
+    def archive_file(self, file_id: str, pointer: dict[str, Any]) -> None:
+        """The file item keeps its metadata and points at its member of the archive (design §4)."""
+        try:
+            self.client.update_item(
+                TableName=self.table,
+                Key={"pk": {"S": req_pk(self.request_id)}, "sk": {"S": f"{file_prefix(self.key)}{file_id}"}},
+                UpdateExpression="SET archive = :a", ConditionExpression="attribute_exists(pk)",
+                ExpressionAttributeValues={":a": self._value(pointer)},
+            )
+        except Exception as err:  # noqa: BLE001 — a file deleted meanwhile (removal) is not an error here
+            if not _conditional_failed(err):
+                raise
+
+    def archived(self, archive: dict[str, Any]) -> bool:
+        at = self.clock()
+        return self._update(
+            "SET #s = :archived, archivedAt = :at, updatedAt = :at, archive = :a",
+            "#s IN (:analyzed, :failed)",
+            {":archived": "archived", ":analyzed": "analyzed", ":failed": "analysis-failed", ":at": at,
+             ":a": archive},
         )
 
 
@@ -378,9 +405,6 @@ def main(argv: list[str] | None = None) -> int:
     args = ap.parse_args(argv)
     if args.command == "check":
         return check()
-    if args.command == "archive":
-        print(json.dumps({"event": "archive", "outcome": "not-implemented"}), flush=True)  # T-083
-        return 0
     request_id, key = _env("REQUEST_ID", ID), _env("RESPONSE_ID", ID)
     bucket, table = _env("OBSERVATIONS_BUCKET"), _env("RESPONSES_TABLE")
     stop = {"requested": False}
@@ -393,6 +417,9 @@ def main(argv: list[str] | None = None) -> int:
     from botocore.config import Config
 
     config = Config(retries={"mode": "standard", "max_attempts": 5})
+    if args.command == "archive":
+        return run_archive(request_id, key, bucket, table, boto3.client("dynamodb", config=config),
+                           boto3.client("s3", config=config), lambda: stop["requested"])
     try:
         with tempfile.TemporaryDirectory(prefix="analyze-", dir=os.environ.get("SCRATCH_DIR") or None) as scratch:
             run = Run(store=DynamoStore(boto3.client("dynamodb", config=config), table, request_id, key),
@@ -401,6 +428,28 @@ def main(argv: list[str] | None = None) -> int:
             return run.analyze()
     except Exception as err:  # noqa: BLE001 — the class name only: messages may hold keys or names (§6)
         print(json.dumps({"event": "analyze", "outcome": "error", "error": type(err).__name__}), flush=True)
+        return 1
+
+
+def run_archive(request_id: str, key: str, bucket: str, table: str, dynamodb: Any, s3: Any,
+                stopping: Callable[[], bool], log: Callable[[dict[str, Any]], None] | None = None) -> int:
+    """The archive command: exit 0 when archived (or nothing to do), 3 when interrupted, 1 on failure (the upload
+    aborted, the originals untouched)."""
+    from . import archive
+
+    emit = log or (lambda event: print(json.dumps(event), flush=True))
+    archiver = archive.Archiver(store=DynamoStore(dynamodb, table, request_id, key), s3=s3, bucket=bucket,
+                                request_id=request_id, key=key, clock=now_iso, stopping=stopping, log=emit)
+    try:
+        return archiver.run()
+    except archive.Interrupted:
+        emit({"event": "archive", "outcome": "interrupted"})
+        return EXIT_INTERRUPTED
+    except archive.ArchiveError as err:
+        emit({"event": "archive", "outcome": "error", "error": str(err)})
+        return 1
+    except Exception as err:  # noqa: BLE001 — the class name only: messages may hold keys or names (§6)
+        emit({"event": "archive", "outcome": "error", "error": type(err).__name__})
         return 1
 
 

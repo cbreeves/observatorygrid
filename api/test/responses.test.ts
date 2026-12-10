@@ -13,7 +13,7 @@ import { setUsageWriter } from '../src/lib/usage.ts';
 import { api } from '../src/lib/middleware.ts';
 import { partLength, responsesRoutes, UNNAMED_RESEARCHER, type ResponsesDeps } from '../src/handlers/responses.ts';
 import { OBSERVATION_LICENSE } from '../../shared/legal/observationLicense.ts';
-import { OBSERVER_QUOTA_BYTES, PART_BYTES, RESPONSE_QUOTA_BYTES, SINGLE_PUT_MAX_BYTES } from '../../shared/responses/index.ts';
+import { ARCHIVE_OBJECT_NAMES, OBSERVER_QUOTA_BYTES, PART_BYTES, RESPONSE_QUOTA_BYTES, SINGLE_PUT_MAX_BYTES } from '../../shared/responses/index.ts';
 
 const OWNER = '0f1e2d3c-aaaa-4bbb-8ccc-111111111111';
 const RIVAL = '9a8b7c6d-dddd-4eee-8fff-222222222222';
@@ -911,6 +911,30 @@ test('moderation: requests:moderate removes a response\'s files with a reason, a
   const seen = await call('GET /api/responses/{id}', { id }, undefined, asOwner);
   assert.equal((seen.body.response as Item).status, 'removed');
   assert.deepEqual(seen.body.files, []);
+});
+
+test('moderation of an archived response deletes the archive and its side files (T-083); other responses keep theirs', async () => {
+  const id = await submitted();
+  const other = await submitted(asObs);
+  const [requestId, key] = id.split('.');
+  const [otherReq, otherKey] = other.split('.');
+  // As the archive task leaves it: the original gone, the tar (or a zip's side files) under the response's prefix.
+  const original = [...s3.objects.keys()].find((k) => k.startsWith(`responses/${requestId}/${key}/`))!;
+  s3.objects.delete(original);
+  for (const name of ARCHIVE_OBJECT_NAMES) {
+    s3.put(`responses/${requestId}/${key}/${name}`, 10);
+    s3.put(`responses/${otherReq}/${otherKey}/${name}`, 10);
+  }
+  const item = responseItem(id)!;
+  item.status = 'archived';
+  const r = await call('POST /api/responses/{id}/remove', { id }, { reason: 'Not observations' }, asAdmin);
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  assert.equal(r.body.deletedFiles, 1);
+  assert.deepEqual([...s3.objects.keys()].filter((k) => k.startsWith(`responses/${requestId}/${key}/`)), []);
+  assert.equal([...s3.objects.keys()].filter((k) => k.startsWith(`responses/${otherReq}/${otherKey}/`)).length, ARCHIVE_OBJECT_NAMES.length + 1);
+  // Deleted by key: nothing listed or read.
+  assert.equal(s3.calls.filter((c) => c.name === 'ListObjectsV2Command' || c.name === 'GetObjectCommand').length, 0);
+  assert.equal(responseItem(id)!.status, 'removed');
 });
 
 test('moderation list: requests:moderate sees submitted and removed responses as metadata only; others are refused', async () => {

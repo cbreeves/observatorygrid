@@ -428,7 +428,7 @@ Resources:
 
   # Same image, different command (section 6): 2 vCPU, 8 GB, 50 GiB ephemeral storage, x86_64
   # (ASTAP's amd64 build, T-079). The commands are programs on the image's PATH (analysis/Dockerfile):
-  # `analyze` runs frame_analysis.task (T-082), `archive` is T-083's.
+  # `analyze` runs frame_analysis.task (T-082), `archive` frame_analysis.archive (T-083).
   AnalyzeTaskDefinition:
     Type: AWS::ECS::TaskDefinition
     Properties:

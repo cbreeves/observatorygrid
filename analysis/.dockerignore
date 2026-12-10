@@ -6,3 +6,4 @@
 !requirements.txt
 !frame_analysis/*.py
 !frame_analysis/analysis.schema.json
+!frame_analysis/licenses/observation-license-*.txt

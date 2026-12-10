@@ -12,7 +12,8 @@ unprivileged user:
      pattern;
   4. ffmpeg decodes AVI (8-bit Y800 and 24-bit BGR) to raw frames on a pipe, pixel-exact;
   5. the task commands (T-082): frame_analysis and its dependencies import in the image's venv, `analyze`
-     refuses to start without its environment, `archive` is T-083's placeholder.
+     and `archive` refuse to start without their environment, and the archive's license texts are in the image
+     (T-083).
 
 Usage: smoke.py [--image IMAGE] [--keep] [--only solve|xisf|raw|avi|task]...
 """
@@ -293,7 +294,8 @@ def check_avi(c: Container) -> str:
 
 # ---------------------------------------------------------------------------------------------------
 # 5. The task commands (T-082): the package and its dependencies import in the image, `analyze` refuses to run
-# without its environment (it never reaches AWS here: --network none), `archive` is T-083's placeholder.
+# without its environment (it never reaches AWS here: --network none), nor does `archive` (T-083), whose
+# LICENSE.txt text must be in the image with the package.
 
 
 def check_task(c: Container) -> str:
@@ -305,8 +307,16 @@ def check_task(c: Container) -> str:
     if proc.returncode == 0 or "REQUEST_ID is missing" not in proc.stderr:
         raise _fail("analyze without REQUEST_ID should refuse to start", proc)
     proc = c.run("archive", timeout=120)
-    if proc.returncode != 0 or "not-implemented" not in proc.stdout:
-        raise _fail("archive should be the T-083 placeholder", proc)
+    if proc.returncode == 0 or "REQUEST_ID is missing" not in proc.stderr:
+        raise _fail("archive without REQUEST_ID should refuse to start", proc)
+    proc = c.run("/opt/venv/bin/python", "-I", "-B", "-c",
+                 "import json\nfrom frame_analysis import archive\n"
+                 "names = sorted(p.name for p in archive.LICENSES.glob('observation-license-*.txt'))\n"
+                 "text = archive.license_text({'version': names[-1][len('observation-license-'):-4]})\n"
+                 "print(json.dumps({'licenses': len(names), 'ok': 'Observation License' in text}))",
+                 timeout=120)
+    if proc.returncode != 0 or '"ok": true' not in proc.stdout:
+        raise _fail("the archive's license texts are missing from the image", proc)
     return f"python {versions['python']}, numpy {versions['numpy']}, astropy {versions['astropy']}, boto3 {versions['boto3']}"
 
 

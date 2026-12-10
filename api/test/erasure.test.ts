@@ -881,6 +881,19 @@ test('responses: a researcher\'s requests take their responses with them, before
   assert.ok(!w.objects.has('responses/r1/o1/flat/R/f3-flat.fits'));
 });
 
+test('responses: archives (T-083) go with the researcher\'s responses; a submitted response the observer erases keeps its archive', async () => {
+  const w = new World();
+  for (const name of ['archive.tar', 'analysis.csv', 'analysis.json', 'LICENSE.txt', 'manifest.json']) {
+    w.objects.add(`responses/r1/o1/${name}`);
+    w.objects.add(`responses/r2/s1/${name}`);
+  }
+  await eraseUser(USER, w.deps());
+  assert.deepEqual([...w.objects].filter((k) => k.startsWith('responses/r1/o1/')), []);
+  assert.equal([...w.objects].filter((k) => k.startsWith('responses/r2/s1/')).length, 6);
+  // Deleted by key, as every other object: only deletes and aborts reached S3.
+  assert.ok(w.calls.filter((c) => c.store === 's3').every((c) => c.cmd instanceof DeleteObjectCommand || c.cmd instanceof AbortMultipartUploadCommand));
+});
+
 test('responses: a failure after a file is deleted never releases the observer\'s quota twice', async () => {
   const w = new World();
   // Fail on the counter update of OTHER's quota, after the file item was deleted.
