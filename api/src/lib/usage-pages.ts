@@ -23,6 +23,7 @@ export const USAGE_PAGES: readonly UsagePage[] = [
   { pattern: '/terms' },
   { pattern: '/privacy' },
   { pattern: '/privacy/researchers' },
+  { pattern: '/legal/observation-license' },
   { pattern: '/blog' },
   { pattern: '/blog/:slug', publicContent: true },
   { pattern: '/guides/establishing-the-static-foundation' },

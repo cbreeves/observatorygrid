@@ -17,6 +17,7 @@ import PostPage from './components/PostPage';
 import Privacy from './legal/Privacy';
 import ResearcherPrivacy from './legal/ResearcherPrivacy';
 import Terms from './legal/Terms';
+import ObservationLicensePage from './legal/ObservationLicensePage';
 import ContactPage from './pages/Contact';
 import Landing from './pages/Landing';
 import Profile from './pages/Profile';
@@ -191,6 +192,7 @@ export default function App() {
         <Route path="/help" element={<HelpRoute><HelpCenter /></HelpRoute>} />
         <Route path="/help/:id" element={<HelpRoute><HelpArticlePage /></HelpRoute>} />
         <Route path="/terms" element={<AppPage><Terms /></AppPage>} />
+        <Route path="/legal/observation-license" element={<AppPage><ObservationLicensePage /></AppPage>} />
         <Route path="/privacy" element={<AppPage><Privacy /></AppPage>} />
         <Route path="/privacy/researchers" element={<AppPage><ResearcherPrivacy /></AppPage>} />
         <Route path="/blog" element={<Navigate to={`/blog/${posts[0].slug}`} replace />} />

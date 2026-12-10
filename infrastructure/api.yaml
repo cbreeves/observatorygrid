@@ -2024,9 +2024,10 @@ Resources:
                   StringEquals:
                     kms:ViaService: !Sub dynamodb.${AWS::Region}.amazonaws.com
 
-  # The analysis-ready email (docs/design/frame-analysis.md section 7; T-082): invoked by the
-  # analysis stack's state machine once a response's analysis has finished. Reads the response and
-  # claims its one email (analysisNotifiedAt), reads the request's owner and their address, sends.
+  # The analysis-ready step (docs/design/frame-analysis.md sections 3.5 and 7; T-082, T-100): invoked
+  # by the analysis stack's state machine once a response's analysis has finished. Reads the response,
+  # its analysis rows (Query on its REQ# partition) and the request; stores the request-fit report
+  # (analysisReport); claims the one email (analysisNotifiedAt), reads the owner's address, sends.
   AnalysisReadyRole:
     Type: AWS::IAM::Role
     Properties:
@@ -2048,10 +2049,11 @@ Resources:
                 Effect: Allow
                 Action: [logs:CreateLogStream, logs:PutLogEvents]
                 Resource: !Sub ${AnalysisReadyLogGroup.Arn}:*
-              # The response item (REQ#<id>): read it, set or remove analysisNotifiedAt. Nothing else.
+              # The response item (REQ#<id>): read it, set analysisReport, set or remove
+              # analysisNotifiedAt; Query reads its ANALYSIS# rows in the same partition. No index.
               - Sid: Responses
                 Effect: Allow
-                Action: [dynamodb:GetItem, dynamodb:UpdateItem]
+                Action: [dynamodb:GetItem, dynamodb:UpdateItem, dynamodb:Query]
                 Resource: !GetAtt ResponsesTable.Arn
                 Condition:
                   ForAllValues:StringLike:
@@ -2684,13 +2686,14 @@ Resources:
   AnalysisReadyFunction:
     Type: AWS::Lambda::Function
     Properties:
-      Description: Emails the request's owner once a response's frame analysis is ready (link only)
+      Description: Stores a response's request-fit report and emails the request's owner once its frame analysis is ready (link only)
       Runtime: nodejs24.x
       Architectures: [arm64]
       Handler: index.handler
       Code: ../api/dist/analysis-ready
-      MemorySize: 256
-      Timeout: 30
+      # Reads every analysis row of the response (one per frame) to build the report.
+      MemorySize: 512
+      Timeout: 50
       Role: !GetAtt AnalysisReadyRole.Arn
       LoggingConfig:
         LogGroup: !Ref AnalysisReadyLogGroup

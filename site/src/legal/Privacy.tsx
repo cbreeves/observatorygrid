@@ -82,6 +82,23 @@ export default function Privacy() {
                 commitments.
               </td>
             </tr>
+            <tr>
+              <td>
+                <strong>Responses to science requests</strong>, if you submit them
+              </td>
+              <td>You</td>
+              <td>
+                Your files, their names and sizes, details read from their headers (date, exposure, filter and frame
+                type; for location and observer name we only note whether they are present), your notes and comments,
+                and a record of the license you accepted. We also measure your frames (for example star sharpness,
+                signal-to-noise and where the telescope pointed) and show the results with your response. The
+                researcher who published the request sees all of these and can obtain copies of your files; note that{' '}
+                <strong>file headers may contain your exact site location and name</strong>, which we don&rsquo;t
+                remove. Files are kept for one year after the request closes. If you delete your account, files you
+                submitted stay available to the researcher under the license you granted, with your name removed from
+                our records of them; responses you hadn&rsquo;t submitted are deleted.
+              </td>
+            </tr>
             {researcherNoticeInEffect && (
               <tr>
                 <td>Researcher application, if you apply to become a researcher</td>
@@ -129,6 +146,10 @@ export default function Privacy() {
         <li>
           with <strong>Amazon Web Services</strong>, which hosts ObservatoryGrid, stores its data, and sends its
           email in the United States, under its data processing terms;
+        </li>
+        <li>
+          with the <strong>researcher who published a request</strong> you respond to, as described under
+          &ldquo;Responses to science requests&rdquo; above;
         </li>
         <li>
           with <strong>Google, Meta (Facebook), or Apple</strong>, only if you choose to sign in with them, as part

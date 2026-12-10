@@ -126,10 +126,10 @@ test('notes, comments and links', () => {
   assert.equal(validateLinks(Array(11).fill({ url: 'https://a' })).ok, false);
 });
 
-test('the Observation License module carries version, date and the §9.1 text, marked draft', () => {
+test('the Observation License module carries version, date and the §9.1 text, approved (T-069, T-077)', () => {
   assert.equal(version, '2026-12-09');
-  assert.equal(OBSERVATION_LICENSE.effective, '2026-12-09');
-  assert.equal(OBSERVATION_LICENSE.draft, true);
+  assert.equal(OBSERVATION_LICENSE.effective, '2026-12-10');
+  assert.equal(OBSERVATION_LICENSE.draft, false);
   assert.ok(text.startsWith('Observation License'));
   for (const s of ['non-commercial purposes only', 'File headers.', 'No warranty.', 'one year after the request closes']) assert.ok(text.includes(s), s);
   assert.ok(!text.includes('**'));

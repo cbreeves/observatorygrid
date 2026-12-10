@@ -3,15 +3,15 @@
 // each archive's LICENSE.txt, and recorded by version on every response. Changing the text bumps the version;
 // existing responses keep theirs.
 //
-// DRAFT: this is the draft text from the design document, pending approval in T-069. T-077 replaces it with the
-// approved text (and sets `draft` to false).
+// Approved by the human in T-069 (text unchanged from the design document's draft, so the version is unchanged);
+// applied in T-077.
 
 export interface ObservationLicense {
   /** Recorded on each response's license; the API refuses any other version. */
   version: string;
   /** ISO date the text takes effect. */
   effective: string;
-  /** True until the text is approved (T-069, T-077). */
+  /** True until the text is approved (T-069); the approved text is final. */
   draft: boolean;
   /** Plain text; paragraphs separated by blank lines. */
   text: string;
@@ -19,8 +19,8 @@ export interface ObservationLicense {
 
 export const OBSERVATION_LICENSE: ObservationLicense = {
   version: '2026-12-09',
-  effective: '2026-12-09',
-  draft: true,
+  effective: '2026-12-10',
+  draft: false,
   text: `Observation License
 
 This license applies to the images, calibration frames, video, timing data and other files you ("the Observer") submit in a response to a science request on ObservatoryGrid ("the Observations"). You keep the copyright and all other rights in your Observations, and you may use them in any way you like.
