@@ -2,7 +2,7 @@
 id: T-081
 title: Analysis infrastructure: private VPC and endpoints, ECR, ECS, task roles, state machine, deploy steps
 milestone: M11 Frame analysis
-status: todo
+status: blocked
 depends: [T-071]
 size: L
 model: opus
@@ -28,8 +28,8 @@ Design: `docs/design/frame-analysis.md` §2 decision 5 (private subnets, endpoin
 - The task code (T-080, T-082, T-083).
 
 ## Acceptance criteria
-- [ ] Scope 1–6; cfn-lint passes; `deploy.py lint` and `--dry-run` pass.
-- [ ] `tools/ci.sh` passes.
+- [ ] Scope 1–6; cfn-lint passes; `deploy.py lint` and `--dry-run` pass. (All but one permission: the execution role cannot pull the image without `ecr:GetAuthorizationToken`, see the log. cfn-lint, `lint` and `--dry-run` pass.)
+- [x] `tools/ci.sh` passes.
 
 ## Verify
 ```bash
@@ -38,6 +38,71 @@ tools/ci.sh
 ```
 
 ## Follow-ups
--
+- Once the `ecr:GetAuthorizationToken` exception is approved (log below): add it to `ExecutionRole` and the `EcrApiEndpoint` policy with a "why" comment, change `test_get_authorization_token_waits_for_a_named_exception` to allow exactly that statement, and remove the README's "blocked" paragraph.
+- The analysis image needs an entrypoint that takes the task name (`analyze` / `archive`) as its command and reads `REQUEST_ID`, `RESPONSE_ID`, `OBSERVATIONS_BUCKET`, `RESPONSES_TABLE` from the environment (T-080/T-082/T-083).
+- T-082: moderation removal stops the execution (§8), so `ResponsesFunction` (or the requests function) will need `states:StopExecution` on `execution:observatorygrid-analysis:*`; the admin re-run needs `StartExecution` with a new name.
+- Read-only root filesystem for the tasks (Checkov CKV_AWS_336 doesn't flag it today): needs `VOLUME /work /home/analysis /tmp` in `analysis/Dockerfile` so Fargate's bind mounts carry the image's ownership.
+- ARM64 tasks (Graviton, cheaper) once ASTAP's aarch64 CLI is proven (T-079 follow-up).
+- VPC flow logs for the analysis VPC (with T-053's logging review).
 
 ## Progress log
+
+### 2026-12-10 — partial; blocked on a `*`-resource permission (CLAUDE.md rule 3)
+The earlier run had left no changes; started from the ticket.
+
+**Done**
+- `infrastructure/analysis.yaml` (new):
+  - **Network.** VPC (`VpcCidr`, default `10.80.0.0/16`, DNS support and hostnames on), two private subnets, one route table (no internet, NAT or egress-only gateway, no `Route`).
+  - **Endpoints.** S3 and DynamoDB gateway endpoints; `ecr.api`, `ecr.dkr` and `logs` interface endpoints in `PrivateSubnetA` only, with private DNS. Each endpoint policy names its principal (task or execution role) and only the repository, the log group, `<bucket>/responses/*` or `ResponsesTable`. The S3 endpoint also allows `s3:GetObject` on `prod-<region>-starport-layer-bucket/*`, for any principal, because ECR serves image layers from there through URLs it presigns itself.
+  - **Security groups.** `TaskSecurityGroup` has no inbound rule and allows TCP 443 out only to the S3 and DynamoDB prefix lists and to `EndpointSecurityGroup`. `EndpointSecurityGroup` accepts 443 from the tasks and has a loopback placeholder instead of the default allow-all egress.
+  - **ECR.** Repository `observatorygrid-analysis`: immutable tags, scan on push, KMS (AWS-managed key), lifecycle keeps 5 images.
+  - **ECS.** Cluster with `FARGATE` and `FARGATE_SPOT`. Task definitions `analyze` and `archive`: same image, command `analyze` or `archive`, X86_64 (T-079), 2048 CPU units / 8192 MB, 50 GiB, user 10001. Log group with 30-day retention.
+  - **Roles.** `ExecutionRole`: repository pull and log writes. `TaskRole` (§6): S3 Get/Put/Delete and multipart on `responses/*`; the observations key via S3 for this bucket; `UpdateItem`/`PutItem`/`Query` on `ResponsesTable` with `LeadingKeys REQ#*`; the data key via DynamoDB. `StateMachineRole`: `RunTask` on the two families in this cluster, `DescribeTasks`/`StopTask` on its tasks, `PassRole` to `ecs-tasks`, the managed `StepFunctionsGetEventsForECSTaskRule`, and `UpdateItem` in `REQ#` partitions.
+  - **State machine** `observatorygrid-analysis` (standard):
+    - Analyze runs on Spot, is retried once on Spot, then runs once on demand (each try limited to 6 h). After a timeout it is not tried again.
+    - On failure, `MarkAnalysisFailed` sets `status = analysis-failed`, only from `submitted`/`analyzing`. Archive runs either way, with the same Spot-then-on-demand pattern.
+    - The execution ends failed if analysis or archive failed.
+  - **Alarm.** `FailedExecutionsAlarm` (failed + timed out + aborted) notifies `OperatorTopic`.
+  - **Outputs.** `StateMachineArn` (exported) and `RepositoryUri`.
+- `infrastructure/api.yaml`:
+  - Exports for the analysis stack: observations bucket, observations key ARN, `ResponsesTable` ARN and name, data key ARN.
+  - Parameter `AnalysisStateMachineArn` (default empty; pattern pinned to `stateMachine:observatorygrid-analysis`) and the conditional policy `ResponsesStartAnalysis`, which allows `states:StartExecution` on that ARN only.
+  - `ANALYSIS_STATE_MACHINE_ARN` in `ResponsesFunction`'s environment.
+- `infrastructure/deploy.py`:
+  - `analysis` looks up the S3/DynamoDB managed prefix lists (read-only). It passes `ImageTag=<git SHA>` when that image is in ECR, or `--image-tag` (which must exist). `--operator-email` subscribes an address to the alarm topic. It deploys with `CAPABILITY_IAM` and prints `ANALYSIS_REVIEW_CHECKS` with `--review`/`--dry-run`.
+  - `analysis-image` refuses while `analysis/` has uncommitted changes and skips a tag that is already pushed. Otherwise it runs `docker build --platform linux/amd64`, then `get-login-password | docker login --password-stdin` (the password is never printed), then `docker push <uri>:<sha>`. `--review` builds without pushing.
+  - `api` passes `AnalysisStateMachineArn` once the analysis stack exists.
+  - `infrastructure/README.md`: the table row, both options, the api-step paragraph and review item, and the new section "8. Frame analysis" (deploy order, contents, review checks, the blocker).
+- Tests:
+  - `tests/python/test_analysis_template.py` (21): no `*` in any Allow; only the layer-bucket statement is open to any principal; no internet route; no inbound rule on the tasks; egress limited to 443 and the endpoints; endpoint placement and policies; roles limited to `responses/*` and `REQ#`; ECR and task settings; the state machine graph; the alarm; the API's single `StartExecution` and the import/export match.
+  - `tests/python/test_deploy_analysis.py` (14): commands, modes and README.
+  - `test_deploy_api_review.py` now also requires `ResponsesStartAnalysis`.
+
+**Deviations**
+- **Operator topic.** The ticket says to alarm "the existing operator topic", but no SNS topic exists in any template. `analysis.yaml` creates `observatorygrid-operator` with an optional email subscription (`OperatorEmail`, `deploy.py analysis --operator-email`). It is not KMS-encrypted (inline Checkov skip CKV_AWS_26 with its reason): CloudWatch alarms can't publish to a topic under the AWS-managed SNS key.
+- **Container Insights** off (inline skip CKV_AWS_65 with its reason: cost per batch task).
+- **No execution logging or X-Ray** on the state machine: both need actions on `*`.
+- **Retries.** Read "retried twice (on interruption, once more on-demand)" as: one retry on Spot, then one try on demand.
+- **Cross-stack wiring.** The API stack gets the state machine ARN as a parameter that `deploy.py` fills in, not through `!ImportValue`, so the two stacks don't import from each other. Deploy order: `api` → `analysis` → `analysis-image` → `analysis` → `api`.
+
+**Verification**
+- `python3 infrastructure/deploy.py lint`: OK.
+- `deploy.py analysis analysis-image --dry-run`: OK. It ran with a nonexistent profile and `AWS_CONFIG_FILE=/dev/null`, so the read-only lookups failed to placeholders and nothing reached AWS.
+- `tools/check.sh`: OK.
+- `tools/ci.sh`: **CI OK** (200 Python tests, cfn-lint, Checkov 300 passed / 0 failed, licenses).
+
+**Blocker (human)**
+
+ECS can't pull the image from the private repository without `ecr:GetAuthorizationToken`, and IAM supports only `Resource: '*'` for that action. Rule 3 allows a `*` resource only when a design document names the exception, and none does, so the template doesn't grant it. As committed, tasks fail at image pull. To unblock:
+1. If you approve, add to `docs/design/frame-analysis.md` §6, and to CLAUDE.md rule 3's list of exceptions: "`ecr:GetAuthorizationToken` on `*` for the analysis `ExecutionRole` (the action has no resource-level permissions; needed to pull from the private ECR repository), and the same action in the `ecr.api` endpoint policy, principal `ExecutionRole`."
+2. Set this ticket back to `todo`. The next run adds:
+   ```yaml
+   # ecr:GetAuthorizationToken has no resource-level permissions (docs/design/frame-analysis.md §6 exception).
+   - Sid: EcrAuthToken
+     Effect: Allow
+     Action: ecr:GetAuthorizationToken
+     Resource: '*'
+   ```
+   to `ExecutionRole` and to `EcrApiEndpoint`'s policy (with `Principal: {AWS: !GetAtt ExecutionRole.Arn}`), and updates the test that requires its absence.
+
+Nothing was deployed. No `aws` command reached the account.

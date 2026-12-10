@@ -19,10 +19,13 @@ Steps (run in the order given):
     api           test, build, package, and deploy the API
     authz-bootstrap  make --admin-email the first admin (idempotent; lockout recovery)
     authz-uses    recount each permission's uses (idempotent back-fill; authz-bootstrap runs it too)
+    analysis      frame-analysis stack: private VPC, endpoints, ECR, ECS, state machine
+    analysis-image  build the analysis image (analysis/) and push it to ECR, tagged with the git SHA
     foundation    certificate hosting site
     app           email identity artifacts api hosting site
 
-Only the Python standard library is used; the AWS CLI must be on PATH.
+Only the Python standard library is used; the AWS CLI must be on PATH (and Docker
+for analysis-image).
 """
 from __future__ import annotations
 
@@ -55,6 +58,7 @@ STACKS = {
     "identity": "observatorygrid-identity",
     "artifacts": "observatorygrid-artifacts",
     "api": "observatorygrid-api",
+    "analysis": "observatorygrid-analysis",
 }
 
 PROVIDER_SECRETS = {
@@ -87,6 +91,31 @@ API_REVIEW_CHECKS = [
     "no '*' action or resource; S3 only on <bucket>/responses/* (ListBucket by prefix responses/)",
     "ResponsesFunction, ObservationInspectFunction, ResponsesSweepFunction are placeholders; no new API "
     "route; ResponsesSweepSchedule runs daily at 00:45 UTC",
+    # Frame analysis (T-081, docs/design/frame-analysis.md §6).
+    "ResponsesStartAnalysis appears only once the analysis stack exists: states:StartExecution on the "
+    "observatorygrid-analysis state machine only; the five new exports (observatorygrid-observations-bucket, "
+    "-observations-key-arn, -responses-table-arn, -responses-table-name, -data-key-arn) are Adds",
+]
+
+# What the human checks in the analysis step's change set (README "8. Frame analysis").
+# Printed by `analysis --review` and `analysis --dry-run`.
+ANALYSIS_REVIEW_CHECKS = [
+    "Vpc has no InternetGateway, NatGateway, EgressOnlyInternetGateway or Route resource: the route table "
+    "holds only the local route and the S3 and DynamoDB gateway endpoints",
+    "TaskSecurityGroup has no inbound rule; its outbound rules are TCP 443 to the S3 and DynamoDB prefix "
+    "lists and to EndpointSecurityGroup only",
+    "the ecr.api, ecr.dkr and logs interface endpoints are in PrivateSubnetA only, with private DNS; every "
+    "endpoint policy names only the repository, the log group, <bucket>/responses/*, ResponsesTable (and "
+    "the regional ECR layer bucket)",
+    "Repository observatorygrid-analysis: IMMUTABLE tags, scan on push, lifecycle keeps 5 images",
+    "ExecutionRole, TaskRole and StateMachineRole have no '*' action or resource; TaskRole reaches S3 only "
+    "on <bucket>/responses/* and ResponsesTable only in REQ# partitions",
+    "AnalyzeTaskDefinition and ArchiveTaskDefinition: X86_64, 2 vCPU, 8 GB, 50 GiB ephemeral, image tag "
+    "is the commit you pushed with analysis-image (':unset' before the first push)",
+    "StateMachine observatorygrid-analysis: Spot, retried once on Spot then on demand, 6 h per task, "
+    "analysis failure marks the response analysis-failed and still archives",
+    "FailedExecutionsAlarm notifies OperatorTopic (observatorygrid-operator); with --operator-email, confirm "
+    "the subscription from the email SNS sends",
 ]
 
 BOOTSTRAP_ACTOR = "bootstrap"
@@ -514,10 +543,100 @@ class Deployer:
             params.append(f"InboxNotifyAddress={self.args.inbox_notify_address}")
         if self.args.inbox_reply_to is not None:
             params.append(f"InboxReplyTo={self.args.inbox_reply_to}")
+        # Frame analysis (docs/design/frame-analysis.md §6): ResponsesFunction may start this state
+        # machine once the analysis stack exists; until then the parameter keeps its value (empty).
+        state_machine = self.output("analysis", "StateMachineArn", required=False)
+        if state_machine:
+            params.append(f"AnalysisStateMachineArn={state_machine}")
+        else:
+            print("Analysis stack not found: AnalysisStateMachineArn is left unchanged.")
         self.deploy("api", ROOT / "api" / "dist" / "api.packaged.yaml", params or None,
                     capabilities=["CAPABILITY_IAM"], s3_bucket=bucket)
         if self.preview:
             self.print_checks("api", API_REVIEW_CHECKS)
+
+    # -- frame analysis ------------------------------------------------
+
+    def prefix_list(self, service: str) -> str:
+        """The region's AWS-managed prefix list id for a gateway-endpoint service (read-only lookup)."""
+        name = f"com.amazonaws.{REGION}.{service}"
+        value = self.query(["aws", "ec2", "describe-managed-prefix-lists", "--region", REGION,
+                            "--filters", f"Name=prefix-list-name,Values={name}",
+                            "--query", "PrefixLists[0].PrefixListId", "--output", "text"])
+        if not value or not value.startswith("pl-"):
+            if self.preview:
+                return f"<prefix list {name}>"
+            raise DeployError(f"no managed prefix list {name}; check the profile and region")
+        return value
+
+    def image_exists(self, tag: str) -> bool:
+        """Whether the repository holds an image with this tag (read-only lookup)."""
+        return self.query(["aws", "ecr", "describe-images", "--region", REGION,
+                           "--repository-name", ANALYSIS_REPOSITORY, "--image-ids", f"imageTag={tag}",
+                           "--query", "imageDetails[0].imageDigest", "--output", "text"]) is not None
+
+    def step_analysis(self) -> None:
+        self.heading("Frame analysis")
+        params = [f"S3PrefixListId={self.prefix_list('s3')}",
+                  f"DynamoDbPrefixListId={self.prefix_list('dynamodb')}"]
+        tag = self.args.image_tag or git_head()
+        if self.image_exists(tag):
+            params.append(f"ImageTag={tag}")
+        elif self.args.image_tag:
+            raise DeployError(f"{ANALYSIS_REPOSITORY} has no image {tag}; run analysis-image first")
+        else:
+            # The first deploy creates the repository; analysis-image then pushes, and this step runs again.
+            print(f"No image {tag[:12]} in {ANALYSIS_REPOSITORY}: ImageTag is left unchanged "
+                  "(':unset' on the first deploy). Run analysis-image, then analysis again.")
+        if self.args.operator_email is not None:
+            params.append(f"OperatorEmail={self.args.operator_email}")
+        self.deploy("analysis", INFRA / "analysis.yaml", params, capabilities=["CAPABILITY_IAM"])
+        if self.preview:
+            self.print_checks("analysis", ANALYSIS_REVIEW_CHECKS)
+
+    def step_analysis_image(self) -> None:
+        self.heading("Frame-analysis image")
+        if not shutil.which("docker"):
+            raise DeployError("docker is not on PATH")
+        # Tags are immutable and name the commit, so the image must be built from that commit.
+        dirty = subprocess.run(["git", "status", "--porcelain", "--", "analysis/"], cwd=ROOT,
+                               capture_output=True, text=True, check=True).stdout.strip()
+        if dirty:
+            if not self.args.dry_run:
+                raise DeployError("analysis/ has uncommitted changes; commit them first (the tag is the git SHA)")
+            print("WARNING: analysis/ has uncommitted changes; a real run refuses.")
+        tag = git_head()
+        uri = self.output("analysis", "RepositoryUri")
+        image = f"{uri}:{tag}"
+        if not self.preview and self.image_exists(tag):
+            print(f"{image} is already in the repository (tags are immutable): nothing to push.")
+            return
+        self.run(["docker", "build", "--platform", "linux/amd64", "--tag", image, "analysis/"])
+        if self.args.review:
+            print("\n(review: built locally, not pushed)")
+            return
+        registry = uri.split("/", 1)[0]
+        self.docker_login(registry)
+        self.run(["docker", "push", image])
+        if not self.args.dry_run:
+            print(f"\nPushed {image}. Run `deploy.py analysis` to use it.")
+
+    def docker_login(self, registry: str) -> None:
+        """`aws ecr get-login-password | docker login --password-stdin`, without printing the password."""
+        get = ["aws", "ecr", "get-login-password", "--region", REGION]
+        login = ["docker", "login", "--username", "AWS", "--password-stdin", registry]
+        print(f"\n$ {shlex.join(get)} | {shlex.join(login)}", flush=True)
+        if self.args.dry_run:
+            print("  (dry run: not executed)")
+            return
+        password = subprocess.run(get, cwd=ROOT, env=self.env, capture_output=True, text=True)
+        if password.returncode != 0:
+            raise DeployError(f"get-login-password failed: {password.stderr.strip()}")
+        result = subprocess.run(login, cwd=ROOT, env=self.env, input=password.stdout,
+                                capture_output=True, text=True)
+        if result.returncode != 0:
+            raise DeployError(f"docker login failed: {result.stderr.strip()}")
+        print("  logged in")
 
     def print_checks(self, step: str, checks: list[str]) -> None:
         """What to look for in the change set before executing it (README lists the same)."""
@@ -710,6 +829,15 @@ class Deployer:
         self.backfill_uses(self.output("api", "AuthzTableName"))
 
 
+ANALYSIS_REPOSITORY = "observatorygrid-analysis"
+
+
+def git_head() -> str:
+    """The checked-out commit (the analysis image's tag)."""
+    return subprocess.run(["git", "rev-parse", "HEAD"], cwd=ROOT, capture_output=True, text=True,
+                          check=True).stdout.strip()
+
+
 def researcher_notice_version() -> str:
     """The Researcher Privacy Notice version the site ships (site/src/legal/researcherNotice.ts)."""
     source = (ROOT / "site" / "src" / "legal" / "researcherNotice.ts").read_text()
@@ -726,8 +854,15 @@ def email_or_empty(value: str) -> str:
     raise argparse.ArgumentTypeError(f"not an email address: {value!r}")
 
 
+def git_sha(value: str) -> str:
+    """A full git SHA (the analysis image's tag)."""
+    if re.fullmatch(r"[0-9a-f]{40}", value):
+        return value
+    raise argparse.ArgumentTypeError(f"not a full git SHA: {value!r}")
+
+
 STEP_NAMES = ["lint", "certificate", "hosting", "site", "email", "email-status",
-              "identity", "artifacts", "api", "authz-bootstrap", "authz-uses"]
+              "identity", "artifacts", "api", "authz-bootstrap", "authz-uses", "analysis", "analysis-image"]
 
 
 def parse_args(argv: list[str]) -> argparse.Namespace:
@@ -765,6 +900,12 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
                      help="operations address emailed when a contact message arrives ('' for none)")
     api.add_argument("--inbox-reply-to", type=email_or_empty,
                      help="Reply-To of contact acknowledgements and admin replies ('' refuses replies)")
+
+    an = p.add_argument_group("analysis and analysis-image steps")
+    an.add_argument("--image-tag", type=git_sha,
+                    help="analysis: the image (full git SHA) the tasks run (default: the checked-out commit's, if pushed)")
+    an.add_argument("--operator-email", type=email_or_empty,
+                    help="analysis: address subscribed to the operator alarm topic ('' removes it)")
 
     az = p.add_argument_group("authz-bootstrap step")
     az.add_argument("--admin-email", help="email of the (confirmed, MFA-enabled) user to make admin")
