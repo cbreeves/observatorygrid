@@ -9,6 +9,7 @@ import { ApiError } from '../auth/api';
 import { usePageTitle } from '../usePageTitle';
 import { ErrorNote, PageHeader, Stack, Tip } from '../ui';
 import type { OwnerRequest } from '../requests/view';
+import AnalysisResults, { ANALYSIS_STATUSES } from './AnalysisResults';
 import Comments from './ResearcherComments';
 import FileTree from './FileTree';
 import LicenseRecord from './LicenseRecord';
@@ -95,6 +96,8 @@ export default function ResearcherResponsePage() {
         <p className="muted">Downloads are not available yet. {warnings > 0 ? `${warnings} warning${warnings === 1 ? '' : 's'} below.` : ''}</p>
         <FileTree files={files} />
       </section>
+
+      {ANALYSIS_STATUSES.includes(response.status) && <AnalysisResults responseId={response.id} status={response.status} summary={response.analysis?.summary} />}
 
       <section aria-label="License">
         <h2>License record</h2>

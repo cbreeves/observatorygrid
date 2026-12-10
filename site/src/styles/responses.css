@@ -33,3 +33,23 @@
   list-style: none;
   padding-left: var(--space-3);
 }
+
+/* Analysis results (T-084). */
+.analysis-scroll {
+  overflow-x: auto;
+}
+
+.analysis-table th .button {
+  font-weight: 600;
+}
+
+.analysis-table tfoot th,
+.analysis-table tfoot td {
+  color: var(--text-muted);
+  font-weight: 600;
+}
+
+.analysis-credits p {
+  margin: 0;
+  font-size: var(--font-xs);
+}
