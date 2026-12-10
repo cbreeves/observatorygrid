@@ -17,11 +17,17 @@
 //                              the analysis's progress, summary (JSON), timestamps, runs and execution name.
 // pk OBS#<sub>, sk QUOTA: the observer's usedBytes (stored and reserved), storedBytes and reservedBytes.
 //
+// After the analysis, the archive task (T-083, docs/design/frame-analysis.md §4) replaces a frames-mode response's
+// files with one Glacier IR object, `archive.tar` under the response's prefix (the file items stay, with `archive`
+// pointing at their member, and their s3Key no longer exists); a zip-mode response keeps its zip at the file's key
+// with the analysis files and manifest beside it. Deleting a response's files deletes those archive objects too.
+//
 // Deleting is ordered so that a retry after a failure part-way finishes the job and never counts twice: the S3
 // object first (idempotent), then the item (returning what it held), then the counters, only when this call deleted
 // the item. Nothing here logs a key, a file name or a sub.
 import { AbortMultipartUploadCommand, DeleteObjectCommand } from '@aws-sdk/client-s3';
 import { DeleteCommand, QueryCommand, UpdateCommand, type QueryCommandInput } from '@aws-sdk/lib-dynamodb';
+import { archiveKeys } from '../../../shared/responses/model.ts';
 
 /** Anything with the SDK's `send`; stubbed in tests. */
 export interface Sender {
@@ -177,9 +183,27 @@ export async function deleteFile(deps: PurgeDeps, target: PurgeTarget, file: Raw
   return bytes;
 }
 
-/** Every reservation and completed file of a response: S3 objects and items. The response item stays. */
+/**
+ * The response's archive objects (the tar, or a zip's side files; shared/responses ARCHIVE_OBJECT_NAMES), by key:
+ * nothing is listed or read, and a key that was never written is no error (S3 deletes are idempotent).
+ */
+export async function deleteArchive(deps: Pick<PurgeDeps, 's3' | 'bucket'>, target: Pick<PurgeTarget, 'requestId' | 'key'>): Promise<void> {
+  for (const Key of archiveKeys(target.requestId, target.key)) {
+    try {
+      await deps.s3.send(new DeleteObjectCommand({ Bucket: deps.bucket, Key }));
+    } catch (err) {
+      if (!isNamed(err, 'NotFound', 'NoSuchKey')) throw err;
+    }
+  }
+}
+
+/**
+ * Every reservation and completed file of a response: the archive objects (first: they hold every file once
+ * archived), then S3 objects and items. The response item stays.
+ */
 export async function purgeFiles(deps: PurgeDeps, target: PurgeTarget, opts: PurgeOptions): Promise<PurgeResult> {
   const result: PurgeResult = { files: 0, uploads: 0, bytes: 0 };
+  if (opts.objects !== false) await deleteArchive(deps, target);
   for (const upload of await itemsWithPrefix(deps, target.requestId, uploadPrefix(target.key))) {
     if (await releaseUpload(deps, target, upload, opts)) result.uploads++;
   }

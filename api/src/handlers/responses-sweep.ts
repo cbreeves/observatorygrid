@@ -8,7 +8,7 @@
 //      per request, for the submitted responses not yet warned. The warning is claimed on each response first
 //      (`retentionWarnedAt`, conditional), so it is sent once; a failed send gives the claims back for tomorrow.
 //   3. Responses due now: every object under the response's prefix is deleted (listed and deleted a page at a time;
-//      this includes the analysis archive once it exists, T-083), the file items go and their bytes are released from
+//      this includes the analysis archive and its side files, T-083), the file items go and their bytes are released from
 //      the observer's quota, then the response becomes `files-expired` and leaves the index (`retainBucket` removed).
 //      The record, its totals and its comments stay (§8). A response never submitted (draft, licensed) was never
 //      licensed to anyone, so it is deleted whole, like the observer deleting it.

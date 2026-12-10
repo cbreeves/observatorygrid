@@ -362,11 +362,15 @@ class Dynamo(unittest.TestCase):
 
 
 class Main(unittest.TestCase):
-    def test_archive_is_a_placeholder_and_analyze_needs_its_environment(self):
-        self.assertEqual(task.main(["archive"]), 0)
-        with mock.patch.dict("os.environ", {"REQUEST_ID": "../x", "RESPONSE_ID": KEY}, clear=True):
-            with self.assertRaises(SystemExit):
-                task.main(["analyze"])
+    def test_analyze_and_archive_need_their_environment(self):
+        # The archive is no longer a placeholder (T-083; analysis/test/test_archive.py): both commands need ids.
+        for command in ("analyze", "archive"):
+            with mock.patch.dict("os.environ", {"REQUEST_ID": "../x", "RESPONSE_ID": KEY}, clear=True):
+                with self.assertRaises(SystemExit):
+                    task.main([command])
+            with mock.patch.dict("os.environ", {"REQUEST_ID": REQ, "RESPONSE_ID": KEY}, clear=True):
+                with self.assertRaises(SystemExit):
+                    task.main([command])
 
     def test_check(self):
         self.assertEqual(task.main(["check"]), 0)

@@ -581,8 +581,17 @@ What the stack holds:
   response's file items, streams each file (a zip entry by entry) to the task's
   disk, writes `ANALYSIS#…` rows to `ResponsesTable` as each finishes (skipping
   files that already have rows, so a retried task resumes), keeps progress on
-  the response and ends with the summary and status `analyzed`. `archive` does
-  nothing until T-083.
+  the response and ends with the summary and status `analyzed`. `archive`
+  (T-083) streams an `analyzed` or `analysis-failed` response's files into
+  `responses/<requestId>/<responseId>/archive.tar` (multipart upload,
+  `StorageClass: GLACIER_IR`, 128 MB parts with SHA-256 checksums) with
+  `analysis.csv`, `analysis.json`, `LICENSE.txt` and `manifest.json`, sets
+  status `archived` and only then deletes the originals; a zip-mode response's
+  zip is copied in place to `GLACIER_IR` with those files beside it. A failure
+  aborts the upload and leaves the originals. Retention, moderation removal and
+  erasure delete the archive objects by key. The task role's existing
+  `s3:GetObject`/`PutObject`/`DeleteObject`/`AbortMultipartUpload` on
+  `responses/*` cover this (multipart and copy are `PutObject`).
 
 **The one `*` resource (approved exception, CLAUDE.md rule 3):** pulling from
 a private ECR repository needs `ecr:GetAuthorizationToken`, which has no

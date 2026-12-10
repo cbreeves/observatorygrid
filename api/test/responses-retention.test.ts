@@ -340,6 +340,23 @@ test('expiry: every object under the prefix goes (paginated), file items and the
   assert.deepEqual([quota().usedBytes, quota().storedBytes], [100, 100]);
 });
 
+test('expiry of an archived response (T-083) deletes its archive objects; the file items go and the record stays', async () => {
+  db.tables.requests.push(request(REQ, 'closed'));
+  const id = submittedWithFiles(1, 2, NOW - DAY, 'archived');
+  // As the archive task leaves a frames-mode response: the originals gone, the tar under the prefix.
+  for (const key of [...s3.objects.keys()]) s3.objects.delete(key);
+  s3.put(`responses/${REQ}/${id}/archive.tar`, 2048);
+  // A zip-mode response: its zip at the file's key (in Glacier IR) and the side files beside it.
+  const zipped = submittedWithFiles(2, 1, NOW - DAY, 'archived');
+  for (const name of ['analysis.csv', 'analysis.json', 'LICENSE.txt', 'manifest.json']) s3.put(`responses/${REQ}/${zipped}/${name}`, 10);
+  const result = await sweep(sweepDeps());
+  assert.deepEqual({ ...result }, { warned: 0, expired: 2, released: 0, objects: 6, failed: 0 });
+  assert.equal(s3.objects.size, 0);
+  for (const r of [id, zipped]) assert.equal(responseItem(r)!.status, 'files-expired');
+  assert.equal(db.tables.responses.filter((i) => String(i.sk).startsWith('FILE#')).length, 0);
+  assert.deepEqual([quota().usedBytes, quota().storedBytes], [0, 0]);
+});
+
 test('a run that fails part-way is finished by the next, and nothing is counted twice', async () => {
   db.tables.requests.push(request(REQ, 'closed'));
   const id = submittedWithFiles(1, 2, NOW - DAY);

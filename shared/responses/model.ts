@@ -224,6 +224,20 @@ export function responsePrefix(requestId: string, responseId: string): string {
   return `responses/${requestId}/${responseId}/`;
 }
 
+/**
+ * The objects the archive task writes directly under a response's prefix (frame-analysis.md §4; T-083): the tar of
+ * a frames-mode response, and the side files stored beside a zip-mode response's zip (which stays at its own key).
+ * Never a file's key (those are `<category>/<group>/…`). Keep in step with ARCHIVE_NAMES in
+ * analysis/frame_analysis/archive.py (shared/test/responses-archive.test.ts checks it).
+ */
+export const ARCHIVE_OBJECT_NAMES = ['archive.tar', 'analysis.csv', 'analysis.json', 'LICENSE.txt', 'manifest.json'] as const;
+
+/** The keys of a response's archive objects (deleted by key: retention, removal, erasure). */
+export function archiveKeys(requestId: string, responseId: string): string[] {
+  const prefix = responsePrefix(requestId, responseId);
+  return ARCHIVE_OBJECT_NAMES.map((name) => `${prefix}${name}`);
+}
+
 // ------------------------------------------------------------ quotas and upload sizes
 
 const MiB = 1024 * 1024;
