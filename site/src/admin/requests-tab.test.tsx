@@ -112,3 +112,72 @@ test('the unpublish dialog has no accessibility violations and starts on its fir
   await expectNoAxeViolations(dialog);
   expect(within(dialog).getByRole('button', { name: /About Reason/ })).toBeTruthy();
 });
+
+// ------------------------------------------------------------ responses (T-076)
+
+const RESP = (o: object = {}) => ({
+  id: `${REQ().id}.abc`, requestId: REQ().id, observerName: 'Ada Lovelace', night: { kind: 'date', date: '2027-03-01' }, trainSummary: 'x',
+  mode: 'frames', status: 'submitted', bytes: 2048, fileCount: 3, createdAt: '2026-12-09T10:00:00.000Z', updatedAt: '2026-12-09T10:00:00.000Z',
+  submittedAt: '2026-12-09T11:00:00.000Z', ...o,
+});
+const respRoutes = () => {
+  auth = { permissions: ['authenticated', 'requests:moderate'], features: ['requests', 'responses'] };
+  routes[`GET /admin/requests/${REQ().id}/responses`] = () => ({ responses: [RESP()] });
+};
+
+test('Responses appear only while the responses flag is on', async () => {
+  view();
+  await screen.findByText('Transit of WASP-12b');
+  expect(screen.queryByRole('button', { name: /^Responses to/ })).toBeNull();
+});
+
+test('a request\'s responses show metadata only, with no file names and no download', async () => {
+  respRoutes();
+  const c = view();
+  fireEvent.click(await screen.findByRole('button', { name: 'Responses to Transit of WASP-12b' }));
+  const row = (await screen.findByText('Ada Lovelace')).closest('tr')!;
+  expect(within(row).getByText('Submitted')).toBeTruthy();
+  expect(within(row).getByText('3')).toBeTruthy();
+  expect(within(row).getByText('2.00 KB')).toBeTruthy();
+  expect(c.querySelector('[download]')).toBeNull();
+  expect(screen.queryByRole('link', { name: /download/i })).toBeNull();
+  await expectNoAxeViolations(c);
+});
+
+test('removing files needs a reason, posts it to the responses API and shows the removal', async () => {
+  respRoutes();
+  const id = `${REQ().id}.abc`;
+  routes[`POST /responses/${encodeURIComponent(id)}/remove`] = (c) => ({
+    response: RESP({ status: 'removed', fileCount: 0, bytes: 0, removal: { reason: (c.body as { reason: string }).reason, at: '2026-12-10T00:00:00.000Z' } }),
+  });
+  view();
+  fireEvent.click(await screen.findByRole('button', { name: 'Responses to Transit of WASP-12b' }));
+  fireEvent.click(await screen.findByRole('button', { name: /^Remove files of Ada Lovelace/ }));
+  const dialog = await screen.findByRole('dialog');
+  const confirm = within(dialog).getByRole('button', { name: 'Remove files' }) as HTMLButtonElement;
+  expect(confirm.disabled).toBe(true);
+  fireEvent.change(within(dialog).getByLabelText(/Reason/), { target: { value: '   ' } });
+  expect(confirm.disabled).toBe(true);
+  expect(calls.some((c) => c.method === 'POST')).toBe(false);
+  fireEvent.change(within(dialog).getByLabelText(/Reason/), { target: { value: '  Not observations  ' } });
+  expect(confirm.disabled).toBe(false);
+  fireEvent.click(confirm);
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  expect(calls.find((c) => c.method === 'POST')?.body).toEqual({ reason: 'Not observations' });
+  expect(screen.getByText(/removed: Not observations/)).toBeTruthy();
+  expect(screen.queryByRole('button', { name: /^Remove files of/ })).toBeNull();
+});
+
+test('the remove dialog has no accessibility violations; an API error keeps it open', async () => {
+  respRoutes();
+  const { ApiError } = await import('../auth/api');
+  routes[`POST /responses/${encodeURIComponent(`${REQ().id}.abc`)}/remove`] = () => { throw new ApiError(409, 'wrong_status', 'That response cannot be removed.'); };
+  view();
+  fireEvent.click(await screen.findByRole('button', { name: 'Responses to Transit of WASP-12b' }));
+  fireEvent.click(await screen.findByRole('button', { name: /^Remove files of/ }));
+  const dialog = await screen.findByRole('dialog');
+  await expectNoAxeViolations(dialog);
+  fireEvent.change(within(dialog).getByLabelText(/Reason/), { target: { value: 'x' } });
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Remove files' }));
+  await within(dialog).findByText('That response cannot be removed.');
+});

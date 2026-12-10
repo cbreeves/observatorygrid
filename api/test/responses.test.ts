@@ -239,6 +239,7 @@ test('the routes are the design\'s §10 routes, all behind the responses flag', 
     'DELETE /api/responses/{id}/comments/{cid}',
     'DELETE /api/responses/{id}/files/{fid}',
     'DELETE /api/responses/{id}/uploads/{uid}',
+    'GET /api/admin/requests/{id}/responses',
     'GET /api/requests/{id}/responses',
     'GET /api/responses/mine',
     'GET /api/responses/{id}',
@@ -871,6 +872,26 @@ test('moderation: requests:moderate removes a response\'s files with a reason, a
   const seen = await call('GET /api/responses/{id}', { id }, undefined, asOwner);
   assert.equal((seen.body.response as Item).status, 'removed');
   assert.deepEqual(seen.body.files, []);
+});
+
+test('moderation list: requests:moderate sees submitted and removed responses as metadata only; others are refused', async () => {
+  const id = await submitted();
+  const rid = id.split('.')[0];
+  const draft = await call('POST /api/requests/{id}/responses', { id: rid }, { night: { kind: 'window', index: 0 }, mode: 'frames' }, asObs);
+  assert.equal(draft.status, 201, JSON.stringify(draft.body));
+  assert.equal((await call('GET /api/admin/requests/{id}/responses', { id: rid }, undefined, asOwner)).status, 403);
+  assert.equal((await call('GET /api/admin/requests/{id}/responses', { id: 'nope' }, undefined, asAdmin)).status, 404);
+  const r = await call('GET /api/admin/requests/{id}/responses', { id: rid }, undefined, asAdmin);
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  const list = r.body.responses as Item[];
+  assert.equal(list.length, 1, 'the unsubmitted draft stays out');
+  assert.equal(list[0].id, id);
+  assert.equal(list[0].status, 'submitted');
+  assert.equal(r.body.files, undefined);
+  assert.ok(!JSON.stringify(r.body).includes(OBS), 'no observer sub');
+  await call('POST /api/responses/{id}/remove', { id }, { reason: 'Spam' }, asAdmin);
+  const after = (await call('GET /api/admin/requests/{id}/responses', { id: rid }, undefined, asAdmin)).body.responses as Item[];
+  assert.deepEqual([after[0].status, (after[0].removal as Item).reason], ['removed', 'Spam']);
 });
 
 test('moderation of a licensed response aborts its uploads and releases the reservations', async () => {
