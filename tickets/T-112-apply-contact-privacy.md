@@ -2,7 +2,7 @@
 id: T-112
 title: Apply the approved contact-message Privacy Policy row
 milestone: M14 Contact and Inbox
-status: todo
+status: done
 depends: [T-108, T-060]
 size: S
 model: sonnet
@@ -24,8 +24,8 @@ Approved text: `docs/design/contact-inbox.md` §7 as left by T-108. Follow T-060
 - Wording changes.
 
 ## Acceptance criteria
-- [ ] Scope 1–2.
-- [ ] `tools/ci.sh` passes.
+- [x] Scope 1–2.
+- [x] `tools/ci.sh` passes.
 
 ## Verify
 ```bash
@@ -37,3 +37,5 @@ tools/ci.sh
 -
 
 ## Progress log
+
+- 2026-12-10: Added the "Messages you send us" row to `site/src/legal/Privacy.tsx` with the §7 wording (approved as is by T-108; the bold lead-in and source/purpose split into the table's columns, no wording changes). Added `site/src/legal/ContactPolicy.test.tsx` (row text renders). `LEGAL.effective` was already `2026-12-10` (bumped by T-060/T-077 today), so it is unchanged; the existing test pins it. Verify: `npm --prefix site test` passes; `tools/ci.sh` CI OK. Note: `docs/design/contact-inbox.md` §7 heading still says "draft" (not edited; outside scope).
