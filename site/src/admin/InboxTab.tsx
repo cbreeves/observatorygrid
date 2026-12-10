@@ -317,7 +317,7 @@ function Notes({ message, onSaved }: { message: MessageDetail; onSaved(m: Messag
         </button>
       }
     >
-      <Field label="Internal notes (never sent to the sender)" id="inbox-notes" count={`${notes.length} / ${LIMITS.notes}`}>
+      <Field label="Internal notes (never sent to the sender)" id="inbox-notes" tip="inbox-notes" count={`${notes.length} / ${LIMITS.notes}`}>
         <textarea value={notes} maxLength={LIMITS.notes} onChange={(e) => setNotes(e.target.value)} />
       </Field>
       <ErrorNote error={error} />
@@ -366,7 +366,7 @@ function ReplyComposer({ message, onSent }: { message: MessageDetail; onSent(m: 
           </GuardedButton>
         }
       >
-        <Field label="Your reply" id="inbox-reply" count={`${body.length} / ${LIMITS.reply}`}>
+        <Field label="Your reply" id="inbox-reply" tip="inbox-reply" count={`${body.length} / ${LIMITS.reply}`}>
           <textarea value={body} maxLength={LIMITS.reply} onChange={(e) => setBody(e.target.value)} />
         </Field>
         <section aria-label="The email that will be sent" className="review-preview">
@@ -434,7 +434,7 @@ function IssueDialog({ message, onClose, onSaved }: { message: MessageDetail; on
         <Field label="Title" id="issue-title">
           <input type="text" value={draft.title} onChange={(e) => setDraft({ ...draft, title: e.target.value })} />
         </Field>
-        <Field label="Body" id="issue-body" hint="Markdown. Edit out anything private.">
+        <Field label="Body" id="issue-body" tip="issue-public" hint="Markdown. Edit out anything private.">
           <textarea rows={10} value={draft.body} onChange={(e) => setDraft({ ...draft, body: e.target.value })} />
         </Field>
         <Field label="Labels" id="issue-labels" hint="Separated by commas.">
@@ -465,7 +465,7 @@ function IssueDialog({ message, onClose, onSaved }: { message: MessageDetail; on
             </a>
           )}
         </div>
-        <Field label="Address of the issue you created" id="issue-url" hint={`After submitting on GitHub, paste the new issue's address here.`} error={pasteError}>
+        <Field label="Address of the issue you created" id="issue-url" tip="issue-url" hint={`After submitting on GitHub, paste the new issue's address here.`} error={pasteError}>
           <input type="url" value={pasted} onChange={(e) => setPasted(e.target.value)} />
         </Field>
         <div>

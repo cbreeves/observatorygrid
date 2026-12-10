@@ -125,7 +125,7 @@ export default function Contact() {
           <Stack gap={3}>
             <ErrorSummary items={summary} />
             {failure && <ErrorNote>{failure}</ErrorNote>}
-            <Field id="contact-topic" label="Topic" error={errors.topic}>
+            <Field id="contact-topic" label="Topic" tip="contact-topic" error={errors.topic}>
               <select value={topic} onChange={(e) => setTopic(e.target.value as Topic | '')}>
                 <option value="">Choose a topic…</option>
                 {TOPIC_IDS.map((t) => <option key={t} value={t}>{TOPICS[t]}</option>)}
@@ -145,6 +145,7 @@ export default function Contact() {
             <Field
               id="contact-email"
               label="Email"
+              tip="contact-email"
               error={errors.email}
               hint={signedIn ? 'We reply to this address.' : 'Required, so we can reply. We do not use it for anything else.'}
             >
