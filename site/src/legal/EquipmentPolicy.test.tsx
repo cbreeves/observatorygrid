@@ -18,14 +18,14 @@ it('Privacy lists the equipment and request-commitment rows', () => {
   expect(screen.getByText(/Your exact location and your equipment list are never shared/)).toBeTruthy();
 });
 
-it('Terms has the Science requests and your data section', () => {
+it('Terms has the Science requests and your observations section', () => {
   wrap(<Terms />);
-  expect(screen.getByRole('heading', { name: /Science requests and your data/ })).toBeTruthy();
+  expect(screen.getByRole('heading', { name: /Science requests and your observations/ })).toBeTruthy();
   expect(screen.getByText(/it doesn.t license any data/)).toBeTruthy();
 });
 
 it('both pages show the bumped effective date', () => {
-  expect(LEGAL.effective).toBe('2026-12-09');
+  expect(LEGAL.effective).toBe('2026-12-10');
   const { container } = wrap(<><Privacy /><Terms /></>);
   const dates = [...container.querySelectorAll('p.muted')].map((p) => p.textContent).filter((t) => t?.startsWith('Effective'));
   expect(dates).toEqual([`Effective ${effectiveDate}`, `Effective ${effectiveDate}`]);

@@ -2,7 +2,7 @@
 id: T-069
 title: Approve the Observation License, Terms and Privacy text for responses (human)
 milestone: M10 Request responses
-status: todo
+status: done
 depends: []
 size: S
 human_input: required
@@ -25,7 +25,7 @@ Design: `docs/design/request-responses.md` §9 (draft license, Terms section, Pr
 - Changing the feature's design (record changes as follow-ups).
 
 ## Acceptance criteria
-- [ ] §9.1–§9.4 and the analysis credit line approved (as is, or edited).
+- [X] §9.1–§9.4 and the analysis credit line approved (as is, or edited).
 
 ## Verify
 ```bash

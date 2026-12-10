@@ -23,6 +23,7 @@ export const BEACON_ROUTES = [
   '/terms',
   '/privacy',
   '/privacy/researchers',
+  '/legal/observation-license',
   '/blog',
   '/blog/:slug',
   '/guides/establishing-the-static-foundation',

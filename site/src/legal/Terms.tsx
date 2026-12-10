@@ -144,11 +144,14 @@ export default function Terms() {
         gives you the right to bring them elsewhere.
       </p>
 
-      <h2 id="science-requests">11. Science requests and your data</h2>
+      <h2 id="science-requests">11. Science requests and your observations</h2>
       <p>
-        Each request states its credit policy (co-authorship, acknowledgement, or none). Committing to a request
-        shares the details shown when you commit; it doesn&rsquo;t license any data. Data you submit in response to a
-        request is licensed only when you submit it, under the terms shown at that point.
+        Each request states its credit policy. Committing to a request shares the details shown when you commit; it
+        doesn&rsquo;t license any data. When you submit a response, you grant the licenses in the{' '}
+        <Link to="/legal/observation-license">Observation License</Link> (shown in full before you upload, and linked
+        here) to the researcher, their institution, and ObservatoryGrid. ObservatoryGrid hosts submitted files for one
+        year after the request closes. Don&rsquo;t upload files that aren&rsquo;t yours to license, or anything other
+        than observations and their notes; we may remove responses that break these Terms.
       </p>
 
       <h2 id="changes">12. Changes to these terms</h2>
