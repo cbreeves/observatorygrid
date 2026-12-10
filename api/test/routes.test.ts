@@ -10,6 +10,7 @@ import { routes as inboxRoutes } from '../src/handlers/inbox.ts';
 import { routes as profileRoutes } from '../src/handlers/profile.ts';
 import { routes as requestsRoutes } from '../src/handlers/requests.ts';
 import { routes as researcherRoutes } from '../src/handlers/researcher.ts';
+import { routes as responsesRoutes } from '../src/handlers/responses.ts';
 import { routes as usageCollectRoutes } from '../src/handlers/usage-collect.ts';
 import { routes as usageReadRoutes } from '../src/handlers/usage-read.ts';
 
@@ -27,7 +28,7 @@ export function templateRoutes(text: string): { key: string; jwe: boolean }[] {
 }
 
 const handlerTables: Record<string, Routes> = {
-  admin: adminRoutes, auth: authRoutes, equipment: equipmentRoutes, inbox: inboxRoutes, profile: profileRoutes, requests: requestsRoutes, researcher: researcherRoutes, 'usage-collect': usageCollectRoutes, 'usage-read': usageReadRoutes,
+  admin: adminRoutes, auth: authRoutes, equipment: equipmentRoutes, inbox: inboxRoutes, profile: profileRoutes, requests: requestsRoutes, researcher: researcherRoutes, responses: responsesRoutes, 'usage-collect': usageCollectRoutes, 'usage-read': usageReadRoutes,
 };
 
 /** Returns problems found; empty when the template and the handler tables agree. */
