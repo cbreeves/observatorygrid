@@ -153,9 +153,10 @@ BOOTSTRAP_RESPONSES_OBSERVER_ROUTES = ["POST /api/requests/{id}/responses", "GET
                                        "POST /api/responses/{id}/submit"]
 # The request owner's routes: requests:create (ownership of the request is checked in code).
 BOOTSTRAP_RESPONSES_RESEARCHER_ROUTES = ["GET /api/requests/{id}/responses", "POST /api/responses/{id}/received"]
-# GET /api/responses/{id} serves the observer and the request owner alike: `authenticated` in the
-# route map; the responses function decides.
-BOOTSTRAP_RESPONSES_SHARED_ROUTES = ["GET /api/responses/{id}"]
+# GET /api/responses/{id} and the comment routes serve the observer and the request owner alike (and admins
+# deleting comments): `authenticated` in the route map; the responses function decides.
+BOOTSTRAP_RESPONSES_SHARED_ROUTES = ["GET /api/responses/{id}", "GET /api/responses/{id}/comments", "POST /api/responses/{id}/comments",
+                                   "DELETE /api/responses/{id}/comments/{cid}"]
 # Removing a response's files (§5): requests:moderate (granted to admin).
 BOOTSTRAP_RESPONSES_MODERATION_ROUTES = ["POST /api/responses/{id}/remove"]
 # Cognito groups (roles) the bootstrap creates, with their descriptions.

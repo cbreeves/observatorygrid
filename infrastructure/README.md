@@ -343,8 +343,10 @@ and says what to do. It reads the table name from the API stack's
    `DELETE /api/responses/{id}/uploads/{uid}` and
    `DELETE /api/responses/{id}/files/{fid}` → `observer`;
    `GET /api/requests/{id}/responses` and `POST /api/responses/{id}/received`
-   → `requests:create`; `GET /api/responses/{id}` → `authenticated` (it serves
-   the observer and the request owner; the responses function decides); and
+   → `requests:create`; `GET /api/responses/{id}` and the three comment routes
+   (`GET`/`POST /api/responses/{id}/comments`, `DELETE …/comments/{cid}`) →
+   `authenticated` (they serve the observer, the request owner and, for
+   deleting, admins with `requests:moderate`; the responses function decides); and
    `POST /api/responses/{id}/remove` → `requests:moderate`.
    `POST /api/contact` is public and needs no requirement;
 3. adds the user to `admin`, sets their `tokensValidAfter` to now, writes an

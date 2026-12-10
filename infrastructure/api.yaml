@@ -1138,6 +1138,19 @@ Resources:
                   # ForAllValues is true when the key is absent; Null requires it present.
                   'Null':
                     dynamodb:Attributes: 'false'
+              # ...and so do the observer's comments on it: text kept, authorSub pseudonymized
+              # (T-073; same PartiQL UPDATE, which never creates an item).
+              - Sid: ErasureCommentsRewrite
+                Effect: Allow
+                Action: dynamodb:PartiQLUpdate
+                Resource: !GetAtt ResponsesTable.Arn
+                Condition:
+                  ForAllValues:StringLike:
+                    dynamodb:LeadingKeys: ['REQ#*']
+                  ForAllValues:StringEquals:
+                    dynamodb:Attributes: [pk, sk, authorSub]
+                  'Null':
+                    dynamodb:Attributes: 'false'
               # ...other observers whose responses to a deleted researcher's request go
               # get the space back in their quota item (counters only).
               - Sid: ErasureResponseQuotas
@@ -3667,6 +3680,30 @@ Resources:
     Properties:
       ApiId: !Ref HttpApi
       RouteKey: POST /api/responses/{id}/received
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${ResponsesIntegration}
+  ResponsesCommentsListRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: GET /api/responses/{id}/comments
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${ResponsesIntegration}
+  ResponsesCommentsPostRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: POST /api/responses/{id}/comments
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${ResponsesIntegration}
+  ResponsesCommentsDeleteRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: DELETE /api/responses/{id}/comments/{cid}
       AuthorizationType: CUSTOM
       AuthorizerId: !Ref JweAuthorizer
       Target: !Sub integrations/${ResponsesIntegration}
