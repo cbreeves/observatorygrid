@@ -139,6 +139,25 @@ BOOTSTRAP_REQUESTS_OBSERVER_ROUTES = ["GET /api/requests/search", "GET /api/requ
 BOOTSTRAP_REQUESTS_SHARED_ROUTES = ["GET /api/requests/{id}"]
 # Platform costs (docs/design/platform-costs.md §5): any signed-in user (behind the `costs` flag).
 BOOTSTRAP_COSTS_ROUTES = ["GET /api/costs"]
+# Responses to science requests (docs/design/request-responses.md §10), behind the `responses`
+# flag. Observer routes: the observer permission (the caller's own commitment and response are
+# checked in code).
+BOOTSTRAP_RESPONSES_OBSERVER_ROUTES = ["POST /api/requests/{id}/responses", "GET /api/responses/mine",
+                                       "PUT /api/responses/{id}", "DELETE /api/responses/{id}",
+                                       "POST /api/responses/{id}/license", "POST /api/responses/{id}/uploads",
+                                       "POST /api/responses/{id}/uploads/{uid}/parts",
+                                       "GET /api/responses/{id}/uploads/{uid}/parts",
+                                       "POST /api/responses/{id}/uploads/{uid}/complete",
+                                       "DELETE /api/responses/{id}/uploads/{uid}",
+                                       "DELETE /api/responses/{id}/files/{fid}",
+                                       "POST /api/responses/{id}/submit"]
+# The request owner's routes: requests:create (ownership of the request is checked in code).
+BOOTSTRAP_RESPONSES_RESEARCHER_ROUTES = ["GET /api/requests/{id}/responses", "POST /api/responses/{id}/received"]
+# GET /api/responses/{id} serves the observer and the request owner alike: `authenticated` in the
+# route map; the responses function decides.
+BOOTSTRAP_RESPONSES_SHARED_ROUTES = ["GET /api/responses/{id}"]
+# Removing a response's files (§5): requests:moderate (granted to admin).
+BOOTSTRAP_RESPONSES_MODERATION_ROUTES = ["POST /api/responses/{id}/remove"]
 # Cognito groups (roles) the bootstrap creates, with their descriptions.
 BOOTSTRAP_GROUPS = {
     "admin": "Administrators (full access to the admin API)",
@@ -196,6 +215,10 @@ def bootstrap_route_requirements(admin_routes: list[str]) -> dict[str, str]:
     requirements.update({r: "authenticated" for r in BOOTSTRAP_REQUESTS_SHARED_ROUTES})
     requirements.update({r: "authenticated" for r in BOOTSTRAP_CONTACT_ROUTES})
     requirements.update({r: "authenticated" for r in BOOTSTRAP_COSTS_ROUTES})
+    requirements.update({r: "observer" for r in BOOTSTRAP_RESPONSES_OBSERVER_ROUTES})
+    requirements.update({r: "requests:create" for r in BOOTSTRAP_RESPONSES_RESEARCHER_ROUTES})
+    requirements.update({r: "authenticated" for r in BOOTSTRAP_RESPONSES_SHARED_ROUTES})
+    requirements.update({r: "requests:moderate" for r in BOOTSTRAP_RESPONSES_MODERATION_ROUTES})
     # After the admin routes: the Inbox routes require inbox:manage instead of admin (the floor adds admin).
     requirements.update({r: "inbox:manage" for r in BOOTSTRAP_INBOX_ROUTES})
     return requirements

@@ -55,6 +55,10 @@ export const FLAGS = {
     description: 'Platform costs: GET /api/costs and the /costs page',
     removeWith: 'T-118',
   },
+  responses: {
+    description: 'Responses to science requests: /api/responses, the responses routes of /api/requests and the responses pages',
+    removeWith: 'T-078',
+  },
 } as const satisfies Record<string, FlagDeclaration>;
 
 export type FlagName = keyof typeof FLAGS;
