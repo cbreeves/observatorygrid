@@ -19,6 +19,7 @@ Steps (run in the order given):
     api           test, build, package, and deploy the API
     authz-bootstrap  make --admin-email the first admin (idempotent; lockout recovery)
     authz-uses    recount each permission's uses (idempotent back-fill; authz-bootstrap runs it too)
+    costs-fetch   invoke the platform costs fetch now (normally daily at 07:00 UTC)
     foundation    certificate hosting site
     app           email identity artifacts api hosting site
 
@@ -106,6 +107,8 @@ BOOTSTRAP_REQUESTS_ROUTES = ["GET /api/requests/mine", "POST /api/requests",
                              "GET /api/requests/{id}", "PUT /api/requests/{id}", "DELETE /api/requests/{id}",
                              "POST /api/requests/{id}/publish", "POST /api/requests/{id}/close",
                              "POST /api/requests/{id}/cancel"]
+# Platform costs (docs/design/platform-costs.md §5): any signed-in user (behind the `costs` flag).
+BOOTSTRAP_COSTS_ROUTES = ["GET /api/costs"]
 # Cognito groups (roles) the bootstrap creates, with their descriptions.
 BOOTSTRAP_GROUPS = {
     "admin": "Administrators (full access to the admin API)",
@@ -160,6 +163,7 @@ def bootstrap_route_requirements(admin_routes: list[str]) -> dict[str, str]:
     requirements.update({r: "observer" for r in BOOTSTRAP_EQUIPMENT_ROUTES})
     requirements.update({r: "requests:create" for r in BOOTSTRAP_REQUESTS_ROUTES})
     requirements.update({r: "authenticated" for r in BOOTSTRAP_CONTACT_ROUTES})
+    requirements.update({r: "authenticated" for r in BOOTSTRAP_COSTS_ROUTES})
     # After the admin routes: the Inbox routes require inbox:manage instead of admin (the floor adds admin).
     requirements.update({r: "inbox:manage" for r in BOOTSTRAP_INBOX_ROUTES})
     return requirements
@@ -680,6 +684,28 @@ class Deployer:
             raise DeployError("authz-uses has no change sets; use --dry-run to preview it")
         self.backfill_uses(self.output("api", "AuthzTableName"))
 
+    # -- costs-fetch -----------------------------------------------------
+
+    def step_costs_fetch(self) -> None:
+        """Invoke the costs fetch once (docs/design/platform-costs.md §3), e.g. right after the
+        api deploy instead of waiting for 07:00 UTC. It prints only counts; the snapshot is in
+        CostsTable."""
+        self.heading("Platform costs fetch")
+        if self.args.review:
+            raise DeployError("costs-fetch has no change sets; use --dry-run to preview it")
+        function = self.output("api", "CostsFetchFunctionName")
+        out = ROOT / "build" / "costs-fetch.json"
+        if not self.args.dry_run:
+            out.parent.mkdir(parents=True, exist_ok=True)
+        self.run(["aws", "lambda", "invoke", "--region", REGION, "--function-name", function,
+                  "--cli-binary-format", "raw-in-base64-out", "--payload", "{}", str(out.relative_to(ROOT))])
+        if not self.args.dry_run:
+            result = out.read_text()
+            print(f"  result: {result}")
+            if '"ok":true' not in result.replace(" ", ""):
+                raise DeployError("the fetch failed; see /observatorygrid/api/costs-fetch in CloudWatch Logs "
+                                  "(Cost Explorer must be enabled on the account first)")
+
 
 def researcher_notice_version() -> str:
     """The Researcher Privacy Notice version the site ships (site/src/legal/researcherNotice.ts)."""
@@ -698,7 +724,7 @@ def email_or_empty(value: str) -> str:
 
 
 STEP_NAMES = ["lint", "certificate", "hosting", "site", "email", "email-status",
-              "identity", "artifacts", "api", "authz-bootstrap", "authz-uses"]
+              "identity", "artifacts", "api", "authz-bootstrap", "authz-uses", "costs-fetch"]
 
 
 def parse_args(argv: list[str]) -> argparse.Namespace:

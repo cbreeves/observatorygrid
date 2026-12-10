@@ -126,7 +126,71 @@ test('the expiry schedule invokes only the requests function, and only it may (e
   assert.match(rule, /Arn: !GetAtt RequestsFunction\.Arn/);
   const permissions = [...template.matchAll(/\n {2}(\w+):\n {4}Type: AWS::Lambda::Permission\n([\s\S]*?)(?=\n {2}\w+:\n|\nOutputs:)/g)];
   const fromEvents = permissions.filter(([, , body]) => /Principal: events\.amazonaws\.com/.test(body));
-  assert.deepEqual(fromEvents.map(([, name]) => name), ['RequestsScheduleInvokePermission']);
-  assert.match(fromEvents[0][2], /FunctionName: !Ref RequestsFunction/);
-  assert.match(fromEvents[0][2], /SourceArn: !GetAtt RequestsExpirySchedule\.Arn/);
+  // Exactly two schedules: this one and the costs fetch (tested below).
+  assert.deepEqual(fromEvents.map(([, name]) => name).sort(), ['CostsFetchScheduleInvokePermission', 'RequestsScheduleInvokePermission']);
+  const requests = fromEvents.find(([, name]) => name === 'RequestsScheduleInvokePermission')!;
+  assert.match(requests[2], /FunctionName: !Ref RequestsFunction/);
+  assert.match(requests[2], /SourceArn: !GetAtt RequestsExpirySchedule\.Arn/);
+});
+
+// ------------------------------------------------------------ platform costs (docs/design/platform-costs.md §4)
+
+/** Every role in the template, by name. */
+function roleNames(): string[] {
+  return [...template.matchAll(/^ {2}(\w+):\n {4}Type: AWS::IAM::Role$/gm)].map((m) => m[1]);
+}
+
+test('only CostsFetchRole has Cost Explorer actions, exactly the approved two, in one statement', () => {
+  const roles = roleNames();
+  assert.ok(roles.includes('CostsFetchRole') && roles.includes('UsageReadRole') && roles.length >= 10, roles.join(','));
+  for (const role of roles) {
+    for (const s of roleStatements(role)) {
+      const ce = /\bce:/.test(s.body);
+      if (role === 'CostsFetchRole' && s.sid === 'CostExplorerRead') {
+        assert.match(s.body, /Action: \[ce:GetCostAndUsage, ce:GetCostForecast\]\s*\n\s*Resource: '\*'/);
+      } else {
+        assert.equal(ce, false, `${role}/${s.sid} mentions ce:`);
+      }
+    }
+  }
+  // Nowhere else in the template, either (key policies, other resources).
+  assert.equal([...template.matchAll(/\bce:Get/g)].length, 2);
+});
+
+test('the Cost Explorer statement is the only wildcard of CostsFetchRole, and carries its comment', () => {
+  const sts = roleStatements('CostsFetchRole');
+  assert.deepEqual(sts.map((s) => s.sid).sort(), ['CostExplorerRead', 'CountUsers', 'CountVisits', 'Logs', 'WriteSnapshots']);
+  for (const s of sts) {
+    assert.equal(/Resource: '\*'/.test(s.body), s.sid === 'CostExplorerRead', s.sid);
+    assert.doesNotMatch(s.body, /Action:[^\n]*\*/, s.sid);
+  }
+  const ce = sts.find((s) => s.sid === 'CostExplorerRead')!;
+  assert.match(ce.body, /CLAUDE\.md rule 3/);
+  assert.match(ce.body, /docs\/design\/platform-costs\.md section 4/);
+  assert.match(sts.find((s) => s.sid === 'WriteSnapshots')!.body, /Action: \[dynamodb:PutItem, dynamodb:GetItem\]\s*\n\s*Resource: !GetAtt CostsTable\.Arn/);
+  assert.match(sts.find((s) => s.sid === 'CountVisits')!.body, /Action: dynamodb:Query\s*\n\s*Resource: !GetAtt UsageTable\.Arn/);
+  assert.match(sts.find((s) => s.sid === 'CountUsers')!.body, /Action: cognito-idp:DescribeUserPool\s*\n\s*Resource: !ImportValue observatorygrid-user-pool-arn/);
+});
+
+test('GET /api/costs is served by CostsFunction, whose role only reads CostsTable (and counts API calls)', () => {
+  const sts = roleStatements('CostsRole');
+  assert.deepEqual(sts.map((s) => s.sid), ['Logs', 'ReadSnapshot', 'UsageCounters']);
+  assert.match(sts[1].body, /Action: dynamodb:GetItem\s*\n\s*Resource: !GetAtt CostsTable\.Arn/);
+  assert.match(sts[2].body, /Action: dynamodb:UpdateItem\s*\n\s*Resource: !GetAtt UsageTable\.Arn/);
+  for (const s of sts) assert.doesNotMatch(s.body, /Resource: '\*'/, s.sid);
+  assert.match(template, /\n {2}CostsFunction:\n[\s\S]*?Role: !GetAtt CostsRole\.Arn/);
+  assert.match(template, /\n {2}CostsIntegration:\n[\s\S]*?IntegrationUri: !GetAtt CostsFunction\.Arn/);
+  assert.match(template, /RouteKey: GET \/api\/costs\n\s*AuthorizationType: CUSTOM\n\s*AuthorizerId: !Ref JweAuthorizer\n\s*Target: !Sub integrations\/\$\{CostsIntegration\}/);
+});
+
+test('the costs schedule runs daily at 07:00 UTC and only it may invoke the fetch', () => {
+  const rule = /\n {2}CostsFetchSchedule:\n([\s\S]*?)\n {2}\w+:\n/.exec(template)?.[1] ?? '';
+  assert.match(rule, /Type: AWS::Events::Rule/);
+  assert.match(rule, /ScheduleExpression: cron\(0 7 \* \* \? \*\)/);
+  assert.match(rule, /Arn: !GetAtt CostsFetchFunction\.Arn/);
+  const permissions = [...template.matchAll(/\n {2}(\w+):\n {4}Type: AWS::Lambda::Permission\n([\s\S]*?)(?=\n {2}\w+:\n|\nOutputs:)/g)];
+  const onFetch = permissions.filter(([, , body]) => /FunctionName: !Ref CostsFetchFunction\b/.test(body));
+  assert.deepEqual(onFetch.map(([, name]) => name), ['CostsFetchScheduleInvokePermission']);
+  assert.match(onFetch[0][2], /Principal: events\.amazonaws\.com/);
+  assert.match(onFetch[0][2], /SourceArn: !GetAtt CostsFetchSchedule\.Arn/);
 });

@@ -552,6 +552,40 @@ Resources:
         RecoveryPeriodInDays: 30
       DeletionProtectionEnabled: true
 
+  CostsTable:
+    Type: AWS::DynamoDB::Table
+    # checkov:skip=CKV_AWS_119:Holds only the AWS bill by service and aggregate user and visit counts, no personal data (docs/design/platform-costs.md section 3), so AWS-owned encryption is the documented choice.
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: >-
+          Platform costs snapshots (docs/design/platform-costs.md section 3): pk SNAPSHOT, sk LATEST
+          (read by GET /api/costs) and one sk YYYY-MM-DD per day (expiresAt, 400 days). Holds service
+          names, record types, amounts, the fetch time, Cost Explorer's Estimated flag, and the
+          registered-user and visit counts: no personal data, and nothing account-specific.
+        must:
+          - Never store the account ID, ARNs, resource IDs, usage types or anything account-specific beyond service names.
+          - Hold no personal data.
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: pk
+          AttributeType: S
+        - AttributeName: sk
+          AttributeType: S
+      KeySchema:
+        - AttributeName: pk
+          KeyType: HASH
+        - AttributeName: sk
+          KeyType: RANGE
+      TimeToLiveSpecification:
+        AttributeName: expiresAt
+        Enabled: true
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+      DeletionProtectionEnabled: true
+
   # ---------------------------------------------------------------- Logs
 
   AuthLogGroup:
@@ -612,6 +646,18 @@ Resources:
     Type: AWS::Logs::LogGroup
     Properties:
       LogGroupName: /observatorygrid/api/requests
+      RetentionInDays: !Ref LogRetentionDays
+
+  CostsLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: /observatorygrid/api/costs
+      RetentionInDays: !Ref LogRetentionDays
+
+  CostsFetchLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: /observatorygrid/api/costs-fetch
       RetentionInDays: !Ref LogRetentionDays
 
   AccessLogGroup:
@@ -1522,6 +1568,87 @@ Resources:
                 Action: cloudwatch:GetMetricData
                 Resource: '*'
 
+  # GET /api/costs (docs/design/platform-costs.md section 4): reads the snapshot only. No Cost Explorer.
+  CostsRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: { Service: lambda.amazonaws.com }
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals:
+                aws:SourceAccount: !Ref AWS::AccountId
+      Policies:
+        - PolicyName: costs
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Sid: Logs
+                Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                Resource: !Sub ${CostsLogGroup.Arn}:*
+              - Sid: ReadSnapshot
+                Effect: Allow
+                Action: dynamodb:GetItem
+                Resource: !GetAtt CostsTable.Arn
+              - Sid: UsageCounters
+                Effect: Allow
+                # The middleware's own API counters.
+                Action: dynamodb:UpdateItem
+                Resource: !GetAtt UsageTable.Arn
+
+  # The daily costs fetch (docs/design/platform-costs.md sections 3, 4).
+  CostsFetchRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: { Service: lambda.amazonaws.com }
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals:
+                aws:SourceAccount: !Ref AWS::AccountId
+      Policies:
+        - PolicyName: costs-fetch
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Sid: Logs
+                Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                Resource: !Sub ${CostsFetchLogGroup.Arn}:*
+              - Sid: WriteSnapshots
+                Effect: Allow
+                # PutItem writes the dated copy and LATEST; GetItem reads the previous LATEST,
+                # whose past months keep the user counts recorded then.
+                Action: [dynamodb:PutItem, dynamodb:GetItem]
+                Resource: !GetAtt CostsTable.Arn
+              - Sid: CountVisits
+                Effect: Allow
+                # Each day's visit counters (pk DAY#<date>), by Query.
+                Action: dynamodb:Query
+                Resource: !GetAtt UsageTable.Arn
+              - Sid: CountUsers
+                Effect: Allow
+                # EstimatedNumberOfUsers of our user pool only.
+                Action: cognito-idp:DescribeUserPool
+                Resource: !ImportValue observatorygrid-user-pool-arn
+              - Sid: CostExplorerRead
+                Effect: Allow
+                # Approved exception to the least-privilege rule (CLAUDE.md rule 3;
+                # docs/design/platform-costs.md section 4): Cost Explorer supports no
+                # resource-level permissions, so AWS accepts only Resource "*". Read-only,
+                # granted to this role only (tested in api/test/iam-template.test.ts and
+                # tests/python/test_api_iam.py). GetCostForecast is not called yet; it is
+                # included so a forecast needs no new exception.
+                Action: [ce:GetCostAndUsage, ce:GetCostForecast]
+                Resource: '*'
+
   # ---------------------------------------------------------------- Functions
 
   AuthFunction:
@@ -1785,6 +1912,58 @@ Resources:
             "inbox":"${InboxFunction}",
             "requests":"${RequestsFunction}","usage-collect":"${UsageCollectFunction}"}
 
+  CostsFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      Description: Serves the latest platform costs snapshot to signed-in users (no Cost Explorer access)
+      Runtime: nodejs24.x
+      Architectures: [arm64]
+      Handler: index.handler
+      Code: ../api/dist/costs
+      MemorySize: 256
+      Timeout: 10
+      Role: !GetAtt CostsRole.Arn
+      LoggingConfig:
+        LogGroup: !Ref CostsLogGroup
+        LogFormat: JSON
+      Environment:
+        Variables:
+          COSTS_TABLE: !Ref CostsTable
+          USAGE_TABLE: !Ref UsageTable
+
+  CostsFetchFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      Description: Daily platform costs snapshot from Cost Explorer, user and visit counts into CostsTable
+      Runtime: nodejs24.x
+      Architectures: [arm64]
+      Handler: index.handler
+      Code: ../api/dist/costs-fetch
+      MemorySize: 256
+      # Three Cost Explorer queries and a visit-counter query per day for 13 months.
+      Timeout: 120
+      Role: !GetAtt CostsFetchRole.Arn
+      LoggingConfig:
+        LogGroup: !Ref CostsFetchLogGroup
+        LogFormat: JSON
+      Environment:
+        Variables:
+          COSTS_TABLE: !Ref CostsTable
+          USAGE_TABLE: !Ref UsageTable
+          USER_POOL_ID: !ImportValue observatorygrid-user-pool-id
+
+  # Platform costs (docs/design/platform-costs.md section 3): once a day at 07:00 UTC; also
+  # invocable by hand (deploy.py costs-fetch).
+  CostsFetchSchedule:
+    Type: AWS::Events::Rule
+    Properties:
+      Description: Daily platform costs snapshot
+      ScheduleExpression: cron(0 7 * * ? *)
+      State: ENABLED
+      Targets:
+        - Id: costs-fetch
+          Arn: !GetAtt CostsFetchFunction.Arn
+
   # ---------------------------------------------------------------- HTTP API
 
   HttpApi:
@@ -1924,6 +2103,15 @@ Resources:
       ApiId: !Ref HttpApi
       IntegrationType: AWS_PROXY
       IntegrationUri: !GetAtt RequestsFunction.Arn
+      PayloadFormatVersion: '2.0'
+      TimeoutInMillis: 10000
+
+  CostsIntegration:
+    Type: AWS::ApiGatewayV2::Integration
+    Properties:
+      ApiId: !Ref HttpApi
+      IntegrationType: AWS_PROXY
+      IntegrationUri: !GetAtt CostsFunction.Arn
       PayloadFormatVersion: '2.0'
       TimeoutInMillis: 10000
 
@@ -2594,6 +2782,16 @@ Resources:
       AuthorizerId: !Ref JweAuthorizer
       Target: !Sub integrations/${RequestsIntegration}
 
+  # Platform costs (docs/design/platform-costs.md section 5): any signed-in user, behind the costs flag.
+  CostsRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: GET /api/costs
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${CostsIntegration}
+
   AdminInvokePermission:
     Type: AWS::Lambda::Permission
     Properties:
@@ -2657,7 +2855,7 @@ Resources:
       SourceAccount: !Ref AWS::AccountId
       SourceArn: !Sub arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${HttpApi}/*
 
-  # The daily expiry schedule, and nothing else on EventBridge.
+  # The daily expiry schedule (the costs schedule has its own permission, above).
   RequestsScheduleInvokePermission:
     Type: AWS::Lambda::Permission
     Properties:
@@ -2666,6 +2864,25 @@ Resources:
       Principal: events.amazonaws.com
       SourceAccount: !Ref AWS::AccountId
       SourceArn: !GetAtt RequestsExpirySchedule.Arn
+
+  CostsInvokePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref CostsFunction
+      Action: lambda:InvokeFunction
+      Principal: apigateway.amazonaws.com
+      SourceAccount: !Ref AWS::AccountId
+      SourceArn: !Sub arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${HttpApi}/*
+
+  # The daily costs schedule; the fetch function has no API Gateway permission.
+  CostsFetchScheduleInvokePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref CostsFetchFunction
+      Action: lambda:InvokeFunction
+      Principal: events.amazonaws.com
+      SourceAccount: !Ref AWS::AccountId
+      SourceArn: !GetAtt CostsFetchSchedule.Arn
 
   AuthInvokePermission:
     Type: AWS::Lambda::Permission
@@ -2714,3 +2931,8 @@ Outputs:
     Value: !Ref EquipmentTable
   RequestsTableName:
     Value: !Ref RequestsTable
+  CostsTableName:
+    Value: !Ref CostsTable
+  CostsFetchFunctionName:
+    Description: Invoke by hand after deploying (deploy.py costs-fetch).
+    Value: !Ref CostsFetchFunction
