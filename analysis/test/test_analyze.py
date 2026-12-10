@@ -257,7 +257,8 @@ class HeaderNeverMeasuredTest(Base):
          "FWHM": 9.875, "HFR": 4.375, "MEDIAN": 4242.5, "SATURATE": 1234.0, "DATAMIN": 17.0, "DATAMAX": 999.0,
          "STARS": 777, "ECCENTR": 0.625, "SNR": 31.5, "CTYPE1": "RA---TAN", "CTYPE2": "DEC--TAN",
          "CRPIX1": 1.0, "CRPIX2": 1.0, "CRVAL1": 11.125, "CRVAL2": -22.375, "CDELT1": -0.0013, "CDELT2": 0.0013,
-         "XPIXSZ": 3.76, "GAIN": 139.0, "CCD-TEMP": -10.5, "PLTSOLVD": True, "BAYERPAT": "RGGB"},
+         "XPIXSZ": 3.76, "GAIN": 139.0, "CCD-TEMP": -10.5, "PLTSOLVD": True,
+         "ROWORDER": "BOTTOM-UP", "XBAYROFF": 1},
         {"EXPTIME": 5.5, "FILTER": "L", "IMAGETYP": "Bias Frame", "DATE-OBS": "2025-12-31T23:59:59", "FWHM": 1.5,
          "MEDIAN": 12.0, "STARS": 3},
     )
@@ -327,21 +328,29 @@ class SchemaTest(unittest.TestCase):
             {k: v for k, v in self.row().items() if k != "flags"},
             dict(self.row(), status="done"),
             dict(self.row(), frameType="light"),
-            dict(self.row(), schemaVersion=2),
+            dict(self.row(), schemaVersion=1),
+            dict(self.row(), index=-1),
+            dict(self.row(), format="png"),
+            dict(self.row(), color={"layout": "cfa", "pattern": "RGGX", "method": "statistics",
+                                    "measuredOn": "superpixel"}),
+            dict(self.row(), stack={"kind": "master", "method": "guess", "framesFromHeader": None}),
+            dict(self.row(), video={"frames": 1}),
             dict(self.row(), fileId=""),
             dict(self.row(), sha256="xyz"),
             dict(self.row(), flags=["nope"]),
             dict(self.row(), reason={"code": "unreadable"}),
             dict(self.row(), image={"width": 1}),
-            dict(self.row(), bias={"readNoiseAdu": math.nan}),
-            dict(self.row(), bias={"readNoiseAdu": True}),
+            dict(self.row(), bias={"readNoiseAdu": math.nan, "noiseAdu": 1.0, "rowPatternAdu": 0.0,
+                                   "columnPatternAdu": 0.0}),
+            dict(self.row(), bias={"readNoiseAdu": True, "noiseAdu": 1.0, "rowPatternAdu": 0.0,
+                                   "columnPatternAdu": 0.0}),
         ]
         for row in bad:
             with self.subTest(row=row), self.assertRaises(schema.SchemaError):
                 schema.validate(row, "row")
 
     def test_version_and_columns_come_from_the_shared_schema(self):
-        self.assertEqual(schema.schema_version(), 1)
+        self.assertEqual(schema.schema_version(), 2)
         self.assertIn("science.fwhmPx", schema.csv_columns())
         self.assertEqual(analyze.base_row("f", "x")["schemaVersion"], schema.schema_version())
 

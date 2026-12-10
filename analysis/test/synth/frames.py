@@ -80,3 +80,61 @@ def write_fits(path: Path, data: np.ndarray, header: dict[str, Any] | None = Non
     else:
         fits.PrimaryHDU(data, header=hdr).writeto(path, overwrite=True)
     return path
+
+
+# T-098: colour mosaics and masters.
+
+CHANNEL_GAINS = {"R": 0.55, "G": 1.0, "B": 0.75}
+
+
+def mosaic(image: np.ndarray, pattern: str = "RGGB", gains: dict[str, float] | None = None,
+           offsets: dict[str, float] | None = None) -> np.ndarray:
+    """IMAGE (float, the scene as a mono sensor would see it) through a 2×2 colour-filter PATTERN: each sub-lattice
+    scaled by its channel's gain and shifted by its offset."""
+    gains = gains or CHANNEL_GAINS
+    offsets = offsets or {}
+    out = image.astype(np.float64).copy()
+    for k, (dy, dx) in enumerate(((0, 0), (0, 1), (1, 0), (1, 1))):
+        c = pattern[k]
+        out[dy::2, dx::2] = out[dy::2, dx::2] * gains.get(c, 1.0) + offsets.get(c, 0.0)
+    return out
+
+
+def cfa_stars(h: int = 512, w: int = 768, *, pattern: str = "RGGB", fwhm: float = 5.0, n: int = 60,
+              background: float = 900.0, noise: float = 8.0, seed: int = 11) -> np.ndarray:
+    """A colour sensor's star field (uint16): noiseless stars and sky through the mosaic, then noise."""
+    rng = np.random.default_rng(seed)
+    scene, _ = stars(h, w, n=n, fwhm=fwhm, background=background, noise=0.0, seed=seed)
+    raw = mosaic(scene.astype(np.float64), pattern) + rng.normal(0, noise, (h, w))
+    return np.clip(np.rint(raw), 0, 65535).astype(np.uint16)
+
+
+def master(single, n: int, *, seed: int = 21, as_float: bool = True, **kwargs) -> np.ndarray:
+    """The mean of N frames made by SINGLE(seed=…, **kwargs) (each a uint16 frame or (frame, …) tuple): float32,
+    or rounded to uint16 as some programs store masters."""
+    acc = None
+    for i in range(n):
+        f = single(seed=seed + i, **kwargs)
+        f = f[0] if isinstance(f, tuple) else f
+        acc = f.astype(np.float64) if acc is None else acc + f
+    mean = acc / n
+    return mean.astype(np.float32) if as_float else np.clip(np.rint(mean), 0, 65535).astype(np.uint16)
+
+
+def patterned_bias(h: int = 400, w: int = 600, *, offset: float = 500.0, read_noise: float = 6.0,
+                   row_sigma: float = 3.0, seed: int = 2) -> np.ndarray:
+    """A bias with a fixed row pattern (the same for every frame: drawn from a fixed seed) of σ ROW_SIGMA."""
+    rows = np.random.default_rng(1234).normal(0, row_sigma, (h, 1))
+    rng = np.random.default_rng(seed)
+    return np.clip(np.rint(rng.normal(offset, read_noise, (h, w)) + rows), 0, 65535).astype(np.uint16)
+
+
+def shot_flat(h: int = 400, w: int = 600, *, level: float = 30000.0, gain: float = 1.0, read_noise: float = 6.0,
+              seed: int = 4) -> np.ndarray:
+    """A flat with real shot noise: Poisson electrons at GAIN e⁻/ADU, vignetting 0.8 in the corners."""
+    rng = np.random.default_rng(seed)
+    yy, xx = np.mgrid[0:h, 0:w]
+    r2 = ((xx - (w - 1) / 2) ** 2 + (yy - (h - 1) / 2) ** 2) / (((w - 1) / 2) ** 2 + ((h - 1) / 2) ** 2)
+    signal = level * (1 - 0.2 * r2)
+    adu = rng.poisson(signal * gain) / gain + rng.normal(0, read_noise, (h, w))
+    return np.clip(np.rint(adu), 0, 65535).astype(np.uint16)

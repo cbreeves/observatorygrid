@@ -45,9 +45,17 @@ def _cell(v: Any) -> str:
     if isinstance(v, int):
         return str(v)
     if isinstance(v, list):
-        v = ";".join(str(x) for x in v)
+        v = ";".join(_item(x) for x in v)
     s = str(v)
     return "'" + s if s.startswith(_FORMULA_START) else s
+
+
+def _item(x: Any) -> str:
+    """A list element: flags as they are; an object (a channel's statistics) as `name=value` pairs, e.g.
+    `channel=R median=512.0 noiseAdu=5.0 relativeToGreen=1.02`."""
+    if isinstance(x, dict):
+        return " ".join(f"{k}={_cell(val)}" for k, val in x.items())
+    return str(x)
 
 
 def to_csv(rows: list[dict[str, Any]]) -> str:

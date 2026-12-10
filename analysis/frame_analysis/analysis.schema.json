@@ -2,11 +2,12 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://observatorygrid.space/schemas/analysis.json",
   "title": "ObservatoryGrid frame analysis",
-  "x-schemaVersion": 1,
+  "x-schemaVersion": 2,
   "x-csvColumns": [
     "fileId",
     "entry",
     "part",
+    "index",
     "name",
     "group",
     "status",
@@ -15,6 +16,15 @@
     "frameType",
     "typeMethod",
     "sha256",
+    "format",
+    "conversion",
+    "color.layout",
+    "color.pattern",
+    "color.method",
+    "color.measuredOn",
+    "stack.kind",
+    "stack.method",
+    "stack.framesFromHeader",
     "image.width",
     "image.height",
     "image.sampleType",
@@ -45,6 +55,9 @@
     "science.solve.fovHeightDeg",
     "science.solve.targetInField",
     "bias.readNoiseAdu",
+    "bias.noiseAdu",
+    "bias.rowPatternAdu",
+    "bias.columnPatternAdu",
     "dark.noiseAdu",
     "dark.hotPixels",
     "dark.hotPixelFraction",
@@ -57,6 +70,18 @@
     "headerHints.filter",
     "headerHints.imageType",
     "headerHints.wcs",
+    "video.frames",
+    "video.framesFromHeader",
+    "video.sampleEvery",
+    "video.sampledFrames",
+    "video.timestamps",
+    "video.timeSource",
+    "video.frameRateFromTimestamps",
+    "video.frameRateFromHeader",
+    "video.durationSeconds",
+    "video.statusChannel",
+    "video.gpsFixFrames",
+    "channels",
     "flags"
   ],
   "$ref": "#/$defs/document",
@@ -77,6 +102,9 @@
             "truncated",
             "unreadable",
             "empty",
+            "conversion-failed",
+            "converter-missing",
+            "timeout",
             "too-large",
             "zip-limit",
             "unsafe-path",
@@ -328,10 +356,25 @@
       "type": "object",
       "additionalProperties": false,
       "required": [
-        "readNoiseAdu"
+        "readNoiseAdu",
+        "noiseAdu",
+        "rowPatternAdu",
+        "columnPatternAdu"
       ],
       "properties": {
         "readNoiseAdu": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "noiseAdu": {
+          "type": "number"
+        },
+        "rowPatternAdu": {
+          "type": "number"
+        },
+        "columnPatternAdu": {
           "type": "number"
         }
       }
@@ -385,6 +428,190 @@
         }
       }
     },
+    "color": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "layout",
+        "pattern",
+        "method",
+        "measuredOn"
+      ],
+      "properties": {
+        "layout": {
+          "enum": [
+            "mono",
+            "cfa",
+            "rgb"
+          ]
+        },
+        "pattern": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[RGBCMYW]{4}$"
+        },
+        "method": {
+          "enum": [
+            "conversion",
+            "format",
+            "header-hint",
+            "statistics",
+            "none"
+          ]
+        },
+        "measuredOn": {
+          "enum": [
+            "image",
+            "superpixel",
+            "green-plane"
+          ]
+        }
+      }
+    },
+    "channel": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "channel",
+        "median",
+        "noiseAdu",
+        "relativeToGreen"
+      ],
+      "properties": {
+        "channel": {
+          "type": "string",
+          "maxLength": 4
+        },
+        "median": {
+          "type": "number"
+        },
+        "noiseAdu": {
+          "type": "number"
+        },
+        "relativeToGreen": {
+          "type": [
+            "number",
+            "null"
+          ]
+        }
+      }
+    },
+    "stack": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "method",
+        "framesFromHeader"
+      ],
+      "properties": {
+        "kind": {
+          "enum": [
+            "master",
+            "stacked"
+          ]
+        },
+        "method": {
+          "enum": [
+            "category",
+            "header-hint",
+            "statistics"
+          ]
+        },
+        "framesFromHeader": {
+          "type": [
+            "number",
+            "null"
+          ]
+        }
+      }
+    },
+    "video": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "frames",
+        "framesFromHeader",
+        "sampleEvery",
+        "sampledFrames",
+        "timestamps",
+        "timeSource",
+        "frameRateFromTimestamps",
+        "frameRateFromHeader",
+        "durationSeconds",
+        "statusChannel",
+        "gpsFixFrames"
+      ],
+      "properties": {
+        "frames": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "framesFromHeader": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "sampleEvery": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "sampledFrames": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "timestamps": {
+          "enum": [
+            "present",
+            "partial",
+            "none",
+            "invalid"
+          ]
+        },
+        "timeSource": {
+          "enum": [
+            "ser-trailer",
+            "adv-utc",
+            "none"
+          ]
+        },
+        "frameRateFromTimestamps": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "frameRateFromHeader": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "durationSeconds": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "statusChannel": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "gpsFixFrames": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        }
+      }
+    },
     "headerHints": {
       "type": "object",
       "additionalProperties": false,
@@ -433,6 +660,7 @@
         "fileId",
         "entry",
         "part",
+        "index",
         "name",
         "group",
         "status",
@@ -440,17 +668,23 @@
         "frameType",
         "typeMethod",
         "sha256",
+        "format",
+        "conversion",
         "image",
         "science",
         "bias",
         "dark",
         "flat",
         "headerHints",
+        "color",
+        "channels",
+        "stack",
+        "video",
         "flags"
       ],
       "properties": {
         "schemaVersion": {
-          "const": 1
+          "const": 2
         },
         "fileId": {
           "type": "string",
@@ -467,6 +701,13 @@
             "string",
             "null"
           ]
+        },
+        "index": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
         },
         "name": {
           "type": "string"
@@ -522,6 +763,24 @@
           ],
           "pattern": "^[0-9a-f]{64}$"
         },
+        "format": {
+          "enum": [
+            "fits",
+            "xisf",
+            "raw",
+            "ser",
+            "adv",
+            "avi",
+            null
+          ]
+        },
+        "conversion": {
+          "enum": [
+            "siril-cli",
+            "ffmpeg",
+            null
+          ]
+        },
         "image": {
           "anyOf": [
             {
@@ -576,6 +835,49 @@
           "anyOf": [
             {
               "$ref": "#/$defs/headerHints"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "color": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/color"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "channels": {
+          "anyOf": [
+            {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/channel"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "stack": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/stack"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "video": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/video"
             },
             {
               "type": "null"
@@ -693,11 +995,13 @@
         "skipped",
         "byType",
         "groups",
-        "calibration"
+        "calibration",
+        "stacked",
+        "videos"
       ],
       "properties": {
         "schemaVersion": {
-          "const": 1
+          "const": 2
         },
         "rows": {
           "type": "integer",
@@ -771,7 +1075,8 @@
             "darkExposuresSecondsFromHeader",
             "flatFilters",
             "medianReadNoiseAdu",
-            "darkSignal"
+            "darkSignal",
+            "masters"
           ],
           "properties": {
             "darkExposuresSecondsFromHeader": {
@@ -801,8 +1106,44 @@
                   "type": "null"
                 }
               ]
+            },
+            "masters": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "bias",
+                "dark",
+                "flat",
+                "dark-flat"
+              ],
+              "properties": {
+                "bias": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "dark": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "flat": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "dark-flat": {
+                  "type": "integer",
+                  "minimum": 0
+                }
+              }
             }
           }
+        },
+        "stacked": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "videos": {
+          "type": "integer",
+          "minimum": 0
         }
       }
     },
@@ -816,7 +1157,7 @@
       ],
       "properties": {
         "schemaVersion": {
-          "const": 1
+          "const": 2
         },
         "summary": {
           "$ref": "#/$defs/summary"
