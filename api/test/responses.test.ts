@@ -1260,9 +1260,20 @@ test('analysis rows: both parties read them, paged in order and by type; progres
   for (const who of [asObs, asOwner]) {
     const r = await call('GET /api/responses/{id}', { id }, undefined, who);
     assert.deepEqual((r.body.response as Item).analysis, {
-      startedAt: '2026-12-21T12:00:01.000Z', analyzedAt: '2026-12-21T13:00:00.000Z', progress: { files: 2, filesDone: 1, rows: 146 }, summary, runs: 1,
+      startedAt: '2026-12-21T12:00:01.000Z', analyzedAt: '2026-12-21T13:00:00.000Z', progress: { files: 2, filesDone: 1, rows: 146 }, summary,
+      report: null, runs: 1,
     });
   }
+  // The request-fit report (T-100), once AnalysisReadyFunction has stored it: both parties see it.
+  const report = { version: 1, computedAt: '2026-12-21T13:00:05.000Z', outcome: 'fail', checks: [{ key: 'frames', target: 'M 57', window: null, strength: null, outcome: 'fail', reason: 'No frames of M 57.' }], integration: [], coverage: [], excluded: { frames: 0, byFlag: {} }, consistency: [] };
+  responseItem(id)!.analysisReport = JSON.stringify(report);
+  for (const who of [asObs, asOwner]) {
+    const r = await call('GET /api/responses/{id}', { id }, undefined, who);
+    assert.deepEqual(((r.body.response as Item).analysis as Item).report, report);
+  }
+  responseItem(id)!.analysisReport = '{not json';
+  assert.equal((((await call('GET /api/responses/{id}', { id }, undefined, asOwner)).body.response as Item).analysis as Item).report, null);
+  delete responseItem(id)!.analysisReport;
   // Refusals: bad type, cursor or parameter; a cursor of another response.
   assert.equal((await callQ(ANALYSIS, { id }, { type: 'lights' }, asObs)).status, 400);
   assert.equal((await callQ(ANALYSIS, { id }, { cursor: 'not!base64' }, asObs)).status, 400);
@@ -1295,9 +1306,12 @@ test('re-run: requests:moderate, from analysis-failed (or never started) only, a
   assert.equal((await call(RERUN, { id }, { reason: 'Retry', extra: 1 }, asAdmin)).status, 400);
   assert.equal(db.tables.authz.length, 0);
 
+  responseItem(id)!.analysisReport = '{"version":1}';
   const r = await call(RERUN, { id }, { reason: 'Spot capacity' }, asAdmin);
   assert.equal(r.status, 200, JSON.stringify(r.body));
   assert.equal((r.body.response as Item).status, 'analyzing');
+  // A re-run's report replaces the old one; until then there is none (T-100).
+  assert.equal(responseItem(id)!.analysisReport, undefined);
   assert.deepEqual(executions.map((e) => e.name), [id, `${id}.r2`]);
   assert.deepEqual(executions[1].input, { requestId: REQ, responseId: keyPart(id) });
   const item = responseItem(id)!;

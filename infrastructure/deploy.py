@@ -104,6 +104,9 @@ API_REVIEW_CHECKS = [
     "UpdateItem on ResponsesTable in REQ# partitions, GetItem on RequestsTable (REQ#) and ProfileTable, "
     "ses:SendEmail on the identity and configuration set only; no Lambda permission (only the analysis "
     "state machine's role invokes it); the export observatorygrid-analysis-ready-function-arn is an Add",
+    # Request-fit report (T-100, docs/design/frame-analysis.md section 3.5).
+    "AnalysisReadyRole's Responses statement gains dynamodb:Query (ResponsesTable, REQ# partitions only, no "
+    "index) to read a response's analysis rows; AnalysisReadyFunction is a Modify (512 MB, 50 s)",
 ]
 
 # What the human checks in the analysis step's change set (README "9. Frame analysis").
