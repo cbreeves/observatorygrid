@@ -9,6 +9,8 @@ import { HttpError, json, type Result } from './http.ts';
 import type { KmsSender } from './kms.ts';
 import type { Principal } from './middleware.ts';
 import { count } from './usage.ts';
+import { endedAt, setResponsesRetention } from './response-retention.ts';
+import type { Sender } from './response-files.ts';
 import { soonestStart, type FieldErrors, type RequestInput, type RequestStatus } from '../../../shared/requests/index.ts';
 
 export interface RequestsDeps {
@@ -28,6 +30,11 @@ export interface RequestsDeps {
   /** Decrypts the caller's own site locations (context { purpose: site-location, sub }). */
   kms: KmsSender;
   dataKeyId: string;
+  /**
+   * ResponsesTable: when a request leaves `published`, its responses get their retention (request-responses.md §8,
+   * lib/response-retention.ts). Unset in tests that don't exercise it.
+   */
+  responsesTable?: string;
 }
 
 export const REQUESTS_LIMITS = {
@@ -70,6 +77,8 @@ export interface StoredRequest {
   expiredAt?: string;
   changedAt?: string;
   moderation?: { reason: string; at: string };
+  /** When its responses were given their retention (§8); the daily sweep retries requests without it. */
+  retentionSetAt?: string;
 }
 
 // ------------------------------------------------------------ errors
@@ -177,7 +186,38 @@ export async function expireIfDue(deps: RequestsDeps, r: StoredRequest): Promise
     return (await getRequest(deps, r.id)) ?? r;
   }
   count('event', 'requests.expired');
-  return { ...r, status: 'expired', expiredAt: iso, updatedAt: iso, version: r.version + 1 };
+  const expired: StoredRequest = { ...r, status: 'expired', expiredAt: iso, updatedAt: iso, version: r.version + 1 };
+  await retainResponses(deps, expired, false);
+  return expired;
+}
+
+/**
+ * The close hook (request-responses.md §8): the ended request's responses get `retainUntil`, then the request is
+ * stamped `retentionSetAt`. A failure is logged (no id) and left to the daily sweep, which retries every ended
+ * request without the stamp, so closing or reading a request never fails because of it. `strict` (the sweep)
+ * rethrows instead.
+ */
+export async function retainResponses(deps: RequestsDeps, r: StoredRequest, strict: boolean): Promise<boolean> {
+  const ended = endedAt(r);
+  if (!deps.responsesTable || !ended) return false;
+  try {
+    await setResponsesRetention(deps.db as unknown as Sender, deps.responsesTable, r.id, ended);
+    // Not conditional on the version: the stamp only says the hook ran, whatever else changed.
+    await deps.db.send(
+      new UpdateCommand({
+        TableName: deps.table,
+        Key: { pk: pkOf(r.id), sk: META_SK },
+        UpdateExpression: 'SET retentionSetAt = :at',
+        ConditionExpression: 'attribute_exists(pk)',
+        ExpressionAttributeValues: { ':at': new Date(deps.clock()).toISOString() },
+      }),
+    );
+    return true;
+  } catch (err) {
+    if (strict) throw err;
+    console.error(JSON.stringify({ event: 'requests-retention-hook-failed', error: err instanceof Error ? err.name : 'unknown' }));
+    return false;
+  }
 }
 
 /** The caller's own request, expired if due; anyone else's, or a malformed id, is 404. */

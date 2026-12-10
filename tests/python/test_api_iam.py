@@ -410,8 +410,24 @@ class RequestsRoleRights(unittest.TestCase):
                 if isinstance(r, dict) and "Fn::Sub" in r:
                     self.assertNotRegex(r["Fn::Sub"], r"(ProfileTable|ApplicationsTable)\.Arn", s["Sid"])
 
+    def test_responses_only_for_retention(self):
+        # The close hook (T-074, request-responses.md §8): Query of keys and retainUntil, UpdateItem of the two
+        # retention attributes, both in REQ# partitions, with the Null guard.
+        on = [s for s in self.statements if RESPONSES in as_list(s["Resource"])]
+        self.assertEqual([s["Sid"] for s in on], ["ResponsesRetentionRead", "ResponsesRetentionWrite"])
+        read, write = on
+        self.assertEqual(as_list(read["Action"]), ["dynamodb:Query"])
+        self.assertEqual(condition(read, "ForAllValues:StringEquals", "dynamodb:Attributes"), ["pk", "sk", "retainUntil"])
+        self.assertEqual(condition(read, "StringEquals", "dynamodb:Select"), "SPECIFIC_ATTRIBUTES")
+        self.assertEqual(as_list(write["Action"]), ["dynamodb:UpdateItem"])
+        self.assertEqual(condition(write, "ForAllValues:StringEquals", "dynamodb:Attributes"), ["pk", "sk", "retainUntil", "retainBucket"])
+        for s in on:
+            self.assertEqual(condition(s, "ForAllValues:StringLike", "dynamodb:LeadingKeys"), ["REQ#*"], s["Sid"])
+            self.assertEqual(condition(s, "Null", "dynamodb:Attributes"), "false", s["Sid"])
+
     def test_no_other_table(self):
-        allowed = ("RequestsTable", "EquipmentTable", "ProfileTable", "ApplicationsTable", "AuthzTable", "UsageTable")
+        # ResponsesTable only as checked in test_responses_only_for_retention.
+        allowed = ("RequestsTable", "EquipmentTable", "ProfileTable", "ApplicationsTable", "AuthzTable", "UsageTable", "ResponsesTable")
         for s in self.statements:
             for resource in as_list(s["Resource"]):
                 if isinstance(resource, dict) and "Fn::GetAtt" in resource and resource["Fn::GetAtt"][0].endswith("Table"):

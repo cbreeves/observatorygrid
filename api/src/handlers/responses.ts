@@ -32,6 +32,7 @@ import {
   respSk, uploadPrefix, uploadSk, type PurgeDeps, type PurgeTarget, type Raw, type Sender,
 } from '../lib/response-files.ts';
 import { DetailedError, detailed, ID as REQUEST_ID, invalid, type StoredRequest } from '../lib/requests-store.ts';
+import { endedAt, retentionOf, setRetention, uploadRetentionOf } from '../lib/response-retention.ts';
 import { ddb } from '../lib/sessions.ts';
 import { count } from '../lib/usage.ts';
 import {
@@ -102,6 +103,11 @@ export interface StoredResponse {
   uploads: number;
   usedBytes: number;
   retainUntil?: string;
+  /** retainUntil's month, the by-retention index's key; dropped once the files have expired (§8). */
+  retainBucket?: string;
+  /** When the researcher was warned that the files will be deleted (§7), once. */
+  retentionWarnedAt?: string;
+  filesExpiredAt?: string;
   createdAt: string;
   updatedAt: string;
   submittedAt?: string;
@@ -120,6 +126,9 @@ interface StoredFile {
   s3Key: string;
   uploadedAt: string;
   inspection?: Inspection;
+  /** The warnings computed at inspection (observation-inspect.ts); the views compute them again, live. */
+  warnings?: unknown[];
+  inspectedAt?: string;
 }
 
 interface StoredUpload {
@@ -140,6 +149,13 @@ interface StoredUpload {
   parts?: number;
   /** No observerSub: only response items carry it, so by-observer stays sparse (api.yaml ResponsesTable). */
   createdAt: string;
+  /** In by-retention under `UPLOAD`: when the sweep may release it as stale (lib/response-retention.ts). */
+  retainUntil: string;
+  retainBucket: string;
+  /** Set by inspection when the object arrived before the upload was completed; carried into the file. */
+  inspection?: Inspection;
+  warnings?: unknown[];
+  inspectedAt?: string;
 }
 
 // ------------------------------------------------------------ errors and small helpers
@@ -287,6 +303,8 @@ async function create(deps: ResponsesDeps, principal: Principal, requestId: stri
 
   const key = deps.newId();
   const iso = now(deps);
+  // A response to a request that has already ended is retained from that end, like the others (§8).
+  const ended = endedAt(request);
   const item: StoredResponse = {
     pk: reqPk(requestId),
     sk: respSk(key),
@@ -306,10 +324,21 @@ async function create(deps: ResponsesDeps, principal: Principal, requestId: stri
     reservedBytes: 0,
     uploads: 0,
     usedBytes: 0,
+    ...(ended ? retentionOf(ended) : {}),
     createdAt: iso,
     updatedAt: iso,
   };
   await deps.db.send(new PutCommand({ TableName: deps.tables.responses, Item: plain(item) as unknown as Raw, ConditionExpression: 'attribute_not_exists(pk)' }));
+  if (!ended) {
+    // The request may have ended while this was written, after its close hook listed the responses: read it again
+    // (consistently) and set the retention here if so. Either the hook saw this response or this sees the end.
+    const fresh = await getRequest(deps, requestId);
+    const endedNow = fresh && endedAt(fresh);
+    if (endedNow) {
+      await setRetention(deps.db as unknown as Sender, deps.tables.responses, item, endedNow);
+      Object.assign(item, retentionOf(endedNow));
+    }
+  }
   count('event', 'responses.created');
   return json(201, { response: ownerView(item) });
 }
@@ -603,7 +632,10 @@ async function startUpload(deps: ResponsesDeps, principal: Principal, id: string
     kind: plan.kind,
     ...(plan.kind === 'multipart' ? { partBytes: plan.partBytes, parts: plan.parts } : {}),
     createdAt: now(deps),
+    retainUntil: '',
+    retainBucket: '',
   };
+  Object.assign(upload, uploadRetentionOf(upload.createdAt));
   upload.sk = uploadSk(r.id, upload.id);
   await reserve(deps, r, upload);
 
@@ -737,7 +769,33 @@ async function completeUpload(deps: ResponsesDeps, principal: Principal, id: str
     throw new HttpError(409, 'size_mismatch', 'The file that arrived is not the size you declared. Upload it again.');
   }
   const iso = now(deps);
-  const file: StoredFile = {
+  // Inspection may have stored its result on the upload already (the object arrived before this call): it moves to
+  // the file. The upload's delete is conditional on that result being the one read, so a result written meanwhile
+  // cancels the transaction, and the upload is read again (observation-inspect.ts).
+  let current: StoredUpload = u;
+  for (let attempt = 0; ; attempt++) {
+    const file = fileOf(r, current, size, iso);
+    try {
+      await settle(deps, r, current, file, size);
+    } catch (err) {
+      if (!isCancelled(err)) throw err;
+      // Completed meanwhile (a retry), or the response changed (removed by moderation): say so; nothing is counted twice.
+      const done = await getItem(deps, deps.tables.responses, { pk: r.pk, sk: file.sk });
+      if (done) return json(200, { file: fileView(done as unknown as StoredFile, undefined, r) });
+      const again = (await getItem(deps, deps.tables.responses, { pk: current.pk, sk: current.sk })) as StoredUpload | undefined;
+      if (attempt < 2 && again && again.inspectedAt !== current.inspectedAt) {
+        current = again;
+        continue;
+      }
+      throw conflict();
+    }
+    count('event', 'responses.upload-completed', u.kind);
+    return json(201, { file: fileView(file, undefined, r) });
+  }
+}
+
+function fileOf(r: StoredResponse, u: StoredUpload, size: number, iso: string): StoredFile {
+  return {
     pk: r.pk,
     sk: fileSk(r.id, u.fileId),
     id: u.fileId,
@@ -749,42 +807,41 @@ async function completeUpload(deps: ResponsesDeps, principal: Principal, id: str
     bytes: size,
     s3Key: u.s3Key,
     uploadedAt: iso,
+    ...(u.inspectedAt ? { inspection: u.inspection, warnings: u.warnings, inspectedAt: u.inspectedAt } : {}),
   };
+}
+
+/** The reservation becomes the file, in one transaction with the quota and the response's totals. */
+async function settle(deps: ResponsesDeps, r: StoredResponse, u: StoredUpload, file: StoredFile, size: number): Promise<void> {
+  const iso = file.uploadedAt;
   const unused = u.bytes - size;
-  try {
-    await transact(deps, [
-      {
-        Update: {
-          TableName: deps.tables.responses,
-          Key: { pk: obsPk(r.observerSub), sk: QUOTA_SK },
-          UpdateExpression: 'SET usedBytes = usedBytes + :freed, storedBytes = storedBytes + :size, reservedBytes = reservedBytes + :released',
-          ConditionExpression: 'attribute_exists(pk)',
-          ExpressionAttributeValues: { ':freed': -unused, ':size': size, ':released': -u.bytes },
-        },
+  const sameInspection = u.inspectedAt
+    ? { ConditionExpression: 'attribute_exists(pk) AND inspectedAt = :inspected', ExpressionAttributeValues: { ':inspected': u.inspectedAt } }
+    : { ConditionExpression: 'attribute_exists(pk) AND attribute_not_exists(inspectedAt)' };
+  await transact(deps, [
+    {
+      Update: {
+        TableName: deps.tables.responses,
+        Key: { pk: obsPk(r.observerSub), sk: QUOTA_SK },
+        UpdateExpression: 'SET usedBytes = usedBytes + :freed, storedBytes = storedBytes + :size, reservedBytes = reservedBytes + :released',
+        ConditionExpression: 'attribute_exists(pk)',
+        ExpressionAttributeValues: { ':freed': -unused, ':size': size, ':released': -u.bytes },
       },
-      {
-        Update: {
-          TableName: deps.tables.responses,
-          Key: { pk: r.pk, sk: r.sk },
-          UpdateExpression:
-            'SET usedBytes = usedBytes + :freed, bytes = bytes + :size, reservedBytes = reservedBytes + :released, fileCount = fileCount + :one, uploads = uploads + :less, updatedAt = :at',
-          ConditionExpression: '#s = :licensed',
-          ExpressionAttributeNames: { '#s': 'status' },
-          ExpressionAttributeValues: { ':freed': -unused, ':size': size, ':released': -u.bytes, ':one': 1, ':less': -1, ':at': iso, ':licensed': 'licensed' },
-        },
+    },
+    {
+      Update: {
+        TableName: deps.tables.responses,
+        Key: { pk: r.pk, sk: r.sk },
+        UpdateExpression:
+          'SET usedBytes = usedBytes + :freed, bytes = bytes + :size, reservedBytes = reservedBytes + :released, fileCount = fileCount + :one, uploads = uploads + :less, updatedAt = :at',
+        ConditionExpression: '#s = :licensed',
+        ExpressionAttributeNames: { '#s': 'status' },
+        ExpressionAttributeValues: { ':freed': -unused, ':size': size, ':released': -u.bytes, ':one': 1, ':less': -1, ':at': iso, ':licensed': 'licensed' },
       },
-      { Put: { TableName: deps.tables.responses, Item: plain(file) as unknown as Raw, ConditionExpression: 'attribute_not_exists(pk)' } },
-      { Delete: { TableName: deps.tables.responses, Key: { pk: u.pk, sk: u.sk }, ConditionExpression: 'attribute_exists(pk)' } },
-    ]);
-  } catch (err) {
-    if (!isCancelled(err)) throw err;
-    // Completed meanwhile (a retry), or the response changed (removed by moderation): say so; nothing is counted twice.
-    const done = await getItem(deps, deps.tables.responses, { pk: r.pk, sk: file.sk });
-    if (done) return json(200, { file: fileView(done as unknown as StoredFile, undefined, r) });
-    throw conflict();
-  }
-  count('event', 'responses.upload-completed', u.kind);
-  return json(201, { file: fileView(file, undefined, r) });
+    },
+    { Put: { TableName: deps.tables.responses, Item: plain(file) as unknown as Raw, ConditionExpression: 'attribute_not_exists(pk)' } },
+    { Delete: { TableName: deps.tables.responses, Key: { pk: u.pk, sk: u.sk }, ...sameInspection } },
+  ]);
 }
 
 /** Cancels an upload: S3 forgets it and the reservation is released. */

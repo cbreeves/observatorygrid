@@ -4,8 +4,8 @@
 // uses, and an S3 bucket that records objects and multipart uploads. Presigning is real (local signing, nothing sent).
 import assert from 'node:assert/strict';
 import {
-  AbortMultipartUploadCommand, CompleteMultipartUploadCommand, CreateMultipartUploadCommand, DeleteObjectCommand, HeadObjectCommand,
-  ListPartsCommand, S3Client,
+  AbortMultipartUploadCommand, CompleteMultipartUploadCommand, CreateMultipartUploadCommand, DeleteObjectCommand, DeleteObjectsCommand,
+  GetObjectCommand, HeadObjectCommand, ListObjectsV2Command, ListPartsCommand, S3Client,
 } from '@aws-sdk/client-s3';
 import { DeleteCommand, GetCommand, PutCommand, QueryCommand, TransactWriteCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb';
 import type { DocClient } from '../src/lib/authz.ts';
@@ -73,7 +73,21 @@ export class FakeDb {
     const names = (input.ExpressionAttributeNames ?? {}) as Record<string, string>;
     const expr = String(input.KeyConditionExpression);
     let rows: Item[];
-    if (input.IndexName) {
+    if (input.IndexName === 'by-retention') {
+      assert.equal(table, 'responses');
+      const m = /^retainBucket = (:\w+) AND retainUntil <= (:\w+)$/.exec(expr);
+      assert.ok(m, expr);
+      // Sparse: only items carrying both keys.
+      rows = this.tables[table].filter((r) => r.retainBucket === values[m[1]] && typeof r.retainUntil === 'string' && r.retainUntil <= String(values[m[2]]));
+      rows.sort((a, b) => String(a.retainUntil).localeCompare(String(b.retainUntil)));
+    } else if (input.IndexName === 'by-status') {
+      // The requests expiry sweep's reads (the close hook's tests).
+      assert.equal(table, 'requests');
+      const m = /^(#?\w+) = (:\w+)$/.exec(expr);
+      assert.ok(m && (names[m[1]] ?? m[1]) === 'status', expr);
+      rows = this.tables[table].filter((r) => r.status === values[m[2]] && r.publishedAt !== undefined);
+      rows.sort((a, b) => String(a.publishedAt).localeCompare(String(b.publishedAt)));
+    } else if (input.IndexName) {
       assert.equal(`${table}/${input.IndexName}`, 'responses/by-observer');
       const m = /^(#?\w+) = (:\w+)$/.exec(expr);
       assert.ok(m && (names[m[1]] ?? m[1]) === 'observerSub', expr);
@@ -142,9 +156,11 @@ export class FakeDb {
     const name = (t: string) => names[t] ?? t;
     const row = existing ?? { ...key };
     if (!existing) this.tables[table].push(row);
-    const expr = String(body.UpdateExpression);
-    assert.ok(expr.startsWith('SET '), expr);
-    for (const assignment of expr.slice(4).split(/,\s*(?![^(]*\))/)) {
+    const full = String(body.UpdateExpression);
+    const [expr, removePart] = full.startsWith('REMOVE ') ? ['SET ', full.slice(7)] : full.split(' REMOVE ');
+    for (const attr of removePart ? removePart.split(/,\s*/) : []) delete row[name(attr)];
+    assert.ok(expr.startsWith('SET '), full);
+    for (const assignment of expr.slice(4).split(/,\s*(?![^(]*\))/).filter(Boolean)) {
       let m: RegExpExecArray | null;
       if ((m = /^(#?\w+) = if_not_exists\((#?\w+), (:\w+)\)(?: \+ (:\w+))?$/.exec(assignment))) {
         assert.equal(m[1], m[2]);
@@ -175,8 +191,12 @@ interface Multipart {
 /** The bucket: object sizes by key, and multipart uploads in progress. "The browser" writes with put()/putPart(). */
 export class FakeS3 {
   objects = new Map<string, number>();
+  /** Contents, for objects whose bytes matter (inspection); others read as zeros. */
+  bodies = new Map<string, Uint8Array>();
   uploads = new Map<string, Multipart>();
   calls: { name: string; input: Item }[] = [];
+  /** Keys per ListObjectsV2 page (S3's is up to 1000), small to exercise the loops. */
+  listPage = 1000;
   private n = 0;
 
   async send(cmd: unknown): Promise<unknown> {
@@ -184,6 +204,28 @@ export class FakeS3 {
     const input = (cmd as { input: Item }).input;
     this.calls.push({ name, input: structuredClone(input) });
     assert.equal(input.Bucket, BUCKET);
+    if (cmd instanceof ListObjectsV2Command) {
+      const prefix = String(input.Prefix);
+      assert.match(prefix, /^responses\/[^/]+\/[^/]+\/$/, 'lists one response prefix only');
+      // As S3: keys in order, and the continuation token marks the last key returned (so deleting listed keys
+      // between pages skips nothing).
+      const after = input.ContinuationToken === undefined ? undefined : String(input.ContinuationToken);
+      const keys = [...this.objects.keys()].filter((k) => k.startsWith(prefix) && (after === undefined || k > after)).sort();
+      const size = Math.min(this.listPage, Number(input.MaxKeys ?? 1000));
+      const page = keys.slice(0, size);
+      const more = keys.length > size;
+      return { Contents: page.map((Key) => ({ Key })), IsTruncated: more, NextContinuationToken: more ? page[page.length - 1] : undefined };
+    }
+    if (cmd instanceof DeleteObjectsCommand) {
+      const objects = (input.Delete as { Objects: { Key: string }[] }).Objects;
+      assert.ok(objects.length > 0 && objects.length <= 1000);
+      for (const { Key } of objects) {
+        assert.match(Key, /^responses\//);
+        this.objects.delete(Key);
+        this.bodies.delete(Key);
+      }
+      return {};
+    }
     const key = String(input.Key);
     assert.match(key, /^responses\//, 'only keys under responses/');
     if (cmd instanceof HeadObjectCommand) {
@@ -192,7 +234,20 @@ export class FakeS3 {
     }
     if (cmd instanceof DeleteObjectCommand) {
       this.objects.delete(key);
+      this.bodies.delete(key);
       return {};
+    }
+    if (cmd instanceof GetObjectCommand) {
+      if (!this.objects.has(key)) throw awsError('NoSuchKey');
+      const size = this.objects.get(key)!;
+      const m = /^bytes=(\d+)-(\d+)$/.exec(String(input.Range));
+      assert.ok(m, 'ranged reads only');
+      const start = Number(m[1]);
+      if (start >= size) throw awsError('InvalidRange');
+      const end = Math.min(Number(m[2]), size - 1);
+      const body = this.bodies.get(key) ?? new Uint8Array(size);
+      const bytes = body.slice(start, end + 1);
+      return { Body: { transformToByteArray: async () => bytes } };
     }
     if (cmd instanceof CreateMultipartUploadCommand) {
       const id = `mpu-${++this.n}`;
@@ -225,6 +280,12 @@ export class FakeS3 {
 
   put(key: string, size: number) {
     this.objects.set(key, size);
+  }
+
+  /** An object with real contents. */
+  putBytes(key: string, bytes: Uint8Array) {
+    this.objects.set(key, bytes.length);
+    this.bodies.set(key, bytes);
   }
 
   putPart(uploadId: string, n: number, size: number): string {
