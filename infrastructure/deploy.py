@@ -124,9 +124,19 @@ BOOTSTRAP_EQUIPMENT_ROUTES = ["GET /api/equipment",
 # to the researcher role. The moderation routes are under /api/admin, so they require `admin` like
 # every admin route (found in api.yaml); the requests function also requires requests:moderate.
 BOOTSTRAP_REQUESTS_ROUTES = ["GET /api/requests/mine", "POST /api/requests",
-                             "GET /api/requests/{id}", "PUT /api/requests/{id}", "DELETE /api/requests/{id}",
+                             "PUT /api/requests/{id}", "DELETE /api/requests/{id}",
                              "POST /api/requests/{id}/publish", "POST /api/requests/{id}/close",
-                             "POST /api/requests/{id}/cancel"]
+                             "POST /api/requests/{id}/cancel", "GET /api/requests/{id}/commitments"]
+# Science requests, observer routes (same design, §6, §7): search, commitments and researcher
+# details need the observer permission (a default grant; admins are excluded from it).
+BOOTSTRAP_REQUESTS_OBSERVER_ROUTES = ["GET /api/requests/search", "GET /api/requests/committed",
+                                      "POST /api/requests/{id}/commitments",
+                                      "PUT /api/requests/{id}/commitments",
+                                      "POST /api/requests/{id}/commitments/withdraw",
+                                      "GET /api/requests/{id}/researcher"]
+# GET /api/requests/{id} serves the owner (requests:create) and observers alike, so the route map
+# requires only `authenticated`; the requests function decides (and answers 403 to anyone else).
+BOOTSTRAP_REQUESTS_SHARED_ROUTES = ["GET /api/requests/{id}"]
 # Platform costs (docs/design/platform-costs.md §5): any signed-in user (behind the `costs` flag).
 BOOTSTRAP_COSTS_ROUTES = ["GET /api/costs"]
 # Cognito groups (roles) the bootstrap creates, with their descriptions.
@@ -182,6 +192,8 @@ def bootstrap_route_requirements(admin_routes: list[str]) -> dict[str, str]:
     requirements.update({r: "researchers:review" for r in BOOTSTRAP_REVIEW_ROUTES})
     requirements.update({r: "observer" for r in BOOTSTRAP_EQUIPMENT_ROUTES})
     requirements.update({r: "requests:create" for r in BOOTSTRAP_REQUESTS_ROUTES})
+    requirements.update({r: "observer" for r in BOOTSTRAP_REQUESTS_OBSERVER_ROUTES})
+    requirements.update({r: "authenticated" for r in BOOTSTRAP_REQUESTS_SHARED_ROUTES})
     requirements.update({r: "authenticated" for r in BOOTSTRAP_CONTACT_ROUTES})
     requirements.update({r: "authenticated" for r in BOOTSTRAP_COSTS_ROUTES})
     # After the admin routes: the Inbox routes require inbox:manage instead of admin (the floor adds admin).

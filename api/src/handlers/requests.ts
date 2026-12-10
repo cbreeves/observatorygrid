@@ -1,196 +1,40 @@
 // SPDX-License-Identifier: Apache-2.0
 // Science requests (docs/design/science-requests.md §3.6, §8, §9): researchers create, edit, publish, close and
 // cancel their requests; admins list and unpublish them; published requests expire on their own, on read and in a
-// daily sweep (the same function, invoked by an EventBridge schedule). Every route is behind the `requests` flag.
+// daily sweep (the same function, invoked by an EventBridge schedule). Observers search, see, commit to and withdraw
+// from requests, and see researcher details under §7 (lib/request-observers.ts, §6, §7). Every route is behind the
+// `requests` flag.
 //
 // RequestsTable, pk REQ#<id>:
 //   META               the request: ownerSub, status, data (the validated RequestInput), version, timestamps
 //                      (createdAt, updatedAt, publishedAt, closedAt, cancelledAt, expiredAt), changedAt (the last
 //                      confirmed change to a published request's targets, time, constraints, location or
 //                      requirements) and moderation ({ reason, at }: the last unpublish, shown to the researcher).
-//   COMMIT#<observer>  commitments (T-064). This module only marks them `needs-recheck` and deletes them.
+//   COMMIT#<observer>  commitments (layout in lib/request-observers.ts). This module marks them `needs-recheck`
+//                      and deletes them.
 // Indexes: by-status (status, publishedAt), by-owner (ownerSub, updatedAt), by-observer (observerSub, committedAt).
 //
 // The owner is checked in code: another researcher's request answers 404, exactly like a missing one.
 import { randomUUID } from 'node:crypto';
 import type { APIGatewayProxyEventV2 } from 'aws-lambda';
-import { DeleteCommand, GetCommand, PutCommand, QueryCommand, UpdateCommand, type QueryCommandInput } from '@aws-sdk/lib-dynamodb';
+import { DeleteCommand, PutCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb';
 import { isCancelled } from '../lib/applications.ts';
-import { AuthzStore, type DocClient } from '../lib/authz.ts';
+import { AuthzStore } from '../lib/authz.ts';
 import { config } from '../lib/config.ts';
 import { HttpError, json, type Result } from '../lib/http.ts';
+import { kmsClient } from '../lib/kms.ts';
 import { api, type AuthedRoute, type Principal, type Routes } from '../lib/middleware.ts';
+import { observerHandlers, ownerCommitments } from '../lib/request-observers.ts';
+import {
+  COMMIT_PREFIX, conflict, DAY_MS, detailed, DetailedError, expireIfDue, getRequest, ID, invalid, isActive, isPastDue,
+  loadOwned, MATERIAL_FIELDS, META_SK, notFound, now, ownedBy, pathId, pkOf, plain, queryAll, REQUESTS_LIMITS, withStatus,
+  wrongStatus, type Raw, type RequestsDeps, type StoredRequest,
+} from '../lib/requests-store.ts';
 import { ddb } from '../lib/sessions.ts';
 import { count } from '../lib/usage.ts';
-import { soonestStart, validateRequest, type FieldErrors, type RequestInput, type RequestStatus } from '../../../shared/requests/index.ts';
+import { validateRequest, type RequestInput, type RequestStatus } from '../../../shared/requests/index.ts';
 
-export interface RequestsDeps {
-  db: DocClient;
-  table: string;
-  /** Unpublishing is audited like every admin change (authorization.md §5). */
-  store: Pick<AuthzStore, 'writeWithAudit'>;
-  /** Milliseconds; Date.now in production. */
-  clock: () => number;
-  newId: () => string;
-}
-
-export const REQUESTS_LIMITS = {
-  /** Active (draft and published) requests per researcher (§3.6). */
-  active: 20,
-  /** Characters in an unpublish reason. */
-  reason: 500,
-  /** How far back the admin list shows requests that are no longer published. */
-  recentDays: 30,
-  /** A full request (50 targets with notes and links, a 500-point path) is well above the default 8 KiB. */
-  bodyChars: 256 * 1024,
-} as const;
-
-/** The parts of a published request whose change asks for confirmation and marks commitments for a re-check (§3.6). */
-export const MATERIAL_FIELDS = ['targets', 'time', 'constraints', 'location', 'requirements'] as const;
-
-export const INDEXES = { status: 'by-status', owner: 'by-owner', observer: 'by-observer' } as const;
-export const META_SK = 'META';
-export const COMMIT_PREFIX = 'COMMIT#';
-export const pkOf = (id: string) => `REQ#${id}`;
-
-const DAY_MS = 86_400_000;
-const ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
-
-type Raw = Record<string, unknown>;
-
-export interface StoredRequest {
-  pk: string;
-  sk: typeof META_SK;
-  id: string;
-  ownerSub: string;
-  status: RequestStatus;
-  data: RequestInput;
-  version: number;
-  createdAt: string;
-  updatedAt: string;
-  publishedAt?: string;
-  closedAt?: string;
-  cancelledAt?: string;
-  expiredAt?: string;
-  changedAt?: string;
-  moderation?: { reason: string; at: string };
-}
-
-// ------------------------------------------------------------ errors
-
-/** An HttpError whose response carries extra fields (field errors, what changed). */
-class DetailedError extends HttpError {
-  readonly detail: Raw;
-  constructor(status: number, code: string, message: string, detail: Raw) {
-    super(status, code, message);
-    this.detail = detail;
-  }
-}
-
-const invalid = (errors: FieldErrors) => new DetailedError(400, 'invalid', 'Some fields need attention.', { fields: errors });
-const notFound = () => new HttpError(404, 'not_found', 'No such request.');
-const conflict = () => new HttpError(409, 'conflict', 'This request changed meanwhile. Reload it and try again.');
-const wrongStatus = (status: RequestStatus, action: string) =>
-  new DetailedError(409, 'wrong_status', `A ${status} request cannot be ${action}.`, { status });
-
-// ------------------------------------------------------------ reads
-
-const now = (deps: RequestsDeps) => new Date(deps.clock()).toISOString();
-
-/** Removes undefined values (the document client refuses them). */
-const plain = <T>(value: T): T => JSON.parse(JSON.stringify(value)) as T;
-
-/** Whether the request's time has passed: every window, the campaign's last night or the asap deadline (§3.6). */
-export function isPastDue(r: Pick<StoredRequest, 'data' | 'publishedAt'>, at: number): boolean {
-  return soonestStart({ time: r.data.time, publishedAt: r.publishedAt }, at) === Infinity;
-}
-
-const isActive = (r: StoredRequest, at: number) => r.status === 'draft' || (r.status === 'published' && !isPastDue(r, at));
-
-async function getRequest(deps: RequestsDeps, id: string): Promise<StoredRequest | undefined> {
-  const out = (await deps.db.send(
-    new GetCommand({ TableName: deps.table, Key: { pk: pkOf(id), sk: META_SK }, ConsistentRead: true }),
-  )) as { Item?: Raw };
-  return out.Item ? (out.Item as unknown as StoredRequest) : undefined;
-}
-
-async function queryAll(deps: RequestsDeps, input: Omit<QueryCommandInput, 'TableName' | 'ExclusiveStartKey'>): Promise<Raw[]> {
-  const items: Raw[] = [];
-  let start: Raw | undefined;
-  do {
-    const page = (await deps.db.send(new QueryCommand({ ...input, TableName: deps.table, ExclusiveStartKey: start }))) as {
-      Items?: Raw[];
-      LastEvaluatedKey?: Raw;
-    };
-    items.push(...(page.Items ?? []));
-    start = page.LastEvaluatedKey;
-  } while (start);
-  return items;
-}
-
-const metaOnly = (items: Raw[]) => items.filter((i) => i.sk === META_SK) as unknown as StoredRequest[];
-
-/** A researcher's requests (by-owner), newest change first. The index is eventually consistent. */
-async function ownedBy(deps: RequestsDeps, sub: string): Promise<StoredRequest[]> {
-  return metaOnly(
-    await queryAll(deps, {
-      IndexName: INDEXES.owner,
-      KeyConditionExpression: '#o = :sub',
-      ExpressionAttributeNames: { '#o': 'ownerSub' },
-      ExpressionAttributeValues: { ':sub': sub },
-      ScanIndexForward: false,
-    }),
-  );
-}
-
-/** Requests with `status` (by-status), optionally only those published since `since`. */
-async function withStatus(deps: RequestsDeps, status: RequestStatus, since?: string): Promise<StoredRequest[]> {
-  return metaOnly(
-    await queryAll(deps, {
-      IndexName: INDEXES.status,
-      KeyConditionExpression: since ? '#s = :s AND #p >= :since' : '#s = :s',
-      ExpressionAttributeNames: since ? { '#s': 'status', '#p': 'publishedAt' } : { '#s': 'status' },
-      ExpressionAttributeValues: since ? { ':s': status, ':since': since } : { ':s': status },
-      ScanIndexForward: false,
-    }),
-  );
-}
-
-/**
- * Marks a published request whose time has passed as expired (§9: expiry on read), and returns it as it now is.
- * Conditional on it still being published, so the sweep and a read can race safely.
- */
-async function expireIfDue(deps: RequestsDeps, r: StoredRequest): Promise<StoredRequest> {
-  const at = deps.clock();
-  if (r.status !== 'published' || !isPastDue(r, at)) return r;
-  const iso = new Date(at).toISOString();
-  try {
-    await deps.db.send(
-      new UpdateCommand({
-        TableName: deps.table,
-        Key: { pk: pkOf(r.id), sk: META_SK },
-        UpdateExpression: 'SET #s = :expired, expiredAt = :at, updatedAt = :at, #v = #v + :one',
-        ConditionExpression: '#s = :published',
-        ExpressionAttributeNames: { '#s': 'status', '#v': 'version' },
-        ExpressionAttributeValues: { ':expired': 'expired', ':published': 'published', ':at': iso, ':one': 1 },
-      }),
-    );
-  } catch (err) {
-    if (!isCancelled(err)) throw err;
-    // Changed meanwhile (expired by the sweep, closed, unpublished): read what it is now.
-    return (await getRequest(deps, r.id)) ?? r;
-  }
-  count('event', 'requests.expired');
-  return { ...r, status: 'expired', expiredAt: iso, updatedAt: iso, version: r.version + 1 };
-}
-
-/** The caller's own request, expired if due; anyone else's, or a malformed id, is 404. */
-async function loadOwned(deps: RequestsDeps, principal: Principal, id: string | undefined): Promise<StoredRequest> {
-  if (!id || !ID.test(id)) throw notFound();
-  const r = await getRequest(deps, id);
-  if (!r || r.ownerSub !== principal.sub) throw notFound();
-  return expireIfDue(deps, r);
-}
+export { COMMIT_PREFIX, INDEXES, isPastDue, MATERIAL_FIELDS, META_SK, pkOf, REQUESTS_LIMITS, type RequestsDeps, type StoredRequest } from '../lib/requests-store.ts';
 
 // ------------------------------------------------------------ views
 
@@ -263,8 +107,23 @@ async function create(deps: RequestsDeps, principal: Principal, body: Raw): Prom
   return json(201, { request: ownerView(item) });
 }
 
+/**
+ * GET /api/requests/{id}, for both audiences: the owner (requests:create) gets their own request as they wrote it;
+ * an observer gets the observer view (published, or one they committed to) with the checklist per pair. A researcher
+ * who isn't an observer asking for someone else's request gets 404, as before; anyone else 403.
+ */
 async function getOne(deps: RequestsDeps, principal: Principal, id: string | undefined): Promise<Result> {
-  return json(200, { request: ownerView(await loadOwned(deps, principal, id)) });
+  if (principal.has(REQUESTS_CREATE) && id && ID.test(id)) {
+    const r = await getRequest(deps, id);
+    if (r && r.ownerSub === principal.sub) return json(200, { request: ownerView(await expireIfDue(deps, r)) });
+  }
+  if (principal.has(OBSERVER)) return observerHandlers.detail(deps, principal, id);
+  if (principal.has(REQUESTS_CREATE)) throw notFound();
+  throw new HttpError(403, 'forbidden', 'You do not have permission to do that.');
+}
+
+async function listCommitments(deps: RequestsDeps, principal: Principal, id: string | undefined): Promise<Result> {
+  return ownerCommitments(deps, await loadOwned(deps, principal, id));
 }
 
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
@@ -525,19 +384,14 @@ export function isScheduledEvent(event: unknown): boolean {
 
 // ------------------------------------------------------------ routes
 
-async function detailed(fn: () => Promise<Result>): Promise<Result> {
-  try {
-    return await fn();
-  } catch (err) {
-    if (err instanceof DetailedError) return json(err.status, { error: err.code, message: err.message, ...err.detail });
-    throw err;
-  }
-}
-
-const pathId = (event: { pathParameters?: Record<string, string | undefined> }) => event.pathParameters?.id;
+const REQUESTS_CREATE = 'requests:create';
+const OBSERVER = 'observer';
 
 type RouteBody = Omit<AuthedRoute, 'auth' | 'flag' | 'require'>;
-const researcher = (r: RouteBody): AuthedRoute => ({ auth: 'requests:create', flag: 'requests', ...r });
+const researcher = (r: RouteBody): AuthedRoute => ({ auth: REQUESTS_CREATE, flag: 'requests', ...r });
+// Search, commitments and researcher details: the observer permission (§6, §9), a default grant that admins are
+// excluded from.
+const observer = (r: RouteBody): AuthedRoute => ({ auth: OBSERVER, flag: 'requests', ...r });
 // /api/admin/* keeps the admin permission (the admin floor, authorization.md §6), on top of requests:moderate.
 const moderator = (r: RouteBody): AuthedRoute => ({ auth: 'requests:moderate', require: 'admin', flag: 'requests', ...r });
 
@@ -546,7 +400,22 @@ export function requestsRoutes(deps: () => RequestsDeps): Routes {
   return {
     'GET /api/requests/mine': researcher({ handle: ({ principal }) => listMine(deps(), principal) }),
     'POST /api/requests': researcher({ maxBodyBytes: big, handle: ({ principal, body }) => detailed(() => create(deps(), principal, body)) }),
-    'GET /api/requests/{id}': researcher({ handle: ({ principal, event }) => getOne(deps(), principal, pathId(event)) }),
+    // Both audiences; the permission is decided in getOne.
+    'GET /api/requests/{id}': { auth: 'authenticated', flag: 'requests', handle: ({ principal, event }) => getOne(deps(), principal, pathId(event)) },
+    'GET /api/requests/{id}/commitments': researcher({ handle: ({ principal, event }) => listCommitments(deps(), principal, pathId(event)) }),
+    'GET /api/requests/search': observer({ handle: ({ principal, event }) => detailed(() => observerHandlers.search(deps(), principal, event.queryStringParameters)) }),
+    'GET /api/requests/committed': observer({ handle: ({ principal }) => observerHandlers.committed(deps(), principal) }),
+    'POST /api/requests/{id}/commitments': observer({
+      handle: ({ principal, event, body }) => detailed(() => observerHandlers.commit(deps(), principal, pathId(event), body)),
+    }),
+    'PUT /api/requests/{id}/commitments': observer({
+      handle: ({ principal, event, body }) => detailed(() => observerHandlers.change(deps(), principal, pathId(event), body)),
+    }),
+    'POST /api/requests/{id}/commitments/withdraw': observer({
+      body: false,
+      handle: ({ principal, event }) => detailed(() => observerHandlers.withdraw(deps(), principal, pathId(event))),
+    }),
+    'GET /api/requests/{id}/researcher': observer({ handle: ({ principal, event }) => observerHandlers.researcher(deps(), principal, pathId(event)) }),
     'PUT /api/requests/{id}': researcher({
       maxBodyBytes: big,
       handle: ({ principal, event, body }) => detailed(() => update(deps(), principal, pathId(event), body)),
@@ -588,6 +457,11 @@ function productionDeps(): RequestsDeps {
     store: new AuthzStore({ db: ddb, table: config.authzTable }),
     clock: Date.now,
     newId: randomUUID,
+    equipmentTable: config.equipmentTable,
+    profileTable: config.profileTable,
+    applicationsTable: config.applicationsTable,
+    kms: kmsClient,
+    dataKeyId: config.dataKeyId,
   };
   return production;
 }

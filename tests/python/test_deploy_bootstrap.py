@@ -82,9 +82,13 @@ EQUIPMENT_ROUTES = ["GET /api/equipment",
                     "PUT /api/equipment/profile"]
 
 REQUESTS_ROUTES = ["GET /api/requests/mine", "POST /api/requests",
-                   "GET /api/requests/{id}", "PUT /api/requests/{id}", "DELETE /api/requests/{id}",
+                   "PUT /api/requests/{id}", "DELETE /api/requests/{id}",
                    "POST /api/requests/{id}/publish", "POST /api/requests/{id}/close",
-                   "POST /api/requests/{id}/cancel"]
+                   "POST /api/requests/{id}/cancel", "GET /api/requests/{id}/commitments"]
+REQUESTS_OBSERVER_ROUTES = ["GET /api/requests/search", "GET /api/requests/committed",
+                            "POST /api/requests/{id}/commitments", "PUT /api/requests/{id}/commitments",
+                            "POST /api/requests/{id}/commitments/withdraw", "GET /api/requests/{id}/researcher"]
+REQUESTS_SHARED_ROUTES = ["GET /api/requests/{id}"]
 MODERATION_ROUTES = ["GET /api/admin/requests", "POST /api/admin/requests/{id}/unpublish"]
 
 USER = {"Username": "user-1", "Attributes": [{"Name": "sub", "Value": "sub-123"},
@@ -151,6 +155,8 @@ class BootstrapTest(unittest.TestCase):
             ("PERM#requests:create", "META"), ("ROLE#researcher", "PERM#requests:create"),
             ("PERM#requests:moderate", "META"), ("ROLE#admin", "PERM#requests:moderate"),
             *((f"ROUTE#{k}", "META") for k in REQUESTS_ROUTES),
+            *((f"ROUTE#{k}", "META") for k in REQUESTS_OBSERVER_ROUTES),
+            *((f"ROUTE#{k}", "META") for k in REQUESTS_SHARED_ROUTES),
             ("PERM#inbox:manage", "META"), ("ROLE#admin", "PERM#inbox:manage"),
             ("ROUTE#POST /api/contact/me", "META"),
             ("ROUTE#GET /api/costs", "META"),
@@ -183,6 +189,12 @@ class BootstrapTest(unittest.TestCase):
         # Science requests: researchers create them; the moderation routes are admin routes (above).
         for route in REQUESTS_ROUTES:
             self.assertEqual(puts[(f"ROUTE#{route}", "META")]["permissions"], {"SS": ["requests:create"]}, route)
+        # Observers search, commit and see researcher details (observer, so admins are refused); the request
+        # detail serves owners and observers, and the function decides.
+        for route in REQUESTS_OBSERVER_ROUTES:
+            self.assertEqual(puts[(f"ROUTE#{route}", "META")]["permissions"], {"SS": ["observer"]}, route)
+        for route in REQUESTS_SHARED_ROUTES:
+            self.assertEqual(puts[(f"ROUTE#{route}", "META")]["permissions"], {"SS": ["authenticated"]}, route)
         for route in MODERATION_ROUTES:
             self.assertIn(route, admin_routes)
         for key in [("ROLE#researcher", "PERM#researcher"), ("ROLE#admin", "PERM#researchers:review"),
@@ -310,7 +322,10 @@ class BootstrapTest(unittest.TestCase):
         sys.path.insert(0, str(DEPLOY.parent))
         import deploy  # noqa: E402
         self.assertEqual(sorted(deploy.BOOTSTRAP_REQUESTS_ROUTES), sorted(REQUESTS_ROUTES))
-        self.assertEqual(deploy.Deployer.api_routes(None, "/api/requests"), sorted(REQUESTS_ROUTES))
+        self.assertEqual(sorted(deploy.BOOTSTRAP_REQUESTS_OBSERVER_ROUTES), sorted(REQUESTS_OBSERVER_ROUTES))
+        self.assertEqual(deploy.BOOTSTRAP_REQUESTS_SHARED_ROUTES, REQUESTS_SHARED_ROUTES)
+        self.assertEqual(deploy.Deployer.api_routes(None, "/api/requests"),
+                         sorted(REQUESTS_ROUTES + REQUESTS_OBSERVER_ROUTES + REQUESTS_SHARED_ROUTES))
         self.assertEqual(deploy.Deployer.api_routes(None, "/api/admin/requests"), sorted(MODERATION_ROUTES))
         requirements = deploy.bootstrap_route_requirements(deploy.api_route_keys("/api/admin/"))
         for route in MODERATION_ROUTES:
@@ -472,9 +487,9 @@ class UseCountsTest(unittest.TestCase):
             # The researcher role's grant and the admin role's exclusion.
             "PERM#researcher": 2,
             "PERM#researchers:review": 1 + len(self.deploy.BOOTSTRAP_REVIEW_ROUTES),
-            # The default grant, the admin role's exclusion and the equipment routes.
-            "PERM#observer": 2 + len(self.deploy.BOOTSTRAP_EQUIPMENT_ROUTES),
-            # The researcher role's grant and the eight researcher request routes.
+            # The default grant, the admin role's exclusion, the equipment routes and the observer request routes.
+            "PERM#observer": 2 + len(self.deploy.BOOTSTRAP_EQUIPMENT_ROUTES) + len(self.deploy.BOOTSTRAP_REQUESTS_OBSERVER_ROUTES),
+            # The researcher role's grant and the researcher request routes.
             "PERM#requests:create": 1 + len(self.deploy.BOOTSTRAP_REQUESTS_ROUTES),
             # The admin role's grant (the moderation routes require admin in the route map).
             "PERM#requests:moderate": 1,

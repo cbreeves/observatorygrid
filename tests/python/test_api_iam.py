@@ -300,8 +300,8 @@ class AuthRoleRequestsErasure(unittest.TestCase):
 
 class RequestsRoleRights(unittest.TestCase):
     """The requests function (docs/design/science-requests.md §9): its own table's REQ# items and
-    indexes; EquipmentTable read-only (T-064); audit entries and the version bump on AuthzTable;
-    the data key only to decrypt site locations (or through DynamoDB)."""
+    indexes; EquipmentTable, ProfileTable and ApplicationsTable read-only (T-064); audit entries and
+    the version bump on AuthzTable; the data key only to decrypt site locations (or through DynamoDB)."""
 
     @classmethod
     def setUpClass(cls):
@@ -357,8 +357,23 @@ class RequestsRoleRights(unittest.TestCase):
         for s in statements:
             self.assertEqual(condition(s, "Null", "dynamodb:Attributes"), "false", s["Sid"])
 
+    def test_profiles_and_applications_are_read_only(self):
+        # Display names (GetItem by sub) and the request owner's applications (Query in USER#).
+        profile = [s for s in self.statements if {"Fn::GetAtt": ["ProfileTable", "Arn"]} in as_list(s["Resource"])]
+        self.assertEqual([s["Sid"] for s in profile], ["ProfileRead"])
+        self.assertEqual(as_list(profile[0]["Action"]), ["dynamodb:GetItem"])
+        apps = [s for s in self.statements if {"Fn::GetAtt": ["ApplicationsTable", "Arn"]} in as_list(s["Resource"])]
+        self.assertEqual([s["Sid"] for s in apps], ["ApplicationsRead"])
+        self.assertEqual(as_list(apps[0]["Action"]), ["dynamodb:Query"])
+        self.assertEqual(condition(apps[0], "ForAllValues:StringLike", "dynamodb:LeadingKeys"), ["USER#*"])
+        # No index of either table.
+        for s in self.statements:
+            for r in as_list(s["Resource"]):
+                if isinstance(r, dict) and "Fn::Sub" in r:
+                    self.assertNotRegex(r["Fn::Sub"], r"(ProfileTable|ApplicationsTable)\.Arn", s["Sid"])
+
     def test_no_other_table(self):
-        allowed = ("RequestsTable", "EquipmentTable", "AuthzTable", "UsageTable")
+        allowed = ("RequestsTable", "EquipmentTable", "ProfileTable", "ApplicationsTable", "AuthzTable", "UsageTable")
         for s in self.statements:
             for resource in as_list(s["Resource"]):
                 if isinstance(resource, dict) and "Fn::GetAtt" in resource and resource["Fn::GetAtt"][0].endswith("Table"):

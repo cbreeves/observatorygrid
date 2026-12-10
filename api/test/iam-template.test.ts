@@ -81,7 +81,7 @@ test('the requests function decrypts site locations only, only under { purpose: 
   assert.match(onKey.find((s) => s.sid === 'TableEncryptionViaDynamoDB')!.body, /kms:ViaService: !Sub dynamodb\./);
 });
 
-test('the requests function reaches RequestsTable only in REQ# partitions, EquipmentTable read-only in USER# partitions, and AuthzTable only for audit entries', () => {
+test('the requests function reaches RequestsTable only in REQ# partitions, EquipmentTable and ApplicationsTable read-only in USER# partitions, ProfileTable by GetItem only, and AuthzTable only for audit entries', () => {
   const sts = roleStatements('RequestsRole');
   const requests = sts.filter((s) => /!GetAtt RequestsTable\.Arn/.test(s.body));
   assert.deepEqual(requests.map((s) => s.sid), ['Requests']);
@@ -96,6 +96,14 @@ test('the requests function reaches RequestsTable only in REQ# partitions, Equip
   assert.deepEqual(equipment.map((s) => s.sid), ['EquipmentRead']);
   assert.match(equipment[0].body, /Action: dynamodb:Query\s*\n/);
   assert.match(equipment[0].body, /dynamodb:LeadingKeys: \['USER#\*'\]/);
+  // Display names and researcher details (T-064): read-only.
+  const profiles = sts.filter((s) => /ProfileTable/.test(s.body));
+  assert.deepEqual(profiles.map((s) => s.sid), ['ProfileRead']);
+  assert.match(profiles[0].body, /Action: dynamodb:GetItem\s*\n/);
+  const applications = sts.filter((s) => /ApplicationsTable/.test(s.body));
+  assert.deepEqual(applications.map((s) => s.sid), ['ApplicationsRead']);
+  assert.match(applications[0].body, /Action: dynamodb:Query\s*\n/);
+  assert.match(applications[0].body, /dynamodb:LeadingKeys: \['USER#\*'\]/);
   const authz = sts.filter((s) => /AuthzTable/.test(s.body));
   assert.deepEqual(authz.map((s) => s.sid), ['AuthzAuditEntries', 'AuthzVersion']);
   assert.match(authz[0].body, /Action: dynamodb:PutItem\s*\n/);
@@ -105,7 +113,7 @@ test('the requests function reaches RequestsTable only in REQ# partitions, Equip
   for (const s of authz) assert.match(s.body, /^\s*'?Null'?:\s*\n\s*dynamodb:Attributes: 'false'/m, `${s.sid} lacks the Null guard`);
   for (const s of sts) {
     for (const [, table] of s.body.matchAll(/!GetAtt (\w+Table)\.Arn/g)) {
-      assert.ok(['RequestsTable', 'EquipmentTable', 'AuthzTable', 'UsageTable'].includes(table), `${s.sid}: ${table}`);
+      assert.ok(['RequestsTable', 'EquipmentTable', 'ProfileTable', 'ApplicationsTable', 'AuthzTable', 'UsageTable'].includes(table), `${s.sid}: ${table}`);
     }
     assert.doesNotMatch(s.body, /Resource: '\*'/, s.sid);
   }
