@@ -2,9 +2,8 @@
 // Quality flags, calibration panel and request-fit checklist (T-101; docs/design/frame-analysis.md §3.3–§3.5).
 import { afterEach, expect, test, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
-import userEvent from '@testing-library/user-event';
 import { ANALYSIS_SCHEMA_VERSION, type AnalysisReport, type AnalysisRow, type AnalysisSummary, type CompletenessGroup } from '../../../shared/responses';
-import { expectNoAxeViolations } from '../test/helpers';
+import { expectNoAxeViolations, expectTabOrder } from '../test/helpers';
 import { markersOf } from './analysisTable';
 
 const stableCall = async () => ({
@@ -90,17 +89,15 @@ test('request fit: checklist, and coverage in words with gaps listed', async () 
   await expectNoAxeViolations(container);
 });
 
-test('tab order: tabs, filter, then the sort buttons, Export CSV last; the bars are not focusable', async () => {
-  const user = userEvent.setup();
-  render(<AnalysisResults responseId="r" status="analyzed" summary={summary} report={report} />);
+test('tab order: the tip, tabs, the terms with their tips, filter, sort buttons, then Export CSV; the bars are not focusable', async () => {
+  const { container } = render(<AnalysisResults responseId="r" status="analyzed" summary={summary} report={report} />);
   await screen.findByRole('table');
-  await user.tab();
-  expect(document.activeElement?.getAttribute('role')).toBe('tab');
-  await user.tab();
-  expect(document.activeElement?.getAttribute('type')).toBe('checkbox');
-  await user.tab();
-  expect(document.activeElement?.tagName).toBe('BUTTON'); // first column header
-  const rest = Array.from(document.querySelectorAll('button')).map((b) => b.textContent);
-  expect(rest[rest.length - 1]).toBe('Export CSV');
-  expect(document.querySelectorAll('.coverage-bar [tabindex]')).toHaveLength(0);
+  await expectNoAxeViolations(container);
+  const tipLabels = ['The analysis', 'Plate solution', 'Field center', 'Rotation', 'FWHM', 'HFR', 'Eccentricity', 'SNR', 'Background'];
+  await expectTabOrder(container, [
+    /About The analysis/, /^Science/, ...tipLabels.slice(1).map((t) => new RegExp(`About ${t}`)), /^Hide flagged/,
+    ...Array.from(container.querySelectorAll('thead button')).map((b) => (b.textContent ?? '').trim()),
+    /About Calibration completeness/, /About Request fit/, 'Export CSV',
+  ]);
+  expect(container.querySelectorAll('.coverage-bar [tabindex]')).toHaveLength(0);
 });

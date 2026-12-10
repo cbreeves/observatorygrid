@@ -2,7 +2,7 @@
 // The calibration panel and the request-fit checklist of the analysis (docs/design/frame-analysis.md §3.4, §3.5, §7).
 // Both are plain text first: the coverage bars are decoration (aria-hidden) beside the same numbers in words.
 import type { AnalysisReport, CalibrationCheck, CompletenessGroup, FitCoverage } from '../../../shared/responses';
-import { Group, Stack } from '../ui';
+import { Group, Stack, Tip } from '../ui';
 
 const OUTCOME_TEXT = { pass: 'Pass', fail: 'Fail', unknown: 'Unknown' } as const;
 const OUTCOME_BADGE = { pass: 'badge badge-good', fail: 'badge badge-over', unknown: 'badge' } as const;
@@ -32,7 +32,7 @@ function CheckLine({ name, c }: { name: string; c: CalibrationCheck }) {
 export function CalibrationPanel({ groups }: { groups: CompletenessGroup[] }) {
   if (groups.length === 0) return null;
   return (
-    <Group title="Calibration completeness">
+    <Group title={<>Calibration completeness <Tip term="calibration-completeness" /></>}>
       <Stack gap={3}>
         {groups.map((g, i) => (
           <section key={`${groupLabel(g)}-${i}`} aria-label={groupLabel(g)} data-testid="calibration-group">
@@ -70,7 +70,7 @@ function CoverageBar({ c }: { c: FitCoverage }) {
 
 export function FitReport({ report }: { report: AnalysisReport }) {
   return (
-    <Group title="Does this fit the request?">
+    <Group title={<>Does this fit the request? <Tip term="request-fit" /></>}>
       <Stack gap={3}>
         <p data-testid="fit-outcome">Overall: <span className={OUTCOME_BADGE[report.outcome]}>{OUTCOME_TEXT[report.outcome]}</span>
           {report.excluded.frames > 0 ? ` ${report.excluded.frames} frame${report.excluded.frames === 1 ? '' : 's'} with a quality flag ${report.excluded.frames === 1 ? 'was' : 'were'} left out.` : ''}</p>
