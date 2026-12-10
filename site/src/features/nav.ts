@@ -29,6 +29,8 @@ export const NAV: NavItem[] = [
   { id: 'equipment', place: 'left', to: '/equipment', label: 'Equipment', access: { feature: 'observers', permission: 'observer' } },
   { id: 'find-requests', place: 'left', to: '/requests', label: 'Find requests', access: { feature: 'requests', permission: 'observer' } },
   { id: 'my-commitments', place: 'left', to: '/requests/committed', label: 'My commitments', access: { feature: 'requests', permission: 'observer' } },
+  // Platform costs (T-116): any signed-in user, while the `costs` flag is on.
+  { id: 'platform-costs', place: 'left', to: '/costs', label: 'Platform costs', access: { feature: 'costs', permission: 'authenticated' } },
   { id: 'admin.permissions', place: 'admin', to: 'permissions', label: 'Permissions', access: { permission: 'admin' } },
   { id: 'admin.roles', place: 'admin', to: 'roles', label: 'Roles', access: { permission: 'admin' } },
   { id: 'admin.users', place: 'admin', to: 'users', label: 'Users', access: { permission: 'admin' } },

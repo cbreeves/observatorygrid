@@ -33,6 +33,8 @@ import { useUsageBeacon } from './usage/beacon';
 
 // The admin code is a separate chunk that other visitors never download.
 const AdminPage = lazy(() => import('./admin/AdminPage'));
+// The costs page carries uPlot, so it is a chunk of its own.
+const CostsPage = lazy(() => import('./costs/CostsPage'));
 // The UI gallery (/dev/ui) exists in development builds only; production builds drop this import.
 const UiGallery = import.meta.env.DEV ? lazy(() => import('./dev/UiGallery')) : null;
 
@@ -80,6 +82,17 @@ function RequestsRoute({ children }: { children: ReactNode }) {
   return (
     <Gate item="find-requests" fallback={<AppPage><NotFound /></AppPage>}>
       <AppPage>{children}</AppPage>
+    </Gate>
+  );
+}
+
+/** /costs: the same access as its left-nav entry (costs flag, signed in); otherwise the not-found page. */
+function CostsRoute() {
+  const { ready } = useAuth();
+  if (!ready) return <AppPage><p className="muted">Loading…</p></AppPage>;
+  return (
+    <Gate item="platform-costs" fallback={<AppPage><NotFound /></AppPage>}>
+      <AppPage><Suspense fallback={<p className="muted">Loading…</p>}><CostsPage /></Suspense></AppPage>
     </Gate>
   );
 }
@@ -141,6 +154,7 @@ export default function App() {
         <Route path="/requests" element={<RequestsRoute><RequestsPage /></RequestsRoute>} />
         <Route path="/requests/committed" element={<RequestsRoute><CommitmentsPage /></RequestsRoute>} />
         <Route path="/requests/:id" element={<RequestsRoute><RequestDetailPage /></RequestsRoute>} />
+        <Route path="/costs" element={<CostsRoute />} />
         <Route path="/admin" element={<AdminRoute />} />
         {import.meta.env.DEV && UiGallery && (
           <Route
