@@ -109,7 +109,9 @@ ANALYSIS_REVIEW_CHECKS = [
     "endpoint policy names only the repository, the log group, <bucket>/responses/*, ResponsesTable (and "
     "the regional ECR layer bucket)",
     "Repository observatorygrid-analysis: IMMUTABLE tags, scan on push, lifecycle keeps 5 images",
-    "ExecutionRole, TaskRole and StateMachineRole have no '*' action or resource; TaskRole reaches S3 only "
+    "ExecutionRole, TaskRole and StateMachineRole have no '*' action or resource, except the approved "
+    "exception: EcrAuthToken (ecr:GetAuthorizationToken on '*') on ExecutionRole and in the ecr.api endpoint "
+    "policy (principal ExecutionRole), docs/design/frame-analysis.md section 6; TaskRole reaches S3 only "
     "on <bucket>/responses/* and ResponsesTable only in REQ# partitions",
     "AnalyzeTaskDefinition and ArchiveTaskDefinition: X86_64, 2 vCPU, 8 GB, 50 GiB ephemeral, image tag "
     "is the commit you pushed with analysis-image (':unset' before the first push)",

@@ -225,8 +225,16 @@ Resources:
       PolicyDocument:
         Version: '2012-10-17'
         Statement:
-          # ecr:GetAuthorizationToken (resource '*' only) is not here: it needs a named exception in
-          # docs/design/frame-analysis.md section 6 first (CLAUDE.md rule 3; T-081 progress log).
+          # ecr:GetAuthorizationToken has no resource-level permissions, so it can only be on '*'.
+          # Approved exception (CLAUDE.md rule 3; docs/design/frame-analysis.md section 6): ECS
+          # needs the token to pull from the private repository; it grants nothing beyond the
+          # execution role's repository-scoped pull permissions. Principal: ExecutionRole only.
+          - Sid: EcrAuthToken
+            Effect: Allow
+            Principal:
+              AWS: !GetAtt ExecutionRole.Arn
+            Action: ecr:GetAuthorizationToken
+            Resource: '*'
           - Sid: PullAnalysisImage
             Effect: Allow
             Principal:
@@ -334,9 +342,14 @@ Resources:
           PolicyDocument:
             Version: '2012-10-17'
             Statement:
-              # ecr:GetAuthorizationToken is also needed to pull, but it takes only Resource '*';
-              # it waits for a named exception in docs/design/frame-analysis.md section 6
-              # (CLAUDE.md rule 3; T-081 progress log).
+              # ecr:GetAuthorizationToken has no resource-level permissions, so it can only be on
+              # '*'. Approved exception (CLAUDE.md rule 3; docs/design/frame-analysis.md section 6):
+              # ECS needs the token to pull from the private repository; the pull itself stays
+              # limited to this repository by PullAnalysisImage.
+              - Sid: EcrAuthToken
+                Effect: Allow
+                Action: ecr:GetAuthorizationToken
+                Resource: '*'
               - Sid: PullAnalysisImage
                 Effect: Allow
                 Action: [ecr:BatchGetImage, ecr:GetDownloadUrlForLayer, ecr:BatchCheckLayerAvailability]

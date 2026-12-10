@@ -19,6 +19,10 @@ OBSERVATIONS_KEY = {"Fn::ImportValue": "observatorygrid-observations-key-arn"}
 DATA_KEY = {"Fn::ImportValue": "observatorygrid-data-key-arn"}
 RESPONSES_PREFIX = {"Fn::Sub": ["arn:${AWS::Partition}:s3:::${Bucket}/responses/*", {"Bucket": BUCKET_IMPORT}]}
 LAYER_BUCKET = {"Fn::Sub": "arn:${AWS::Partition}:s3:::prod-${AWS::Region}-starport-layer-bucket/*"}
+# The one approved '*' resource (CLAUDE.md rule 3; docs/design/frame-analysis.md §6): exactly these
+# statements, nowhere else in the template.
+AUTH_TOKEN_STATEMENTS = {("ExecutionRole.analysis-execution", "EcrAuthToken"),
+                         ("EcrApiEndpoint.PolicyDocument", "EcrAuthToken")}
 
 # Resource types that would give the VPC a way out.
 INTERNET_TYPES = {"AWS::EC2::InternetGateway", "AWS::EC2::VPCGatewayAttachment", "AWS::EC2::NatGateway",
@@ -76,7 +80,7 @@ class AnalysisTemplate(unittest.TestCase):
         self.assertGreaterEqual(len(documents), 12)
         for where, document in documents:
             for statement in document["Statement"]:
-                if statement["Effect"] != "Allow":
+                if statement["Effect"] != "Allow" or (where, statement.get("Sid")) in AUTH_TOKEN_STATEMENTS:
                     continue
                 for action in as_list(statement["Action"]):
                     self.assertNotIn("*", action, f"{where}: {action}")
@@ -94,14 +98,28 @@ class AnalysisTemplate(unittest.TestCase):
         self.assertEqual(statement["Action"], "s3:GetObject")
         self.assertEqual(statement["Resource"], LAYER_BUCKET)
 
-    def test_get_authorization_token_waits_for_a_named_exception(self):
-        # CLAUDE.md rule 3: ecr:GetAuthorizationToken takes only Resource '*'. Until
-        # docs/design/frame-analysis.md names it, no statement may grant it.
-        text = TEMPLATE.read_text()
+    def test_get_authorization_token_is_the_one_named_exception(self):
+        # CLAUDE.md rule 3 and docs/design/frame-analysis.md §6: ecr:GetAuthorizationToken has no
+        # resource-level permissions, so it is allowed on '*', alone in its statement, only on
+        # ExecutionRole and in the ecr.api endpoint policy (principal ExecutionRole).
+        found = {}
         for where, document in policy_documents(self.resources):
             for statement in document["Statement"]:
-                self.assertNotIn("ecr:GetAuthorizationToken", as_list(statement["Action"]), where)
-        self.assertIn("ecr:GetAuthorizationToken (resource '*' only) is not here", text)
+                actions = as_list(statement["Action"])
+                if "ecr:GetAuthorizationToken" in actions or (where, statement.get("Sid")) in AUTH_TOKEN_STATEMENTS:
+                    found[(where, statement.get("Sid"))] = statement
+        self.assertEqual(set(found), AUTH_TOKEN_STATEMENTS)
+        for key, statement in found.items():
+            self.assertEqual(statement["Effect"], "Allow", key)
+            self.assertEqual(statement["Action"], "ecr:GetAuthorizationToken", key)
+            self.assertEqual(statement["Resource"], "*", key)
+            self.assertNotIn("Condition", statement, key)
+        endpoint = found[("EcrApiEndpoint.PolicyDocument", "EcrAuthToken")]
+        self.assertEqual(endpoint["Principal"], {"AWS": {"Fn::GetAtt": ["ExecutionRole", "Arn"]}})
+        self.assertNotIn("Principal", found[("ExecutionRole.analysis-execution", "EcrAuthToken")])
+        text = TEMPLATE.read_text()
+        self.assertEqual(text.count("Approved exception (CLAUDE.md rule 3; docs/design/frame-analysis.md section 6)"), 2,
+                         "each statement carries its 'why' comment")
 
     def test_roles_are_assumed_only_by_their_service_in_this_account(self):
         services = {"ExecutionRole": "ecs-tasks.amazonaws.com", "TaskRole": "ecs-tasks.amazonaws.com",
@@ -118,7 +136,7 @@ class AnalysisTemplate(unittest.TestCase):
 
     def test_execution_role_pulls_this_repository_and_writes_this_log_group_only(self):
         sts = role_statements(self.resources, "ExecutionRole")
-        self.assertEqual(set(sts), {"PullAnalysisImage", "TaskLogs"})
+        self.assertEqual(set(sts), {"EcrAuthToken", "PullAnalysisImage", "TaskLogs"})
         self.assertEqual(sts["PullAnalysisImage"]["Resource"], {"Fn::GetAtt": ["Repository", "Arn"]})
         self.assertEqual(sorted(sts["PullAnalysisImage"]["Action"]),
                          ["ecr:BatchCheckLayerAvailability", "ecr:BatchGetImage", "ecr:GetDownloadUrlForLayer"])
@@ -239,8 +257,10 @@ class AnalysisTemplate(unittest.TestCase):
         (dynamodb,) = statements("DynamoDbEndpoint").values()
         self.assertEqual(dynamodb["Resource"], TABLE_ARN)
         self.assertEqual(dynamodb["Principal"], {"AWS": {"Fn::GetAtt": ["TaskRole", "Arn"]}})
+        self.assertEqual(set(statements("EcrApiEndpoint")), {"EcrAuthToken", "PullAnalysisImage"})
+        self.assertEqual(set(statements("EcrDkrEndpoint")), {"PullAnalysisImage"})
         for lid in ("EcrApiEndpoint", "EcrDkrEndpoint"):
-            (ecr,) = statements(lid).values()
+            ecr = statements(lid)["PullAnalysisImage"]
             self.assertEqual(ecr["Resource"], {"Fn::GetAtt": ["Repository", "Arn"]}, lid)
             self.assertEqual(ecr["Principal"], {"AWS": {"Fn::GetAtt": ["ExecutionRole", "Arn"]}}, lid)
         (logs,) = statements("LogsEndpoint").values()

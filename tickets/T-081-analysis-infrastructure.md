@@ -2,7 +2,7 @@
 id: T-081
 title: Analysis infrastructure: private VPC and endpoints, ECR, ECS, task roles, state machine, deploy steps
 milestone: M11 Frame analysis
-status: todo
+status: done
 depends: [T-071]
 size: L
 model: opus
@@ -28,7 +28,7 @@ Design: `docs/design/frame-analysis.md` §2 decision 5 (private subnets, endpoin
 - The task code (T-080, T-082, T-083).
 
 ## Acceptance criteria
-- [ ] Scope 1–6; cfn-lint passes; `deploy.py lint` and `--dry-run` pass. (All but one permission: the execution role cannot pull the image without `ecr:GetAuthorizationToken`, see the log. cfn-lint, `lint` and `--dry-run` pass.)
+- [x] Scope 1–6; cfn-lint passes; `deploy.py lint` and `--dry-run` pass. (`ecr:GetAuthorizationToken` added under the approved exception, 2026-12-10.)
 - [x] `tools/ci.sh` passes.
 
 ## Verify
@@ -38,7 +38,6 @@ tools/ci.sh
 ```
 
 ## Follow-ups
-- Once the `ecr:GetAuthorizationToken` exception is approved (log below): add it to `ExecutionRole` and the `EcrApiEndpoint` policy with a "why" comment, change `test_get_authorization_token_waits_for_a_named_exception` to allow exactly that statement, and remove the README's "blocked" paragraph.
 - The analysis image needs an entrypoint that takes the task name (`analyze` / `archive`) as its command and reads `REQUEST_ID`, `RESPONSE_ID`, `OBSERVATIONS_BUCKET`, `RESPONSES_TABLE` from the environment (T-080/T-082/T-083).
 - T-082: moderation removal stops the execution (§8), so `ResponsesFunction` (or the requests function) will need `states:StopExecution` on `execution:observatorygrid-analysis:*`; the admin re-run needs `StartExecution` with a new name.
 - Read-only root filesystem for the tasks (Checkov CKV_AWS_336 doesn't flag it today): needs `VOLUME /work /home/analysis /tmp` in `analysis/Dockerfile` so Fargate's bind mounts carry the image's ownership.
@@ -115,3 +114,20 @@ The next run:
 2. Replaces the test that requires the action's absence with one that allows exactly this action on `*`, only on `ExecutionRole` and the `ecr.api` endpoint policy, and still refuses any other `*` action or resource in `analysis.yaml`.
 3. Updates the README's change-set review items for the `analysis` step (and `deploy.py`'s matching list, rule 6) to name the exception.
 4. Runs `deploy.py lint`, `deploy.py analysis analysis-image --dry-run` (no AWS), the Verify commands and `tools/ci.sh`; marks the ticket done.
+
+### 2026-12-10 — done: `ecr:GetAuthorizationToken` under the approved exception
+Continued from the committed partial work (`9086552`); the worktree had no other changes.
+
+**Done**
+- `infrastructure/analysis.yaml`: statement `EcrAuthToken` (`ecr:GetAuthorizationToken` on `*`, nothing else) on `ExecutionRole`, and the same in `EcrApiEndpoint`'s policy with `Principal: {AWS: !GetAtt ExecutionRole.Arn}`. Each carries a comment citing CLAUDE.md rule 3 and `docs/design/frame-analysis.md` §6 and saying why.
+- `tests/python/test_analysis_template.py`: `test_get_authorization_token_waits_for_a_named_exception` replaced by `test_get_authorization_token_is_the_one_named_exception`. It requires exactly those two statements (action alone, resource `*`, no condition, endpoint principal `ExecutionRole`) and both "why" comments. The no-`*` test exempts only those two (by location and Sid) and still checks every other statement. The execution-role and endpoint-policy tests now expect `EcrAuthToken` next to `PullAnalysisImage`.
+- `infrastructure/deploy.py` (`ANALYSIS_REVIEW_CHECKS`) and `infrastructure/README.md` (step 9's review list) name the exception (rule 6). The README's "blocked" paragraph is replaced by one describing the exception, and the endpoints paragraph mentions the auth token. `test_deploy_analysis.py` also requires `EcrAuthToken` in the README.
+- Removed the follow-up for this change.
+
+**Verification**
+- `python3 infrastructure/deploy.py lint`: OK.
+- `deploy.py analysis analysis-image --dry-run` with `AWS_CONFIG_FILE=/dev/null`, `AWS_SHARED_CREDENTIALS_FILE=/dev/null` and a nonexistent profile: OK (lookups fell back to placeholders; nothing reached AWS).
+- `tools/check.sh --all`: OK.
+- `tools/ci.sh`: **CI OK** (216 Python tests, 134 analysis tests, cfn-lint, Checkov 330 passed / 0 failed / 12 skipped, licenses).
+
+Nothing was deployed. No `aws` command reached the account. To deploy, the human follows `infrastructure/README.md` step 9 (order: `api` → `analysis` → `analysis-image` → `analysis` → `api`).

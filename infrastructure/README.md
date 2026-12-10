@@ -505,9 +505,10 @@ What the stack holds:
 - **Endpoints.** S3 and DynamoDB gateway endpoints; `ecr.api`, `ecr.dkr` and
   `logs` interface endpoints in `PrivateSubnetA` only, with private DNS. The
   policies allow the task role `<bucket>/responses/*` and `ResponsesTable`, the
-  execution role the repository and the log group, and anyone only `GetObject`
-  on the regional ECR layer bucket (`prod-<region>-starport-layer-bucket`, which
-  ECR's presigned layer URLs point at).
+  execution role the repository, the log group and an ECR auth token, and
+  anyone only `GetObject` on the regional ECR layer bucket
+  (`prod-<region>-starport-layer-bucket`, which ECR's presigned layer URLs
+  point at).
 - **Repository** `observatorygrid-analysis`: immutable tags, scan on push,
   KMS encryption (AWS-managed key), lifecycle keeping the last 5 images.
 - **ECS.** Cluster `observatorygrid-analysis` with `FARGATE` and `FARGATE_SPOT`;
@@ -533,13 +534,12 @@ What the stack holds:
   roles to ECS, use Step Functions' managed ECS event rule, and update
   `ResponsesTable` items in `REQ#` partitions.
 
-**Before the first deploy (blocked, T-081):** pulling from a private ECR
-repository needs `ecr:GetAuthorizationToken`, which AWS only grants on resource
-`*`. CLAUDE.md rule 3 allows that only as an exception named in a design
-document, so the template does not grant it yet and tasks cannot pull the
-image. Once `docs/design/frame-analysis.md` §6 names it, `ExecutionRole` and the
-`ecr.api` endpoint policy get a `GetAuthorizationToken` statement with a comment
-saying why.
+**The one `*` resource (approved exception, CLAUDE.md rule 3):** pulling from
+a private ECR repository needs `ecr:GetAuthorizationToken`, which has no
+resource-level permissions. `ExecutionRole` and the `ecr.api` endpoint policy
+(principal `ExecutionRole`) each have an `EcrAuthToken` statement granting only
+that action on `*`, with a comment citing `docs/design/frame-analysis.md` §6.
+The token grants nothing beyond the role's repository-scoped pull permissions.
 
 With `analysis --review` (or `--dry-run`) the step prints what to check in the
 change set:
@@ -552,8 +552,11 @@ change set:
 - the three interface endpoints are in `PrivateSubnetA` only, with private DNS;
   every endpoint policy names only the resources above;
 - the repository has immutable tags, scan on push and keeps 5 images;
-- the three roles have no `*` action or resource; `TaskRole` reaches S3 only on
-  `<bucket>/responses/*` and `ResponsesTable` only in `REQ#` partitions;
+- the three roles have no `*` action or resource, except the approved
+  exception: `EcrAuthToken` (`ecr:GetAuthorizationToken` on `*`) on
+  `ExecutionRole` and in the `ecr.api` endpoint policy (principal
+  `ExecutionRole`), `docs/design/frame-analysis.md` §6; `TaskRole` reaches S3
+  only on `<bucket>/responses/*` and `ResponsesTable` only in `REQ#` partitions;
 - the task definitions are X86_64, 2 vCPU, 8 GB, 50 GiB, with the image tag you
   pushed (`:unset` before the first push);
 - the state machine's Spot/on-demand retries, 6-hour timeouts and failure path;

@@ -103,7 +103,7 @@ class AnalysisStep(unittest.TestCase):
         self.assertNotIn("Before executing", Harness("analysis").step("analysis"))
         for name in ("TaskSecurityGroup", "EndpointSecurityGroup", "PrivateSubnetA", "observatorygrid-analysis",
                      "ExecutionRole", "TaskRole", "StateMachineRole", "OperatorTopic", "analysis-image",
-                     "--operator-email", "--image-tag"):
+                     "--operator-email", "--image-tag", "EcrAuthToken"):
             self.assertIn(name, readme, name)
 
 
