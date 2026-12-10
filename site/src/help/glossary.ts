@@ -941,6 +941,84 @@ export const GLOSSARY = {
     article: 'reviewing-responses',
     anchor: 'received',
   },
+  fwhm: {
+    term: 'FWHM',
+    definition: 'Full width at half maximum: how wide a star looks, measured across its brightness profile. Smaller is sharper; poor focus, seeing or tracking widen it.',
+    article: 'reading-the-analysis',
+    anchor: 'science',
+  },
+  hfr: {
+    term: 'HFR',
+    definition: 'Half-flux radius: the radius around a star that holds half its light. A second measure of star size, in pixels, that autofocus programs also use.',
+    article: 'reading-the-analysis',
+    anchor: 'science',
+  },
+  eccentricity: {
+    term: 'Eccentricity',
+    definition: 'How stretched star images are: 0 is perfectly round, close to 1 is a streak. High values usually mean tracking or guiding trouble.',
+    article: 'reading-the-analysis',
+    anchor: 'science',
+  },
+  snr: {
+    term: 'SNR',
+    definition: 'Signal-to-noise ratio: the median star’s brightness compared with the noise around it. Higher means a cleaner measurement.',
+    article: 'reading-the-analysis',
+    anchor: 'science',
+  },
+  background: {
+    term: 'Background',
+    definition: 'The level of the sky and sensor between the stars, and its noise. It rises with light pollution, the Moon, clouds and twilight.',
+    article: 'reading-the-analysis',
+    anchor: 'science',
+  },
+  'plate-solution': {
+    term: 'Plate solution',
+    definition: 'Matching a frame’s stars to a catalogue to find where it points, its pixel scale and its rotation. “Not solved” gives the reason.',
+    article: 'plate-solving',
+    anchor: 'hints',
+  },
+  'field-center': {
+    term: 'Field center',
+    definition: 'The sky position (RA and Dec, in degrees) at the middle of the frame, as found by the plate solution.',
+    article: 'plate-solving',
+    anchor: 'result',
+  },
+  rotation: {
+    term: 'Rotation',
+    definition: 'The angle of the frame relative to celestial north, from the plate solution. It changes when the camera is turned or the mount flips.',
+    article: 'plate-solving',
+    anchor: 'result',
+  },
+  'hot-pixel': {
+    term: 'Hot pixel',
+    definition: 'A sensor pixel that reads far brighter than its neighbours in a dark frame (here, over five standard deviations). Calibration removes them.',
+    article: 'reading-the-analysis',
+    anchor: 'calibration',
+  },
+  vignetting: {
+    term: 'Vignetting',
+    definition: 'Darkening towards the corners of the image. In a flat it shows as a corner ÷ center ratio below 1.',
+    article: 'reading-the-analysis',
+    anchor: 'calibration',
+  },
+  'analysis-results': {
+    term: 'The analysis',
+    definition: 'Our own measurements of each file, made from the pixels. Header values are shown only as hints. Rows fill in while it runs.',
+    article: 'reading-the-analysis',
+    anchor: 'tabs',
+  },
+  'calibration-completeness': {
+    term: 'Calibration completeness',
+    definition: 'Whether the darks, flats and bias supplied fit each group of science frames, and what to add where they don’t.',
+    article: 'reading-the-analysis',
+    anchor: 'checks',
+  },
+  'request-fit': {
+    term: 'Request fit',
+    definition: 'A checklist of the response against the request: integration, coverage of the windows, exposure and timing. Unknown means we couldn’t tell.',
+    article: 'reading-the-analysis',
+    anchor: 'checks',
+  },
 } as const satisfies Record<string, GlossaryEntry>;
 
 export type GlossaryKey = keyof typeof GLOSSARY;

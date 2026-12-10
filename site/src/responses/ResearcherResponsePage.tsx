@@ -97,7 +97,7 @@ export default function ResearcherResponsePage() {
         <FileTree files={files} />
       </section>
 
-      {ANALYSIS_STATUSES.includes(response.status) && <AnalysisResults responseId={response.id} status={response.status} summary={response.analysis?.summary} />}
+      {ANALYSIS_STATUSES.includes(response.status) && <AnalysisResults responseId={response.id} status={response.status} summary={response.analysis?.summary} report={response.analysis?.report} />}
 
       <section aria-label="License">
         <h2>License record</h2>

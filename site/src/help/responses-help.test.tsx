@@ -46,10 +46,10 @@ test('each response screen has its articles', () => {
   const at = (p: string, list = observer) => articlesForRoute(p, list).map((a) => a.id);
   expect(at('/requests/committed')).toEqual(['responding-to-a-request']);
   expect(at('/responses')).toEqual(['responding-to-a-request', 'response-retention']);
-  expect(at('/responses/abc.def')).toEqual(OBSERVER);
+  expect(at('/responses/abc.def')).toEqual([...OBSERVER, 'reading-the-analysis', 'plate-solving', 'archiving']);
   expect(at('/responses/abc.def')[0]).toBe('responding-to-a-request');
   expect(at('/requests/r1/responses', researcher)).toEqual([RESEARCHER]);
-  expect(at('/responses/abc.def', researcher)).toEqual([RESEARCHER]);
+  expect(at('/responses/abc.def', researcher)).toEqual([RESEARCHER, 'reading-the-analysis', 'plate-solving', 'archiving']);
   expect(at('/requests/r1/responses')).toEqual([]);
 });
 

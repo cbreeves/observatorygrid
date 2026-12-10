@@ -1,0 +1,15 @@
+<p>After the analysis finishes (or fails) every submitted file is <strong>archived</strong>: packed together into one archive for the response and moved to cheaper, long-term storage. This happens by itself; you do nothing.</p>
+
+<h2 id="what">What is in the archive</h2>
+<ul>
+  <li>Your files, in the same categories and groups as you uploaded them. In one-zip mode the zip itself is the archive.</li>
+  <li>The analysis, as a table (<code>analysis.csv</code>) and as data (<code>analysis.json</code>).</li>
+  <li>The Observation License you accepted, with its version and who it is granted to.</li>
+  <li>A manifest listing each file's name, size and checksum, so a file can be verified and found again.</li>
+</ul>
+
+<h2 id="status">Status</h2>
+<p>A response moves from <em>submitted</em> to <em>analyzing</em>, then <em>analyzed</em> (or <em>analysis failed</em>), then <em>archived</em>. The original files are deleted only after the archive has been written and checked. The response page keeps showing each file with its details.</p>
+
+<h2 id="access">Access and retention</h2>
+<p>The archive is stored in a long-term class that still retrieves in milliseconds. Researchers can read the response and its analysis now; they can't download files yet. The retention period is the same as before: see <a data-help="response-retention">Retention</a>. When files are deleted, the archive and its side files are deleted with them.</p>

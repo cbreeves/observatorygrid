@@ -170,3 +170,11 @@ export function analysisCsv(rows: AnalysisRow[]): string {
   for (const r of rows) lines.push(ANALYSIS_CSV_COLUMNS.map((c) => cell(at(r, c))).join(','));
   return `${lines.join('\r\n')}\r\n`;
 }
+
+/** Markers beside a file name: master or stacked frames (§3.2) and one-shot-color mosaics (§3.1). */
+export function markersOf(r: AnalysisRow): string[] {
+  const m: string[] = [];
+  if (r.stack) m.push(r.stack.kind === 'master' ? 'Master' : 'Stacked');
+  if (r.color?.layout === 'cfa') m.push(r.color.pattern ? `CFA ${r.color.pattern}` : 'CFA');
+  return m;
+}

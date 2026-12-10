@@ -5,10 +5,12 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useAuth } from '../auth/AuthContext';
 import { ApiError } from '../auth/api';
-import type { AnalysisRow, AnalysisSummary, ResponseStatus } from '../../../shared/responses';
-import { ErrorNote, Group, Stack, Tabs, tabDomId, type TabItem } from '../ui';
+import type { AnalysisReport, AnalysisRow, AnalysisSummary, ResponseStatus } from '../../../shared/responses';
+import { CalibrationPanel, FitReport } from './QualityPanels';
+import { CheckField, ErrorNote, Group, Stack, Tabs, Tip, tabDomId, type TabItem } from '../ui';
+import type { GlossaryKey } from '../help/glossary';
 import {
-  TAB_LABEL, TAB_ORDER, analysisCsv, columnsFor, creditLines, medianOf, sortRows, tabOf, type Column, type TabType,
+  FLAG_TEXT, TAB_LABEL, TAB_ORDER, analysisCsv, markersOf, columnsFor, creditLines, medianOf, sortRows, tabOf, type Column, type TabType,
 } from './analysisTable';
 
 export interface AnalysisPage {
@@ -39,6 +41,14 @@ async function fetchAll(call: <T>(path: string) => Promise<T>, id: string): Prom
   return { rows, cursor, status: last?.status ?? 'analyzing', progress: last?.progress ?? null };
 }
 
+/** Terms that the columns of a tab use: one tip each, in a line above the table (not in the sortable headings). */
+const TAB_TERMS: Partial<Record<TabType, [string, GlossaryKey][]>> = {
+  science: [['Plate solution', 'plate-solution'], ['Field center', 'field-center'], ['Rotation', 'rotation'], ['FWHM', 'fwhm'], ['HFR', 'hfr'], ['Eccentricity', 'eccentricity'], ['SNR', 'snr'], ['Background', 'background']],
+  dark: [['Hot pixels', 'hot-pixel']],
+  'dark-flat': [['Hot pixels', 'hot-pixel']],
+  flat: [['Vignetting', 'vignetting']],
+};
+
 export function downloadCsv(text: string, name: string): void {
   const url = URL.createObjectURL(new Blob([text], { type: 'text/csv;charset=utf-8' }));
   const a = document.createElement('a');
@@ -67,8 +77,11 @@ function SummaryLine({ summary, rows }: { summary: AnalysisSummary | null; rows:
   );
 }
 
-function ResultsTable({ type, rows }: { type: TabType; rows: AnalysisRow[] }) {
+function ResultsTable({ type, rows: all }: { type: TabType; rows: AnalysisRow[] }) {
   const cols = columnsFor(type);
+  const [hide, setHide] = useState(false);
+  const flagged = all.filter((r) => r.flags.length > 0).length;
+  const rows = useMemo(() => (hide ? all.filter((r) => r.flags.length === 0) : all), [all, hide]);
   const [sort, setSort] = useState<{ id: string; dir: 'asc' | 'desc' } | null>(null);
   const [shown, setShown] = useState(SHOWN_AT_A_TIME);
   const col = sort ? cols.find((c) => c.id === sort.id) : undefined;
@@ -77,6 +90,17 @@ function ResultsTable({ type, rows }: { type: TabType; rows: AnalysisRow[] }) {
   const hasNumeric = cols.some((c) => c.numeric);
   return (
     <div className="analysis-scroll">
+      {TAB_TERMS[type] && (
+        <p className="muted" data-testid="analysis-terms">
+          Terms:{' '}
+          {TAB_TERMS[type].map(([label, key]) => <span key={key}>{label} <Tip term={key} />{' '}</span>)}
+        </p>
+      )}
+      {flagged > 0 && (
+        <CheckField label={`Hide flagged frames (${flagged})`}>
+          <input type="checkbox" checked={hide} onChange={(e) => setHide(e.target.checked)} />
+        </CheckField>
+      )}
       <table className="table analysis-table">
         <caption className="visually-hidden">{TAB_LABEL[type]} frames: {rows.length} row{rows.length === 1 ? '' : 's'}</caption>
         <thead>
@@ -93,7 +117,14 @@ function ResultsTable({ type, rows }: { type: TabType; rows: AnalysisRow[] }) {
         <tbody>
           {sorted.slice(0, shown).map((r, i) => (
             <tr key={`${r.fileId}-${r.entry ?? ''}-${r.index ?? ''}-${i}`}>
-              {cols.map((c) => <td key={c.id} className={c.numeric ? 'num' : undefined}>{c.text ? c.text(r) : String(c.value(r) ?? '–')}</td>)}
+              {cols.map((c) => (
+                <td key={c.id} className={c.numeric ? 'num' : undefined}>
+                  {c.id === 'flags' && r.flags.length > 0
+                    ? <span className="flag-badges">{r.flags.map((f) => <span key={f} className="badge badge-over">{FLAG_TEXT[f]}</span>)}</span>
+                    : c.text ? c.text(r) : String(c.value(r) ?? '–')}
+                  {c.id === 'name' && markersOf(r).map((m) => <span key={m} className="badge">{m}</span>)}
+                </td>
+              ))}
             </tr>
           ))}
         </tbody>
@@ -119,7 +150,7 @@ function ResultsTable({ type, rows }: { type: TabType; rows: AnalysisRow[] }) {
   );
 }
 
-export default function AnalysisResults({ responseId, status, summary = null }: { responseId: string; status: ResponseStatus; summary?: AnalysisSummary | null }) {
+export default function AnalysisResults({ responseId, status, summary = null, report = null }: { responseId: string; status: ResponseStatus; summary?: AnalysisSummary | null; report?: AnalysisReport | null }) {
   const { call } = useAuth();
   const [page, setPage] = useState<AnalysisPage | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -152,7 +183,7 @@ export default function AnalysisResults({ responseId, status, summary = null }: 
 
   return (
     <Group
-      title="Analysis"
+      title={<>Analysis <Tip term="analysis-results" /></>}
       actions={rows.length > 0 ? <button type="button" className="button button-secondary" onClick={() => downloadCsv(analysisCsv(rows), `analysis-${responseId}.csv`)}>Export CSV</button> : undefined}
     >
       <Stack gap={3}>
@@ -176,6 +207,8 @@ export default function AnalysisResults({ responseId, status, summary = null }: 
             </div>
           </>
         )}
+        {summary && summary.calibration.completeness.length > 0 && <CalibrationPanel groups={summary.calibration.completeness} />}
+        {report && <FitReport report={report} />}
         <div className="muted analysis-credits" data-testid="analysis-credits">
           {creditLines(rows).map((l) => <p key={l}>{l}</p>)}
         </div>
