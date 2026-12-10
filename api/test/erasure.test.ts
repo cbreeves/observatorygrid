@@ -1,10 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { AbortMultipartUploadCommand, DeleteObjectCommand } from '@aws-sdk/client-s3';
 import { DeleteContactCommand } from '@aws-sdk/client-sesv2';
 import { AdminDeleteUserCommand, AdminUserGlobalSignOutCommand } from '@aws-sdk/client-cognito-identity-provider';
 import { DeleteCommand, ExecuteStatementCommand, QueryCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb';
 import type { DocClient } from '../src/lib/authz.ts';
-import { ERASERS, eraseUser, replaceSub, type ErasureDeps, type ErasureSubject } from '../src/lib/erasure.ts';
+import { ERASED_OBSERVER_NAME, ERASERS, eraseUser, replaceSub, type ErasureDeps, type ErasureSubject } from '../src/lib/erasure.ts';
 
 type Item = Record<string, unknown>;
 
@@ -16,7 +17,7 @@ const EMAIL = 'erased@example.test';
 const OTHER_EMAIL = 'kept@example.test';
 const USER: ErasureSubject = { sub: SUB, username: 'google_1234', email: EMAIL };
 
-const TABLES = { auth: 'auth', profile: 'profile', authz: 'authz', applications: 'applications', equipment: 'equipment', inbox: 'inbox', requests: 'requests' };
+const TABLES = { auth: 'auth', profile: 'profile', authz: 'authz', applications: 'applications', equipment: 'equipment', inbox: 'inbox', requests: 'requests', responses: 'responses' };
 
 function awsError(name: string): Error {
   const err = new Error(name);
@@ -28,7 +29,7 @@ function awsError(name: string): Error {
 
 /** A command and the store it went to; faults are injected by matching these. */
 interface Call {
-  store: 'db' | 'cognito' | 'ses';
+  store: 'db' | 'cognito' | 'ses' | 's3';
   cmd: unknown;
 }
 
@@ -38,7 +39,10 @@ interface Call {
  * matching call throw, after `failAfter` matching calls have succeeded.
  */
 class World {
-  tables: Record<string, Item[]> = { auth: [], profile: [], authz: [], applications: [], equipment: [], inbox: [], requests: [] };
+  tables: Record<string, Item[]> = { auth: [], profile: [], authz: [], applications: [], equipment: [], inbox: [], requests: [], responses: [] };
+  /** The observations bucket: object keys, and multipart uploads in progress (upload id -> key). */
+  objects = new Set<string>();
+  multipart = new Map<string, string>();
   cognitoUsers = new Set<string>();
   signedOut: string[] = [];
   contacts = new Set<string>();
@@ -136,6 +140,10 @@ class World {
       { pk: 'REQ#r2', sk: `COMMIT#${SUB}`, observerSub: SUB, committedAt: '2026-12-02T00:00:00.000Z', status: 'committed', displayName: 'Ada' },
       { pk: 'REQ#r2', sk: `COMMIT#${THIRD}`, observerSub: THIRD, committedAt: '2026-12-03T00:00:00.000Z', status: 'committed' },
     );
+    t.responses.push(...RESPONSES.map((i) => structuredClone(i)));
+    for (const i of RESPONSES) if (String(i.sk).startsWith('FILE#')) this.objects.add(String(i.s3Key));
+    this.multipart.set('mpu-1', String(RESPONSES.find((i) => i.s3UploadId === 'mpu-1')?.s3Key));
+    this.objects.add('responses/r2/other-object/kept.fits');
     this.cognitoUsers.add(USER.username).add('other');
     this.contacts.add(EMAIL).add(OTHER_EMAIL);
   }
@@ -145,9 +153,11 @@ class World {
     return {
       cognito: { send: (cmd) => this.cognito(cmd) },
       ses: { send: (cmd) => this.ses(cmd) },
+      s3: { send: (cmd) => this.s3(cmd) },
       db: { send: (cmd: unknown) => this.db(cmd) } as unknown as DocClient,
       userPoolId: 'pool',
       contactList: 'list',
+      bucket: 'observations',
       tables: TABLES,
       newPseudonym: () => `deleted-user-test-${++n}`,
       clock: () => Date.parse('2026-12-09T00:00:00Z'),
@@ -183,6 +193,24 @@ class World {
     return {};
   }
 
+  /** Deletes objects and aborts multipart uploads; never reads (the auth function cannot). */
+  async s3(cmd: unknown): Promise<unknown> {
+    this.#record({ store: 's3', cmd });
+    const input = (cmd as { input: Item }).input;
+    assert.equal(input.Bucket, 'observations');
+    assert.match(String(input.Key), /^responses\//);
+    if (cmd instanceof DeleteObjectCommand) {
+      this.objects.delete(String(input.Key));
+      return {};
+    }
+    if (cmd instanceof AbortMultipartUploadCommand) {
+      if (this.multipart.get(String(input.UploadId)) !== input.Key) throw awsError('NoSuchUpload');
+      this.multipart.delete(String(input.UploadId));
+      return {};
+    }
+    throw new Error(`unexpected S3 command ${(cmd as object).constructor.name}`);
+  }
+
   keyOf(table: string): string[] {
     return table === 'profile' ? ['sub'] : table === 'auth' ? ['pk'] : ['pk', 'sk'];
   }
@@ -204,8 +232,9 @@ class World {
     if (cmd instanceof DeleteCommand) {
       const key = input.Key as Item;
       assert.deepEqual(Object.keys(key).sort(), this.keyOf(table).sort(), 'delete by the full key');
+      const old = this.find(table, key);
       this.tables[table] = this.tables[table].filter((i) => !this.keyOf(table).every((k) => i[k] === key[k]));
-      return {};
+      return input.ReturnValues === 'ALL_OLD' && old ? { Attributes: structuredClone(old) } : {};
     }
     if (cmd instanceof UpdateCommand) {
       this.beforeUpdate?.(input);
@@ -230,6 +259,7 @@ class World {
         'inbox/by-sender': 'senderSub',
         'requests/by-owner': 'ownerSub',
         'requests/by-observer': 'observerSub',
+        'responses/by-observer': 'observerSub',
       };
       const attr = indexed[`${table}/${index}`];
       assert.ok(attr, `unexpected index ${table}/${index}`);
@@ -237,11 +267,11 @@ class World {
       assert.ok(m && (names[m[1]] ?? m[1]) === attr, `unexpected ${index} condition ${expr}`);
       matches = this.tables[table].filter((i) => i[attr] !== undefined && i[attr] === values[m[2]]);
       order = (i) => String(i.sk ?? i.pk);
-      // KEYS_ONLY projections: the table key and the index key.
+      // KEYS_ONLY projections: the table key and the index key (ResponsesTable's by-observer projects ALL).
       const keep = [...this.keyOf(table), attr];
-      matches = matches.map((i) => Object.fromEntries(keep.filter((k) => k in i).map((k) => [k, i[k]])));
+      matches = table === 'responses' ? matches.map((i) => structuredClone(i)) : matches.map((i) => Object.fromEntries(keep.filter((k) => k in i).map((k) => [k, i[k]])));
     } else {
-      assert.ok(['authz', 'applications', 'equipment', 'inbox', 'requests'].includes(table), `unexpected query on ${table}`);
+      assert.ok(['authz', 'applications', 'equipment', 'inbox', 'requests', 'responses'].includes(table), `unexpected query on ${table}`);
       const m = /^pk = (:\w+)(?: AND (?:sk = (:\w+)|begins_with\(sk, (:\w+)\)))?$/.exec(expr);
       assert.ok(m, `unexpected condition ${expr}`);
       matches = this.tables[table].filter(
@@ -296,6 +326,9 @@ class World {
       if ((m = /^(#?\w+) = if_not_exists\((#?\w+), (:\w+)\)$/.exec(assignment))) {
         assert.equal(m[1], m[2]);
         if (item[name(m[1])] === undefined) item[name(m[1])] = values[m[3]];
+      } else if ((m = /^(#?\w+) = (#?\w+) \+ (:\w+)$/.exec(assignment))) {
+        assert.equal(m[1], m[2]);
+        item[name(m[1])] = Number(item[name(m[1])] ?? 0) + Number(values[m[3]]);
       } else if ((m = /^(#?\w+) = (:\w+)$/.exec(assignment))) {
         item[name(m[1])] = structuredClone(values[m[2]]);
       } else {
@@ -312,6 +345,8 @@ class World {
    * that matches nothing is a ConditionalCheckFailedException.
    */
   statement(input: Item) {
+    const two = /^UPDATE "(\w+)" SET "(\w+)" = \? SET "(\w+)" = \? WHERE "pk" = \? AND "sk" = \? AND "(\w+)" = \?$/.exec(String(input.Statement));
+    if (two) return this.statement2(two, input.Parameters as unknown[]);
     const m = /^UPDATE "(\w+)" SET "(\w+)" = \? WHERE "pk" = \? AND "sk" = \? AND "(\w+)" = \?$/.exec(String(input.Statement));
     assert.ok(m, `unexpected statement ${input.Statement}`);
     const [, table, attr, whereAttr] = m;
@@ -331,13 +366,27 @@ class World {
     return { Items: [] };
   }
 
+  /** The responses eraser's shape: observerSub and observerName of a REQ# response (api.yaml ErasureResponsesRewrite). */
+  statement2(m: RegExpExecArray, params: unknown[]) {
+    const [, table, attr1, attr2, whereAttr] = m;
+    assert.equal(table, 'responses', `no two-attribute rewrite allowed on ${table}`);
+    assert.deepEqual([attr1, attr2, whereAttr], ['observerSub', 'observerName', 'observerSub']);
+    const [sub, name, pk, sk, old] = params;
+    assert.ok(String(pk).startsWith('REQ#'));
+    const item = this.find(table, { pk, sk });
+    if (!item || item.observerSub !== old) throw awsError('ConditionalCheckFailedException');
+    item.observerSub = sub;
+    item.observerName = name;
+    return { Items: [] };
+  }
+
   auditEntries(): Item[] {
     return this.tables.authz.filter((i) => String(i.pk).startsWith('AUDIT#')).sort((a, b) => String(a.sk).localeCompare(String(b.sk)));
   }
 
   /** Everything the stores hold, as text (to check that no trace of a value is left anywhere). */
   dump(): string {
-    return JSON.stringify({ tables: this.tables, cognito: [...this.cognitoUsers], contacts: [...this.contacts] });
+    return JSON.stringify({ tables: this.tables, cognito: [...this.cognitoUsers], contacts: [...this.contacts], objects: [...this.objects], multipart: [...this.multipart] });
   }
 }
 
@@ -356,6 +405,25 @@ const METADATA: Item[] = [
   { pk: 'ROUTE#GET /api/y', sk: 'META', permissions: new Set(['x']), updatedAt: AT, updatedBy: SUB },
   { pk: 'ROUTE#GET /api/x', sk: 'META', permissions: new Set(['admin']), updatedAt: AT, updatedBy: OTHER },
   { pk: 'FLAG#beta', sk: 'META', state: 'roles', roles: new Set(['r']), updatedAt: AT, updatedBy: SUB },
+];
+
+/**
+ * ResponsesTable: the erased user's submitted response (kept, pseudonymized) and unsubmitted one (deleted, with a
+ * file, an upload in progress and a comment) to OTHER's request r2; OTHER's response to the erased researcher's
+ * request r1 (deleted, OTHER's quota released); THIRD's response to r2 (kept); both observers' quota items.
+ */
+const RESPONSES: Item[] = [
+  { pk: 'REQ#r2', sk: 'RESP#s1', id: 's1', requestId: 'r2', observerSub: SUB, observerName: 'Ada Erased', status: 'submitted', createdAt: '2026-12-03T00:00:00.000Z', submittedAt: '2026-12-04T00:00:00.000Z', bytes: 100, fileCount: 1 },
+  { pk: 'REQ#r2', sk: 'FILE#s1#f1', id: 'f1', responseId: 's1', name: 'm57.fits', bytes: 100, s3Key: 'responses/r2/s1/science/M 57/f1-m57.fits' },
+  { pk: 'REQ#r2', sk: 'RESP#s2', id: 's2', requestId: 'r2', observerSub: SUB, observerName: 'Ada Erased', status: 'licensed', createdAt: '2026-12-05T00:00:00.000Z', bytes: 50, fileCount: 1, uploads: 1 },
+  { pk: 'REQ#r2', sk: 'FILE#s2#f2', id: 'f2', responseId: 's2', name: 'dark.fits', bytes: 50, s3Key: 'responses/r2/s2/dark/_/f2-dark.fits' },
+  { pk: 'REQ#r2', sk: 'UPLOAD#s2#u1', id: 'u1', responseId: 's2', kind: 'multipart', s3UploadId: 'mpu-1', bytes: 70, createdAt: '2026-12-05T01:00:00.000Z', s3Key: 'responses/r2/s2/science/M 57/f9-big.fits' },
+  { pk: 'REQ#r2', sk: 'CMT#s2#2026-12-05T01:00:00.000Z#c1', authorSub: SUB, text: 'draft note' },
+  { pk: 'REQ#r1', sk: 'RESP#o1', id: 'o1', requestId: 'r1', observerSub: OTHER, observerName: 'Kit', status: 'submitted', createdAt: '2026-12-03T00:00:00.000Z', bytes: 200, fileCount: 1 },
+  { pk: 'REQ#r1', sk: 'FILE#o1#f3', id: 'f3', responseId: 'o1', name: 'flat.fits', bytes: 200, s3Key: 'responses/r1/o1/flat/R/f3-flat.fits' },
+  { pk: 'REQ#r2', sk: 'RESP#t1', id: 't1', requestId: 'r2', observerSub: THIRD, observerName: 'Third', status: 'submitted', createdAt: '2026-12-03T00:00:00.000Z', bytes: 0, fileCount: 0 },
+  { pk: `OBS#${SUB}`, sk: 'QUOTA', usedBytes: 220, storedBytes: 150, reservedBytes: 70 },
+  { pk: `OBS#${OTHER}`, sk: 'QUOTA', usedBytes: 1000, storedBytes: 1000, reservedBytes: 0 },
 ];
 
 const APP3 = 'APP#2026-12-04T00:00:00.000Z#app-3';
@@ -410,6 +478,8 @@ async function lookups(w: World, sub: string, username: string, email: string) {
     equipment: await queryAll({ TableName: 'equipment', KeyConditionExpression: 'pk = :pk', ExpressionAttributeValues: { ':pk': `USER#${sub}` } }),
     requests: await queryAll({ TableName: 'requests', IndexName: 'by-owner', KeyConditionExpression: 'ownerSub = :s', ExpressionAttributeValues: { ':s': sub } }),
     commitments: await queryAll({ TableName: 'requests', IndexName: 'by-observer', KeyConditionExpression: 'observerSub = :s', ExpressionAttributeValues: { ':s': sub } }),
+    responses: await queryAll({ TableName: 'responses', IndexName: 'by-observer', KeyConditionExpression: 'observerSub = :s', ExpressionAttributeValues: { ':s': sub } }),
+    quota: w.find('responses', { pk: `OBS#${sub}`, sk: 'QUOTA' }),
     auditAsActor: await queryAll({ TableName: 'authz', IndexName: 'audit-by-actor', KeyConditionExpression: 'actorSub = :s', ExpressionAttributeValues: { ':s': sub } }),
     auditAsTarget: await queryAll({ TableName: 'authz', IndexName: 'audit-by-target', KeyConditionExpression: 'targetSub = :s', ExpressionAttributeValues: { ':s': sub } }),
     pendingPseudonym: w.find('auth', { pk: `ERASURE#${sub}` }),
@@ -430,6 +500,8 @@ function assertErased(w: World, before: Item[]) {
       equipment: [],
       requests: [],
       commitments: [],
+      responses: [],
+      quota: undefined,
       auditAsActor: [],
       auditAsTarget: [],
       pendingPseudonym: undefined,
@@ -470,6 +542,13 @@ async function assertOtherUserUntouched(w: World) {
   // OTHER's only commitment was to the erased researcher's request, which went with it.
   assert.deepEqual(other.commitments, []);
   assert.deepEqual(w.tables.requests.map((i) => `${i.pk} ${i.sk}`).sort(), ['REQ#r2 COMMIT#' + THIRD, 'REQ#r2 META']);
+  // Responses: OTHER's to the erased researcher's request went with it, and OTHER's quota got the space back;
+  // THIRD's response and the erased observer's submitted one stay.
+  assert.deepEqual(other.responses, []);
+  assert.deepEqual(other.quota, { pk: `OBS#${OTHER}`, sk: 'QUOTA', usedBytes: 800, storedBytes: 800, reservedBytes: 0 });
+  assert.deepEqual(w.tables.responses.map((i) => `${i.pk} ${i.sk}`).sort(), [`OBS#${OTHER} QUOTA`, 'REQ#r2 FILE#s1#f1', 'REQ#r2 RESP#s1', 'REQ#r2 RESP#t1']);
+  assert.deepEqual([...w.objects].sort(), ['responses/r2/other-object/kept.fits', 'responses/r2/s1/science/M 57/f1-m57.fits']);
+  assert.deepEqual([...w.multipart], []);
   assert.equal(other.cognitoUser, true);
   assert.equal(other.contact, true);
   assert.deepEqual(w.find('authz', { pk: 'AUDIT#2026-12', sk: '2026-12-03T10:00:00.000Z#5' }), {
@@ -493,7 +572,7 @@ function pseudonymsIn(w: World): Set<string> {
 test('the erasers run in a fixed order', async () => {
   assert.deepEqual(
     ERASERS.map((e) => e.name),
-    ['authz-user', 'authz-metadata', 'reviewer-decisions', 'inbox', 'audit-pseudonymize', 'email-contact', 'profile', 'researcher-applications', 'equipment', 'requests', 'commitments', 'cognito-user', 'sessions'],
+    ['authz-user', 'authz-metadata', 'reviewer-decisions', 'inbox', 'responses', 'audit-pseudonymize', 'email-contact', 'profile', 'researcher-applications', 'equipment', 'requests', 'commitments', 'cognito-user', 'sessions'],
   );
   assert.ok(Object.isFrozen(ERASERS));
 
@@ -505,10 +584,15 @@ test('the erasers run in a fixed order', async () => {
     const input = (c.cmd as { input: Item }).input;
     if (c.store === 'ses') return 'email-contact';
     if (c.store === 'cognito') return 'cognito-user';
+    if (c.store === 's3') return 'responses';
     if (c.cmd instanceof ExecuteStatementCommand) {
       const statement = String(input.Statement);
+      if (statement.includes('"responses"')) return 'responses';
       return statement.includes('"inbox"') ? 'inbox' : statement.includes('"applications"') ? 'reviewer-decisions' : 'authz-metadata';
     }
+    if (input.TableName === 'responses') return 'responses';
+    // The researcher's requests are found by-owner by two erasers (responses, then requests).
+    if (input.TableName === 'requests' && input.IndexName === 'by-owner') return undefined;
     if (input.TableName === 'inbox') return 'inbox';
     if (input.TableName === 'profile') return 'profile';
     if (input.TableName === 'equipment') return 'equipment';
@@ -599,6 +683,7 @@ const FAULTS: Record<string, { when: (c: Call) => boolean; after?: number }> = {
   'authz-metadata': { when: (c) => c.cmd instanceof ExecuteStatementCommand && String(c.cmd.input.Statement).includes('"authz"'), after: 2 },
   'reviewer-decisions': { when: (c) => c.cmd instanceof ExecuteStatementCommand && String(c.cmd.input.Statement).includes('"applications"'), after: 1 },
   inbox: { when: (c) => c.cmd instanceof DeleteCommand && c.cmd.input.TableName === 'inbox', after: 1 },
+  responses: { when: (c) => c.cmd instanceof DeleteObjectCommand, after: 1 },
   'audit-pseudonymize': { when: (c) => c.cmd instanceof UpdateCommand && c.cmd.input.TableName === 'authz', after: 1 },
   'email-contact': { when: (c) => c.store === 'ses' },
   profile: { when: (c) => c.cmd instanceof DeleteCommand && c.cmd.input.TableName === 'profile' },
@@ -707,7 +792,8 @@ test('a user who never acted as an admin or reviewer has nothing rewritten by th
   const w = new World();
   w.tables.authz = w.tables.authz.filter((i) => i.actorSub !== SUB);
   await eraseUser(USER, w.deps());
-  assert.ok(!w.calls.some((c) => c.cmd instanceof ExecuteStatementCommand));
+  // (The responses eraser's own rewrite of the user's submitted response is not one of these.)
+  assert.ok(!w.calls.some((c) => c.cmd instanceof ExecuteStatementCommand && !String(c.cmd.input.Statement).startsWith('UPDATE "responses"')));
   for (const item of METADATA.filter((i) => !String(i.pk).startsWith(`USER#${SUB}`))) assert.deepEqual(w.find('authz', item), item);
 });
 
@@ -752,4 +838,49 @@ test('other users\' metadata and decisions are untouched when someone else is er
   // THIRD's application and decisions are deleted; the rest is as seeded.
   for (const item of METADATA) assert.deepEqual(w.find('authz', item), item);
   assert.equal(w.tables.applications.filter((i) => i.pk === `USER#${THIRD}`).length, 0);
+});
+
+// ------------------------------------------------ responses (T-072)
+
+test('responses: unsubmitted ones go with their files, uploads and comments; submitted ones stay, pseudonymized', async () => {
+  const w = new World();
+  await eraseUser(USER, w.deps());
+  const p = 'deleted-user-test-1';
+  // Submitted: kept for the licensees, its file too; who submitted it is the pseudonym, the name replaced.
+  assert.deepEqual(w.find('responses', { pk: 'REQ#r2', sk: 'RESP#s1' }), { ...RESPONSES[0], observerSub: p, observerName: ERASED_OBSERVER_NAME });
+  assert.deepEqual(w.find('responses', { pk: 'REQ#r2', sk: 'FILE#s1#f1' }), RESPONSES[1]);
+  assert.ok(w.objects.has('responses/r2/s1/science/M 57/f1-m57.fits'));
+  // Unsubmitted: nothing was licensed, so nothing stays; the multipart upload was aborted.
+  assert.equal(w.tables.responses.filter((i) => String(i.sk).includes('#s2')).length, 0);
+  assert.ok(!w.objects.has('responses/r2/s2/dark/_/f2-dark.fits'));
+  assert.equal(w.multipart.size, 0);
+  // The quota item goes; nothing names the user, by sub or by name.
+  assert.equal(w.find('responses', { pk: `OBS#${SUB}`, sk: 'QUOTA' }), undefined);
+  assert.ok(!w.dump().includes('Ada Erased'));
+  // Only deletes and aborts reached S3, and only under responses/.
+  assert.ok(w.calls.filter((c) => c.store === 's3').every((c) => c.cmd instanceof DeleteObjectCommand || c.cmd instanceof AbortMultipartUploadCommand));
+});
+
+test('responses: a researcher\'s requests take their responses with them, before the requests themselves go', async () => {
+  const w = new World();
+  await eraseUser(USER, w.deps());
+  const i = (pred: (c: Call) => boolean) => w.calls.findIndex(pred);
+  const response = i((c) => c.cmd instanceof DeleteCommand && (c.cmd.input as Item).TableName === 'responses' && ((c.cmd.input as Item).Key as Item).sk === 'RESP#o1');
+  const request = i((c) => c.cmd instanceof DeleteCommand && (c.cmd.input as Item).TableName === 'requests' && ((c.cmd.input as Item).Key as Item).pk === 'REQ#r1');
+  assert.ok(response >= 0 && request > response);
+  // The response item goes after its file, so a retry still finds it.
+  const file = i((c) => c.cmd instanceof DeleteCommand && ((c.cmd.input as Item).Key as Item).sk === 'FILE#o1#f3');
+  assert.ok(file >= 0 && file < response);
+  assert.ok(!w.objects.has('responses/r1/o1/flat/R/f3-flat.fits'));
+});
+
+test('responses: a failure after a file is deleted never releases the observer\'s quota twice', async () => {
+  const w = new World();
+  // Fail on the counter update of OTHER's quota, after the file item was deleted.
+  w.failOn = (c) => c.cmd instanceof UpdateCommand && ((c.cmd.input as Item).Key as Item).pk === `OBS#${OTHER}`;
+  await assert.rejects(eraseUser(USER, w.deps()), { name: 'ServiceUnavailable' });
+  await eraseUser(USER, w.deps());
+  // The release was lost with the failure (it fails safe: the quota shows more used, never less).
+  assert.equal(w.find('responses', { pk: `OBS#${OTHER}`, sk: 'QUOTA' })?.usedBytes, 1000);
+  assert.equal(w.tables.responses.filter((i) => i.pk === 'REQ#r1').length, 0);
 });

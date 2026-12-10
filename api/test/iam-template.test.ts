@@ -314,20 +314,41 @@ test('the response roles use the observations key only through S3 and for this b
 });
 
 test('the response roles reach their tables only in their partitions, without Scan or batch writes', () => {
+  // The responses API (T-072) also reads the license grantees (a display name, the owner's applications) and writes
+  // moderation audit entries; each of those is checked on its own below.
+  const extra: Record<string, string[]> = { ResponsesRole: ['ProfileTable', 'ApplicationsTable', 'AuthzTable'] };
   for (const role of RESPONSE_ROLES) {
     const sts = roleStatements(role);
     for (const s of sts) {
       assert.doesNotMatch(s.body, /dynamodb:Scan|dynamodb:Batch|PartiQL/, `${role}/${s.sid}`);
       for (const [, table] of s.body.matchAll(/!GetAtt (\w+Table)\.Arn/g)) {
-        assert.ok(['ResponsesTable', 'RequestsTable', 'UsageTable'].includes(table), `${role}/${s.sid}: ${table}`);
-        if (table === 'UsageTable') continue;
+        assert.ok(['ResponsesTable', 'RequestsTable', 'UsageTable', ...(extra[role] ?? [])].includes(table), `${role}/${s.sid}: ${table}`);
+        if (table === 'UsageTable' || (extra[role] ?? []).includes(table)) continue;
         assert.match(s.body, /ForAllValues:StringLike:\s*\n\s*dynamodb:LeadingKeys: \['REQ#\*'(, 'OBS#\*')?\]/, `${role}/${s.sid}`);
       }
     }
-    // RequestsTable is read-only for all three.
+    // RequestsTable is read-only, except the API's count of submitted responses on a commitment: that attribute only.
     for (const s of sts.filter((st) => /RequestsTable/.test(st.body))) {
+      if (role === 'ResponsesRole' && s.sid === 'CommitmentResponsesCount') {
+        assert.match(s.body, /Action: dynamodb:UpdateItem\s*\n/);
+        assert.match(s.body, /ForAllValues:StringEquals:\s*\n\s*dynamodb:Attributes: \[pk, sk, responses\]/);
+        assert.match(s.body, /'Null':\s*\n\s*dynamodb:Attributes: 'false'/);
+        continue;
+      }
       assert.doesNotMatch(s.body, /PutItem|UpdateItem|DeleteItem/, `${role}/${s.sid}`);
     }
+  }
+  // The API's extra reads and its audit entries.
+  const api = (sid: string) => roleStatements('ResponsesRole').find((st) => st.sid === sid)!.body;
+  const onTable = (table: string) => roleStatements('ResponsesRole').filter((st) => new RegExp(`!GetAtt ${table}\\.Arn`).test(st.body)).map((st) => st.sid);
+  assert.deepEqual(onTable('ProfileTable'), ['ProfileRead']);
+  assert.match(api('ProfileRead'), /Action: dynamodb:GetItem\s*\n/);
+  assert.deepEqual(onTable('ApplicationsTable'), ['ApplicationsRead']);
+  assert.match(api('ApplicationsRead'), /Action: dynamodb:Query\s*\n[\s\S]*dynamodb:LeadingKeys: \['USER#\*'\]/);
+  assert.deepEqual(onTable('AuthzTable'), ['AuthzAuditEntries']);
+  assert.match(api('AuthzAuditEntries'), /Action: dynamodb:PutItem\s*\n[\s\S]*dynamodb:LeadingKeys: \['AUDIT#\*'\][\s\S]*dynamodb:Attributes: \[pk, sk, at, actorSub, action, target, targetSub, before, after\]/);
+  for (const role of ['ObservationInspectRole', 'ResponsesSweepRole']) {
+    assert.doesNotMatch(roleStatements(role).map((st) => st.body).join('\n'), /ProfileTable|ApplicationsTable|AuthzTable/, role);
   }
   const indexes = (role: string) => roleStatements(role).flatMap((s) => [...s.body.matchAll(/(\w+Table)\.Arn\}\/index\/([\w-]+)/g)].map((m) => `${m[1]}/${m[2]}`));
   assert.deepEqual(indexes('ResponsesRole'), ['ResponsesTable/by-observer']);
@@ -335,6 +356,21 @@ test('the response roles reach their tables only in their partitions, without Sc
   assert.deepEqual(indexes('ResponsesSweepRole'), ['ResponsesTable/by-retention']);
   // Inspection only updates items (§8); it never puts or deletes.
   assert.doesNotMatch(roleStatements('ObservationInspectRole').map((s) => s.body).join('\n'), /PutItem|DeleteItem/);
+});
+
+test('account erasure (AuthRole) reaches responses only to delete, pseudonymize and release quota, and S3 only to delete under responses/', () => {
+  const auth = roleStatements('AuthRole');
+  const on = (re: RegExp) => auth.filter((st) => re.test(st.body)).map((st) => st.sid);
+  assert.deepEqual(on(/ResponsesTable/), ['ErasureResponses', 'ErasureResponsesByObserver', 'ErasureResponsesRewrite', 'ErasureResponseQuotas']);
+  const body = (sid: string) => auth.find((st) => st.sid === sid)!.body;
+  assert.match(body('ErasureResponses'), /Action: \[dynamodb:Query, dynamodb:DeleteItem\][\s\S]*dynamodb:LeadingKeys: \['REQ#\*', 'OBS#\*'\]/);
+  assert.match(body('ErasureResponsesByObserver'), /Action: dynamodb:Query\s*\n\s*Resource: !Sub \$\{ResponsesTable\.Arn\}\/index\/by-observer\n/);
+  assert.match(body('ErasureResponsesRewrite'), /Action: dynamodb:PartiQLUpdate[\s\S]*dynamodb:LeadingKeys: \['REQ#\*'\][\s\S]*dynamodb:Attributes: \[pk, sk, observerSub, observerName\][\s\S]*'Null':\s*\n\s*dynamodb:Attributes: 'false'/);
+  assert.match(body('ErasureResponseQuotas'), /Action: dynamodb:UpdateItem[\s\S]*dynamodb:LeadingKeys: \['OBS#\*'\][\s\S]*dynamodb:Attributes: \[pk, sk, usedBytes, storedBytes, reservedBytes\][\s\S]*'Null':\s*\n\s*dynamodb:Attributes: 'false'/);
+  assert.deepEqual(on(/\bs3:/), ['ErasureObservations']);
+  assert.match(body('ErasureObservations'), /Action: \[s3:DeleteObject, s3:AbortMultipartUpload\]\s*\n\s*Resource: !Sub arn:\$\{AWS::Partition\}:s3:::observatorygrid-observations-\$\{AWS::AccountId\}-\$\{AWS::Region\}\/responses\/\*\n/);
+  // No read of objects and no use of the observations key.
+  assert.doesNotMatch(auth.map((st) => st.body).join('\n'), /s3:GetObject|ObservationsKey/);
 });
 
 test('ResponsesTable: the design\'s keys and indexes, the data key, PITR, retained', () => {

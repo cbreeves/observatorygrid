@@ -137,7 +137,10 @@ describe('Platform costs page', () => {
 
   test('tab order and axe', async () => {
     const { container } = await renderPage();
-    await expectTabOrder(container, [/Data table: Daily cost by service/, /Data table: Net billed per month/]);
+    await expectTabOrder(container, [
+      /About Credits/, /About Net billed/, /About Estimate/, /About Credits/, /About Net billed/,
+      /Data table: Daily cost by service/, /Data table: Net billed per month/, /About Per 1,000 visits/,
+    ]);
     await expectNoAxeViolations(container);
   });
 });
