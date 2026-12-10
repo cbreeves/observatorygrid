@@ -17,7 +17,9 @@ Usage:
 Each run happens in its own git worktree (.worktrees/T-XXX, branch ticket/T-XXX). When the agent
 marks the ticket done, the branch is merged into the main tree's current branch and the worktree is
 removed. If the merge conflicts, the base branch is merged into the worktree, a Claude session
-resolves the conflicts there (and runs tools/ci.sh), and the merge is retried. Blocked or unfinished runs keep their worktree, and
+resolves the conflicts there (and runs tools/ci.sh), and the merge is retried. If the merge is clean but tools/ci.sh
+fails on the combination, one Claude session fixes what the combination broke and CI must pass again before the
+merge. Blocked or unfinished runs keep their worktree, and
 re-running the ticket resumes in it. --in-place runs in the main tree instead (no parallelism).
 
 The Claude Code CLI is found as $CLAUDE_BIN, then `claude` on PATH, then the newest VS Code extension's
@@ -297,6 +299,7 @@ def merge_back(t, wt, branch, a, model):
     Nothing reaches the base branch untested: the base is merged into the worktree first (Claude
     resolves conflicts, with a timeout), tools/ci.sh must pass on that exact combination, and only
     then is the branch merged into the base, under the merge lock, if the base hasn't moved since.
+    If CI fails on a combination that merged cleanly, fix_ci_after_merge gets one fix session.
     CI runs outside the lock so other tickets can merge meanwhile; if the base moved, repeat."""
     tid = t["id"]
     msg = f"Merge {tid}: {t['title']}"
@@ -330,7 +333,13 @@ def merge_back(t, wt, branch, a, model):
         print(f"{now()} {tid}: running tools/ci.sh on the branch merged with {base}", flush=True)
         ok, cilog = run_ci(tid, wt)
         if not ok:
-            return False, f"tools/ci.sh fails with {base} merged in; see {cilog.relative_to(ROOT)}"
+            ok, note = fix_ci_after_merge(t, wt, branch, base, cilog, a, model)
+            if not ok:
+                return False, note
+            # The fix took time: if the base moved meanwhile, merge it again and re-test.
+            if git("rev-parse", base).stdout.strip() != base_head:
+                print(f"{now()} {tid}: {base} moved during the CI fix; merging it again (attempt {attempt})", flush=True)
+                continue
         with merge_lock():
             if git("rev-parse", base).stdout.strip() != base_head:
                 print(f"{now()} {tid}: {base} moved while CI ran; retrying (attempt {attempt})", flush=True)
@@ -341,6 +350,40 @@ def merge_back(t, wt, branch, a, model):
             git("merge", "--abort")
             return False, f"merge into {base} failed: {(r3.stdout + r3.stderr).strip()[:300]}"
     return False, f"{base_branch()} kept moving during CI; run `tickets.py merge {tid}` to retry"
+
+
+def fix_ci_after_merge(t, wt, branch, base, cilog, a, model):
+    """tools/ci.sh failed on the ticket branch merged with the base, although each passed on its own:
+    the two changed different lines that don't fit together (e.g. one made a field required that the
+    other's new code doesn't pass). One Claude session, with the same timeout as conflict resolution,
+    fixes only what the combination broke and commits; then CI must pass again. Returns (ok, note)."""
+    tid = t["id"]
+    log = new_log(tid, "-cifix")
+    rel_ci = cilog.relative_to(ROOT)
+    print(f"{now()} {tid}: tools/ci.sh fails with {base} merged in; fixing (log {log.relative_to(ROOT)})", flush=True)
+    head = git("rev-parse", "HEAD", cwd=wt).stdout.strip()
+    prompt = (f"This git worktree (branch {branch}, ticket {tid}) has just merged {base} without textual "
+              f"conflicts, but tools/ci.sh now fails: the ticket's changes and changes that reached {base} "
+              f"meanwhile don't fit together. The failing output is in {rel_ci} (relative to the main tree "
+              f"{ROOT}). Read it, the ticket file and the commits on both sides, and fix only what the "
+              f"combination broke, keeping the intent of both sides. Follow CLAUDE.md: never weaken, skip or "
+              f"delete tests (rule 5); if the failure isn't caused by the merge, or fixing it needs a human, "
+              f"change nothing and explain why in your final message. Run tools/ci.sh in the foreground until "
+              f"it passes (never poll for it with pgrep), add a short entry to the ticket's Progress log, and "
+              f"commit as \"{tid}: fix tools/ci.sh after merging {base}\".")
+    rc = claude(prompt, wt, log, a, model, timeout=MERGE_RESOLVE_TIMEOUT)
+    rel_log = log.relative_to(ROOT)
+    if rc == 124:
+        return False, f"tools/ci.sh fails with {base} merged in; the fix session timed out; see {rel_ci} and {rel_log}"
+    if git("status", "--porcelain", "--untracked-files=no", cwd=wt).stdout.strip():
+        return False, f"tools/ci.sh fails with {base} merged in; the fix session left uncommitted changes; see {rel_log}"
+    if git("rev-parse", "HEAD", cwd=wt).stdout.strip() == head:
+        return False, f"tools/ci.sh fails with {base} merged in; the fix session committed nothing; see {rel_ci} and {rel_log}"
+    print(f"{now()} {tid}: re-running tools/ci.sh after the fix", flush=True)
+    ok, cilog2 = run_ci(tid, wt)
+    if not ok:
+        return False, f"tools/ci.sh still fails after the fix session; see {cilog2.relative_to(ROOT)} and {rel_log}"
+    return True, ""
 
 
 # ---------------------------------------------------------------- commands
