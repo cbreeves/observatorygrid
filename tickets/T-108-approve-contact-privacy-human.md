@@ -2,7 +2,7 @@
 id: T-108
 title: Approve the contact-message Privacy Policy row (human)
 milestone: M14 Contact and Inbox
-status: todo
+status: done
 depends: []
 size: S
 human_input: required
@@ -24,7 +24,7 @@ Draft: `docs/design/contact-inbox.md` §7; what it promises: §4 (hashed IP, 48 
 - Changing the feature.
 
 ## Acceptance criteria
-- [ ] §7 approved (as is, or edited).
+- [X] §7 approved (as is, or edited).
 
 ## Verify
 ```bash
