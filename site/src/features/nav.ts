@@ -29,6 +29,8 @@ export const NAV: NavItem[] = [
   { id: 'equipment', place: 'left', to: '/equipment', label: 'Equipment', access: { feature: 'observers', permission: 'observer' } },
   { id: 'find-requests', place: 'left', to: '/requests', label: 'Find requests', access: { feature: 'requests', permission: 'observer' } },
   { id: 'my-commitments', place: 'left', to: '/requests/committed', label: 'My commitments', access: { feature: 'requests', permission: 'observer' } },
+  // Researchers' science requests (T-065); the `requests` flag is off until T-068.
+  { id: 'requests.mine', place: 'left', to: '/requests/mine', label: 'My requests', access: { feature: 'requests', permission: 'requests:create' } },
   { id: 'admin.permissions', place: 'admin', to: 'permissions', label: 'Permissions', access: { permission: 'admin' } },
   { id: 'admin.roles', place: 'admin', to: 'roles', label: 'Roles', access: { permission: 'admin' } },
   { id: 'admin.users', place: 'admin', to: 'users', label: 'Users', access: { permission: 'admin' } },
