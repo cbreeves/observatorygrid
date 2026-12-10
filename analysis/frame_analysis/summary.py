@@ -3,7 +3,9 @@
 integration (from the header's exposure, and named so), median FWHM, HFR and SNR and the solved fraction; and a
 calibration overview with the darks' signal against exposure and the masters per type; the counts of stacked lights
 and videos. A stacked light's EXPTIME is often the total of its frames, so stacked lights count as frames of their
-group but not towards its integration. Nothing that could identify the observer's site."""
+group but not towards its integration. Calibration completeness per science group and the count of rows per
+quality flag come from quality.py (run quality.apply on the rows first so they carry their flags). Nothing that
+could identify the observer's site."""
 from __future__ import annotations
 
 import statistics
@@ -11,7 +13,7 @@ from typing import Any
 
 import numpy as np
 
-from . import schema
+from . import quality, schema
 
 FRAME_TYPES = ("science", "bias", "dark", "flat", "dark-flat", "other")
 
@@ -90,7 +92,9 @@ def summarize(rows: list[dict[str, Any]]) -> dict[str, Any]:
             "darkSignal": dark_signal(rows),
             "masters": {t: sum(1 for r in analyzed if r["frameType"] == t and (r.get("stack") or {}).get("kind")
                                == "master") for t in ("bias", "dark", "flat", "dark-flat")},
+            "completeness": quality.completeness(rows),
         },
+        "flagged": {f: sum(1 for r in rows if f in r["flags"]) for f in quality.FLAGS},
         "stacked": sum(1 for r in analyzed if (r.get("stack") or {}).get("kind") == "stacked"),
         "videos": sum(1 for r in analyzed if r.get("video")),
     }

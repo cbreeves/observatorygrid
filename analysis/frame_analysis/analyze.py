@@ -53,7 +53,7 @@ def base_row(file_id: str, name: str, *, entry: str | None = None, group: str | 
         "name": name, "group": group, "status": "analyzed", "reason": None, "frameType": None, "typeMethod": None,
         "sha256": sha256, "format": None, "conversion": None, "image": None, "science": None, "bias": None,
         "dark": None, "flat": None, "headerHints": None, "color": None, "channels": None, "stack": None,
-        "video": None, "flags": [],
+        "video": None, "quality": None, "flags": [],
     }
 
 
