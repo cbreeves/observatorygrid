@@ -432,7 +432,8 @@ class ApiStartsTheAnalysis(unittest.TestCase):
         sts = {s["Sid"]: s for p in role["Policies"] for s in p["PolicyDocument"]["Statement"]}
         self.assertEqual(set(sts), {"Logs", "Responses", "RequestsRead", "ProfileRead", "ResponsesEmail",
                                     "TableEncryptionViaDynamoDB"})
-        self.assertEqual(sts["Responses"]["Action"], ["dynamodb:GetItem", "dynamodb:UpdateItem"])
+        # T-100: Query reads the response's ANALYSIS# rows for the request-fit report (same REQ# partition).
+        self.assertEqual(sts["Responses"]["Action"], ["dynamodb:GetItem", "dynamodb:UpdateItem", "dynamodb:Query"])
         self.assertEqual(sts["Responses"]["Resource"], {"Fn::GetAtt": ["ResponsesTable", "Arn"]})
         for sid in ("Responses", "RequestsRead"):
             self.assertEqual(sts[sid]["Condition"], {"ForAllValues:StringLike": {"dynamodb:LeadingKeys": ["REQ#*"]}})
