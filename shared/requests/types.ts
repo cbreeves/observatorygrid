@@ -169,6 +169,8 @@ export interface Delivery {
 export interface RequestInput {
   title: string;
   scienceCase: ScienceCase;
+  /** Custom requests only: the analysis also measures a light curve (docs/design/photometry.md decision 1; T-104). */
+  photometry?: true;
   summary: string;
   program?: { name: string; url?: string };
   credit: Credit;

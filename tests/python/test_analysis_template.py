@@ -145,7 +145,7 @@ class AnalysisTemplate(unittest.TestCase):
 
     def test_task_role_has_the_designs_permissions_only(self):
         sts = role_statements(self.resources, "TaskRole")
-        self.assertEqual(set(sts), {"ObservationObjects", "ObservationsKeyViaS3", "AnalysisRows",
+        self.assertEqual(set(sts), {"ObservationObjects", "ObservationsKeyViaS3", "AnalysisRows", "ComparisonStars",
                                     "TableEncryptionViaDynamoDB"})
         objects = sts["ObservationObjects"]
         self.assertEqual(objects["Resource"], RESPONSES_PREFIX)
@@ -161,6 +161,11 @@ class AnalysisTemplate(unittest.TestCase):
         self.assertEqual(rows["Resource"], TABLE_ARN, "the table, not its indexes")
         self.assertEqual(rows["Action"], ["dynamodb:UpdateItem", "dynamodb:PutItem", "dynamodb:Query"])
         self.assertEqual(rows["Condition"], {"ForAllValues:StringLike": {"dynamodb:LeadingKeys": ["REQ#*"]}})
+        # Photometry (T-104): the request's comparison stars, Query only, RequestsTable itself, REQ# partitions.
+        comps = sts["ComparisonStars"]
+        self.assertEqual((comps["Action"], comps["Resource"]),
+                         ("dynamodb:Query", {"Fn::ImportValue": "observatorygrid-requests-table-arn"}))
+        self.assertEqual(comps["Condition"], {"ForAllValues:StringLike": {"dynamodb:LeadingKeys": ["REQ#*"]}})
         table_key = sts["TableEncryptionViaDynamoDB"]
         self.assertEqual(table_key["Resource"], DATA_KEY)
         self.assertEqual(table_key["Condition"]["StringEquals"]["kms:ViaService"],
@@ -176,7 +181,8 @@ class AnalysisTemplate(unittest.TestCase):
         run = sts["RunAnalysisTasks"]
         self.assertEqual(run["Action"], "ecs:RunTask")
         families = [r["Fn::Sub"].rsplit("/", 1)[1] for r in run["Resource"]]
-        self.assertEqual(families, ["observatorygrid-analysis-analyze:*", "observatorygrid-analysis-archive:*"])
+        self.assertEqual(families, ["observatorygrid-analysis-analyze:*", "observatorygrid-analysis-photometry:*",
+                                    "observatorygrid-analysis-archive:*"])
         self.assertEqual(run["Condition"], {"ArnEquals": {"ecs:cluster": {"Fn::GetAtt": ["Cluster", "Arn"]}}})
         self.assertTrue(sts["WatchAnalysisTasks"]["Resource"]["Fn::Sub"].endswith(":task/observatorygrid-analysis/*"))
         passed = sts["PassTaskRoles"]
@@ -257,9 +263,14 @@ class AnalysisTemplate(unittest.TestCase):
         self.assertEqual(set(s3), {"Observations", "EcrImageLayers"})
         self.assertEqual(s3["Observations"]["Resource"], RESPONSES_PREFIX)
         self.assertEqual(s3["Observations"]["Principal"], {"AWS": {"Fn::GetAtt": ["TaskRole", "Arn"]}})
-        (dynamodb,) = statements("DynamoDbEndpoint").values()
-        self.assertEqual(dynamodb["Resource"], TABLE_ARN)
-        self.assertEqual(dynamodb["Principal"], {"AWS": {"Fn::GetAtt": ["TaskRole", "Arn"]}})
+        dynamodb = statements("DynamoDbEndpoint")
+        self.assertEqual(set(dynamodb), {"ResponsesTable", "ComparisonStars"})
+        self.assertEqual(dynamodb["ResponsesTable"]["Resource"], TABLE_ARN)
+        self.assertEqual(dynamodb["ComparisonStars"]["Resource"],
+                         {"Fn::ImportValue": "observatorygrid-requests-table-arn"})
+        self.assertEqual(dynamodb["ComparisonStars"]["Action"], "dynamodb:Query")
+        for st in dynamodb.values():
+            self.assertEqual(st["Principal"], {"AWS": {"Fn::GetAtt": ["TaskRole", "Arn"]}})
         self.assertEqual(set(statements("EcrApiEndpoint")), {"EcrAuthToken", "PullAnalysisImage"})
         self.assertEqual(set(statements("EcrDkrEndpoint")), {"PullAnalysisImage"})
         for lid in ("EcrApiEndpoint", "EcrDkrEndpoint"):
@@ -286,7 +297,8 @@ class AnalysisTemplate(unittest.TestCase):
         self.assertEqual(props["CapacityProviders"], ["FARGATE", "FARGATE_SPOT"])
 
     def test_task_definitions_follow_section_6(self):
-        for lid, command in (("AnalyzeTaskDefinition", "analyze"), ("ArchiveTaskDefinition", "archive")):
+        for lid, command in (("AnalyzeTaskDefinition", "analyze"), ("PhotometryTaskDefinition", "photometry"),
+                             ("ArchiveTaskDefinition", "archive")):
             props = self.resources[lid]["Properties"]
             self.assertEqual((props["Cpu"], props["Memory"]), ("2048", "8192"), lid)
             self.assertEqual(props["EphemeralStorage"], {"SizeInGiB": 50}, lid)
@@ -300,6 +312,9 @@ class AnalysisTemplate(unittest.TestCase):
             self.assertEqual(container["Image"], {"Fn::Sub": "${Repository.RepositoryUri}:${ImageTag}"}, lid)
             self.assertIs(container["Privileged"], False, lid)
             self.assertEqual(container["LogConfiguration"]["Options"]["awslogs-group"], {"Ref": "LogGroup"}, lid)
+        env = {e["Name"]: e["Value"] for e in
+               self.resources["PhotometryTaskDefinition"]["Properties"]["ContainerDefinitions"][0]["Environment"]}
+        self.assertEqual(env["REQUESTS_TABLE"], {"Fn::ImportValue": "observatorygrid-requests-table-name"})
         self.assertEqual(self.resources["LogGroup"]["Properties"]["RetentionInDays"], {"Ref": "LogRetentionDays"})
         self.assertEqual(self.template["Parameters"]["LogRetentionDays"]["Default"], 30)
 
@@ -324,7 +339,8 @@ class AnalysisTemplate(unittest.TestCase):
 
     def test_spot_first_then_on_demand_with_six_hour_timeouts(self):
         states = self.states()
-        for spot, on_demand in (("Analyze", "AnalyzeOnDemand"), ("Archive", "ArchiveOnDemand")):
+        for spot, on_demand in (("Analyze", "AnalyzeOnDemand"), ("Photometry", "PhotometryOnDemand"),
+                                ("Archive", "ArchiveOnDemand")):
             for name, provider in ((spot, "FARGATE_SPOT"), (on_demand, "FARGATE")):
                 state = states[name]
                 self.assertEqual(state["Resource"], "arn:aws:states:::ecs:runTask.sync", name)
@@ -374,13 +390,44 @@ class AnalysisTemplate(unittest.TestCase):
         self.assertEqual(self.resources["StateMachine"]["Properties"]["DefinitionSubstitutions"]["AnalysisReadyFunction"],
                          {"Fn::ImportValue": "observatorygrid-analysis-ready-function-arn"})
         self.assertIsNone(notify["ResultPath"])
-        self.assertEqual(notify["Next"], "Archive")
-        self.assertEqual([(c["ErrorEquals"], c["Next"]) for c in notify["Catch"]], [(["States.ALL"], "Archive")])
+        # T-104: then photometry when the request needs it, then the archive.
+        self.assertEqual(notify["Next"], "NeedsPhotometry")
+        self.assertEqual([(c["ErrorEquals"], c["Next"]) for c in notify["Catch"]],
+                         [(["States.ALL"], "NeedsPhotometry")])
+        self.assertIn("Archive", self.reachable("NotifyReady"))
         # Only a finished analysis reaches it: never the failure path.
         self.assertNotIn("NotifyReady", self.reachable("AnalysisFailed"))
 
+    def test_photometry_only_when_asked_between_analysis_and_archive(self):
+        states = self.states()
+        choice = states["NeedsPhotometry"]
+        self.assertEqual(choice["Type"], "Choice")
+        self.assertEqual(choice["Choices"], [{"And": [{"Variable": "$.photometry", "IsPresent": True},
+                                                      {"Variable": "$.photometry", "BooleanEquals": True}],
+                                              "Next": "Photometry"}])
+        self.assertEqual(choice["Default"], "Archive")
+        self.assertEqual(states["Photometry"]["Parameters"]["TaskDefinition"], "${PhotometryTask}")
+        self.assertEqual(states["Photometry"]["Catch"][0], {"ErrorEquals": ["States.Timeout"],
+                                                            "ResultPath": "$.photometryError",
+                                                            "Next": "MarkPhotometryFailed"})
+        self.assertEqual(states["PhotometryOnDemand"]["Catch"][0]["Next"], "MarkPhotometryFailed")
+        for name in ("Photometry", "PhotometryOnDemand"):
+            self.assertEqual(states[name]["Next"], "Archive")
+        mark = states["MarkPhotometryFailed"]
+        params = mark["Parameters"]
+        self.assertEqual(params["TableName"], "${ResponsesTable}")
+        self.assertEqual(params["ConditionExpression"], "#photometryStatus = :running")
+        self.assertNotIn("status", params["ExpressionAttributeNames"].values())  # the response's status untouched
+        self.assertEqual((mark["Next"], {c["Next"] for c in mark["Catch"]}), ("Archive", {"Archive"}))
+        # Never after a failed analysis; the archive is reached from every photometry outcome.
+        self.assertNotIn("Photometry", self.reachable("AnalysisFailed"))
+        for start in ("Photometry", "PhotometryOnDemand", "MarkPhotometryFailed"):
+            self.assertIn("Archive", self.reachable(start), start)
+        self.assertEqual(self.resources["StateMachine"]["Properties"]["DefinitionSubstitutions"]["PhotometryTask"],
+                         {"Ref": "PhotometryTaskDefinition"})
+
     def test_tasks_get_the_response_ids_and_nothing_else_from_the_input(self):
-        for name in ("Analyze", "AnalyzeOnDemand", "Archive", "ArchiveOnDemand"):
+        for name in ("Analyze", "AnalyzeOnDemand", "Photometry", "PhotometryOnDemand", "Archive", "ArchiveOnDemand"):
             (override,) = self.states()[name]["Parameters"]["Overrides"]["ContainerOverrides"]
             self.assertEqual(override["Environment"], [{"Name": "REQUEST_ID", "Value.$": "$.requestId"},
                                                       {"Name": "RESPONSE_ID", "Value.$": "$.responseId"}], name)
@@ -468,6 +515,7 @@ class ApiStartsTheAnalysis(unittest.TestCase):
         walk(load()["Resources"])
         self.assertEqual(imports, {"observatorygrid-observations-bucket", "observatorygrid-observations-key-arn",
                                    "observatorygrid-responses-table-arn", "observatorygrid-responses-table-name",
+                                   "observatorygrid-requests-table-arn", "observatorygrid-requests-table-name",
                                    "observatorygrid-data-key-arn", "observatorygrid-analysis-ready-function-arn"})
         self.assertLessEqual(imports, exports)
 

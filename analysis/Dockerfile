@@ -98,10 +98,10 @@ RUN python3 -m venv /opt/venv \
  && /opt/venv/bin/pip install --no-cache-dir --disable-pip-version-check --only-binary :all: \
       -r /opt/frame-analysis/requirements.txt
 COPY frame_analysis /opt/frame-analysis/frame_analysis
-# The task definitions' commands (infrastructure/analysis.yaml: `analyze`, `archive`) are programs on PATH, so
+# The task definitions' commands (infrastructure/analysis.yaml: `analyze`, `photometry`, `archive`) are programs on PATH, so
 # the image needs no entrypoint and the smoke test still runs astap_cli, siril-cli and ffmpeg directly.
 RUN echo /opt/frame-analysis > "$(/opt/venv/bin/python -I -c 'import site; print(site.getsitepackages()[0])')/frame-analysis.pth" \
- && for cmd in analyze archive; do \
+ && for cmd in analyze photometry archive; do \
       printf '#!/bin/sh\nexec /opt/venv/bin/python -I -B -m frame_analysis.task %s "$@"\n' "$cmd" > "/usr/local/bin/$cmd"; \
       chmod 0755 "/usr/local/bin/$cmd"; \
     done \

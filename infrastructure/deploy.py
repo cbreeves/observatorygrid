@@ -107,6 +107,10 @@ API_REVIEW_CHECKS = [
     # Request-fit report (T-100, docs/design/frame-analysis.md section 3.5).
     "AnalysisReadyRole's Responses statement gains dynamodb:Query (ResponsesTable, REQ# partitions only, no "
     "index) to read a response's analysis rows; AnalysisReadyFunction is a Modify (512 MB, 50 s)",
+    # Photometry (T-104, docs/design/photometry.md): the analysis stack's photometry task reads comparison stars.
+    "the exports observatorygrid-requests-table-arn and observatorygrid-requests-table-name are Adds (the "
+    "RequestsTableName output gains an export); the route GET /api/responses/{id}/photometry is an Add (run "
+    "authz-bootstrap afterwards)",
 ]
 
 # What the human checks in the analysis step's change set (README "9. Frame analysis").
@@ -117,19 +121,25 @@ ANALYSIS_REVIEW_CHECKS = [
     "TaskSecurityGroup has no inbound rule; its outbound rules are TCP 443 to the S3 and DynamoDB prefix "
     "lists and to EndpointSecurityGroup only",
     "the ecr.api, ecr.dkr and logs interface endpoints are in PrivateSubnetA only, with private DNS; every "
-    "endpoint policy names only the repository, the log group, <bucket>/responses/*, ResponsesTable (and "
+    "endpoint policy names only the repository, the log group, <bucket>/responses/*, ResponsesTable, "
+    "RequestsTable (Query only, ComparisonStars) (and "
     "the regional ECR layer bucket)",
     "Repository observatorygrid-analysis: IMMUTABLE tags, scan on push, lifecycle keeps 5 images",
     "ExecutionRole, TaskRole and StateMachineRole have no '*' action or resource, except the approved "
     "exception: EcrAuthToken (ecr:GetAuthorizationToken on '*') on ExecutionRole and in the ecr.api endpoint "
     "policy (principal ExecutionRole), docs/design/frame-analysis.md section 6; TaskRole reaches S3 only "
-    "on <bucket>/responses/* and ResponsesTable only in REQ# partitions",
-    "AnalyzeTaskDefinition and ArchiveTaskDefinition: X86_64, 2 vCPU, 8 GB, 50 GiB ephemeral, image tag "
+    "on <bucket>/responses/*, ResponsesTable only in REQ# partitions and RequestsTable only by Query in REQ# "
+    "partitions (ComparisonStars, T-104)",
+    "AnalyzeTaskDefinition, PhotometryTaskDefinition and ArchiveTaskDefinition: X86_64, 2 vCPU, 8 GB, 50 GiB "
+    "ephemeral, image tag "
     "is the commit you pushed with analysis-image (':unset' before the first push)",
     "StateMachine observatorygrid-analysis: Spot, retried once on Spot then on demand, 6 h per task, "
     "analysis failure marks the response analysis-failed and still archives; a finished analysis invokes "
     "the analysis-ready function (NotifyReady), whose failure never stops the archive; StateMachineRole's "
     "NotifyAnalysisReady allows lambda:InvokeFunction on that one function only",
+    "Photometry (T-104) runs only when the execution input has photometry: true (NeedsPhotometry), Spot then "
+    "on demand, 6 h; its failure sets only photometryStatus (MarkPhotometryFailed) and always goes on to "
+    "Archive; RunAnalysisTasks names the photometry family as well",
     "FailedExecutionsAlarm notifies OperatorTopic (observatorygrid-operator); with --operator-email, confirm "
     "the subscription from the email SNS sends",
 ]
@@ -197,10 +207,11 @@ BOOTSTRAP_RESPONSES_OBSERVER_ROUTES = ["POST /api/requests/{id}/responses", "GET
                                        "POST /api/responses/{id}/submit"]
 # The request owner's routes: requests:create (ownership of the request is checked in code).
 BOOTSTRAP_RESPONSES_RESEARCHER_ROUTES = ["GET /api/requests/{id}/responses", "POST /api/responses/{id}/received"]
-# GET /api/responses/{id}, its analysis rows and the comment routes serve the observer and the request owner alike (and admins
+# GET /api/responses/{id}, its analysis and photometry rows and the comment routes serve the observer and the request owner alike (and admins
 # deleting comments): `authenticated` in the route map; the responses function decides.
 BOOTSTRAP_RESPONSES_SHARED_ROUTES = ["GET /api/responses/{id}", "GET /api/responses/{id}/comments", "POST /api/responses/{id}/comments",
-                                   "DELETE /api/responses/{id}/comments/{cid}", "GET /api/responses/{id}/analysis"]
+                                   "DELETE /api/responses/{id}/comments/{cid}", "GET /api/responses/{id}/analysis",
+                                   "GET /api/responses/{id}/photometry"]
 # Removing a response's files (§5) and re-running its analysis (frame-analysis.md §8): requests:moderate (admin).
 BOOTSTRAP_RESPONSES_MODERATION_ROUTES = ["POST /api/responses/{id}/remove", "POST /api/responses/{id}/analysis/rerun"]
 # Cognito groups (roles) the bootstrap creates, with their descriptions.

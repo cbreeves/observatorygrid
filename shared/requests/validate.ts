@@ -228,6 +228,13 @@ export function validateRequest(input: unknown, now: number = Date.now()): Valid
   const reportBy = r.date('reportBy');
   const observersWanted = r.num('observersWanted', 1, REQUEST_LIMITS.observersWantedMax, true, { int: true });
   const priority = r.choice('priority', PRIORITIES) ?? 'normal';
+  // A Custom request may ask for a light curve (photometry.md decision 1; T-104); other cases decide by themselves.
+  let photometry: true | undefined;
+  if (r.raw.photometry !== undefined && r.raw.photometry !== null && r.raw.photometry !== false) {
+    if (r.raw.photometry !== true) r.err('photometry', 'invalid');
+    else if (scienceCase !== 'custom') r.err('photometry', 'not_allowed');
+    else photometry = true;
+  }
 
   // Targets
   const targets = (r.list('targets', REQUEST_LIMITS.targets, true) ?? []).map((raw, i) => {
@@ -370,7 +377,7 @@ export function validateRequest(input: unknown, now: number = Date.now()): Valid
   return {
     ok: true,
     value: compact({
-      title, scienceCase, summary, program, credit, delivery, reportBy, observersWanted, priority,
+      title, scienceCase, photometry, summary, program, credit, delivery, reportBy, observersWanted, priority,
       targets, time, constraints, location, requirements,
     }) as unknown as RequestInput,
   };

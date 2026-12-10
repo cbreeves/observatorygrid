@@ -53,6 +53,8 @@ MAX_STATUS_BYTES = 1 << 20
 MAX_FRAMES = 5_000_000  # ≈ 2 days at 25 fps; the index offsets are kept as ints
 SCAN_CHUNK = 1 << 20
 NS_PER_SECOND = 1_000_000_000
+#: 2010-01-01T00:00:00 UTC (the STATUS section's epoch) as Unix seconds.
+ADV_EPOCH_UNIX_SECONDS = 1_262_304_000
 TYPE_SIZES = {0: 1, 1: 2, 2: 4, 3: 8, 4: 4}  # 5 is a UTF8String
 STATUS_TYPES = set(TYPE_SIZES) | {5}
 RGB_PATTERNS = ("RGB", "BGR")
@@ -431,14 +433,27 @@ class _AdvVideo:
                 pixels, kind = decode_pixels(c.bytes(max(0, pixel_bytes)), adv, adv.layouts[layout_id])
                 if kind == "rgb":
                     frame = to_frame(pixels, {}, None, color="rgb", color_method="format", format="adv",
-                                     saturation=255.0)
+                                     saturation=255.0, video_frame=i)
                 elif color == "cfa":
                     frame = to_frame(pixels, {}, None, color="cfa", cfa_pattern=pattern, color_method="format",
-                                     format="adv", saturation=adv.saturation)
+                                     format="adv", saturation=adv.saturation, video_frame=i)
                 else:
-                    frame = to_frame(pixels, {}, None, format="adv", saturation=adv.saturation)
+                    frame = to_frame(pixels, {}, None, format="adv", saturation=adv.saturation, video_frame=i)
                 n += 1
                 yield frame
+
+    def frame_times(self) -> np.ndarray:
+        """Each frame's UTC mid-exposure as Unix seconds, NaN where its status has none (photometry)."""
+        out = np.full(len(self.refs), np.nan)
+        with open(self.path, "rb") as f:
+            for i, ref in enumerate(self.refs):
+                try:
+                    st = read_status(f, self.adv, _frame_start(f, self.adv, ref))
+                except ReadFailure:
+                    continue
+                if st.utc_ns > 0:
+                    out[i] = st.utc_ns / NS_PER_SECOND + ADV_EPOCH_UNIX_SECONDS
+        return out
 
     def info(self) -> VideoInfo:
         adv = self.adv

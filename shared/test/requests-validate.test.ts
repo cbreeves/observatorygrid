@@ -190,3 +190,23 @@ test('template defaults validate, in each suggested time mode', () => {
   d.requirements.length = 0;
   assert.equal(TEMPLATES['variable-stars'].requirements.length, 6);
 });
+
+test('photometry: only a Custom request asks for it, with true; false and null mean no; anything else is invalid (T-104)', () => {
+  const custom = { ...base(), scienceCase: 'custom' };
+  const yes = validateRequest({ ...custom, photometry: true }, NOW);
+  assert.ok(yes.ok, JSON.stringify(yes));
+  assert.equal(yes.value.photometry, true);
+  for (const off of [false, null, undefined]) {
+    const r = validateRequest({ ...custom, photometry: off }, NOW);
+    assert.ok(r.ok, JSON.stringify(r));
+    assert.equal('photometry' in r.value, false, String(off));
+  }
+  const notCustom = validateRequest({ ...base(), photometry: true }, NOW);
+  assert.ok(!notCustom.ok);
+  assert.equal(notCustom.errors.photometry, 'not_allowed');
+  for (const bad of ['yes', 1, {}]) {
+    const r = validateRequest({ ...custom, photometry: bad }, NOW);
+    assert.ok(!r.ok);
+    assert.equal(r.errors.photometry, 'invalid');
+  }
+});

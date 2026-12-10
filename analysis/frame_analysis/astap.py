@@ -16,6 +16,7 @@ import tempfile
 import warnings
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 
@@ -152,6 +153,19 @@ def write_bare_fits(path: Path, pixels: np.ndarray) -> None:
 def solve(pixels: np.ndarray, hints: Hints, *, config: SolverConfig = SolverConfig(),
           target: tuple[float, float] | None = None, scratch: Path | None = None) -> dict:
     """Runs astap_cli on PIXELS with HINTS; the schema's SolveResult."""
+    return solve_wcs(pixels, hints, config=config, target=target, scratch=scratch)[0]
+
+
+def solve_wcs(pixels: np.ndarray, hints: Hints, *, config: SolverConfig = SolverConfig(),
+              target: tuple[float, float] | None = None, scratch: Path | None = None) -> tuple[dict, Any]:
+    """(the SolveResult, the solution as an astropy WCS in PIXELS' 0-based pixel frame, or None when not solved).
+    Photometry (T-104) places the target and the catalogue stars with it."""
+    result = _solve(pixels, hints, config, target, scratch)
+    return result[0], result[1]
+
+
+def _solve(pixels: np.ndarray, hints: Hints, config: SolverConfig, target: tuple[float, float] | None,
+           scratch: Path | None) -> tuple[dict, Any]:
     h, w = pixels.shape
     with tempfile.TemporaryDirectory(prefix="astap-", dir=scratch) as tmp:
         frame = Path(tmp) / "frame.fits"
@@ -162,26 +176,27 @@ def solve(pixels: np.ndarray, hints: Hints, *, config: SolverConfig = SolverConf
             proc = subprocess.run(argv, cwd=tmp, capture_output=True, timeout=config.timeout_s,  # nosec B603: fixed argv
                                   check=False, stdin=subprocess.DEVNULL)
         except subprocess.TimeoutExpired:
-            return not_solved("timeout", f"The solver took longer than {config.timeout_s:g} s.", hints.source)
+            return not_solved("timeout", f"The solver took longer than {config.timeout_s:g} s.", hints.source), None
         except (FileNotFoundError, PermissionError):
-            return not_solved("solver-missing", "The plate solver is not installed.", hints.source)
+            return not_solved("solver-missing", "The plate solver is not installed.", hints.source), None
         except OSError:
-            return not_solved("solver-error", "The plate solver could not be started.", hints.source)
+            return not_solved("solver-error", "The plate solver could not be started.", hints.source), None
         ini_path = frame.with_suffix(".ini")
         ini = parse_ini(ini_path.read_text(errors="replace")) if ini_path.exists() else {}
         if proc.returncode == 0 and ini.get("PLTSOLVD") == "T":
             try:
-                return solution(ini, w, h, target, hints.source)
+                result = solution(ini, w, h, target, hints.source)
+                return result, (_wcs(ini) if result["status"] == "solved" else None)
             except (KeyError, ValueError, ZeroDivisionError):
-                return not_solved("solver-error", "The solver's result could not be read.", hints.source)
+                return not_solved("solver-error", "The solver's result could not be read.", hints.source), None
         if proc.returncode in EXIT_REASONS:
             code, message = EXIT_REASONS[proc.returncode]
-            return not_solved(code, message, hints.source)
+            return not_solved(code, message, hints.source), None
         if not ini:
-            return not_solved("no-output", "The solver wrote no result.", hints.source)
+            return not_solved("no-output", "The solver wrote no result.", hints.source), None
         if ini.get("PLTSOLVD") == "F" or proc.returncode == 0:
-            return not_solved("no-solution", "No plate solution was found near the hint.", hints.source)
-        return not_solved("solver-error", f"The solver failed (exit {proc.returncode}).", hints.source)
+            return not_solved("no-solution", "No plate solution was found near the hint.", hints.source), None
+        return not_solved("solver-error", f"The solver failed (exit {proc.returncode}).", hints.source), None
 
 
 def separation_deg(ra1: float, dec1: float, ra2: float, dec2: float) -> float:

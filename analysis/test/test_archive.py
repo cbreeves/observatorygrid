@@ -19,7 +19,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from frame_analysis import analyze, archive, task  # noqa: E402
+from frame_analysis import analyze, archive, photometry_writers, task  # noqa: E402
 
 REQ, KEY = "11111111-1111-4111-8111-111111111111", "22222222-2222-4222-8222-222222222222"
 PREFIX = f"responses/{REQ}/{KEY}/"
@@ -148,6 +148,7 @@ class FakeStore:
     def __init__(self, response: dict[str, Any] | None, files: list[dict[str, Any]], rows: list[dict] | None = None):
         self.item, self._files, self._rows = response, files, rows or []
         self.pointers: dict[str, dict] = {}
+        self.phot: list[dict] = []
 
     def response(self):
         return self.item
@@ -157,6 +158,9 @@ class FakeStore:
 
     def rows(self):
         return self._rows
+
+    def photometry_rows(self, run):
+        return [r for r in self.phot if r.get("run", run) == run]
 
     def archive_file(self, file_id, pointer):
         self.pointers[file_id] = pointer
@@ -428,6 +432,9 @@ class Zip(Base):
         self.assertNotIn("upload_part_copy", self.s3.names())
         self.assertNotIn("delete_object", self.s3.names())
         for name in archive.SIDE_FILES:
+            if name in photometry_writers.PHOTOMETRY_FILES:  # only with photometry (below)
+                self.assertNotIn(PREFIX + name, self.s3.objects)
+                continue
             self.assertIn(PREFIX + name, self.s3.objects)
             self.assertNotIn(PREFIX + name, self.s3.classes)  # small objects stay in Standard
         manifest = json.loads(self.s3.objects[PREFIX + "manifest.json"])
@@ -476,6 +483,81 @@ class Zip(Base):
         self.store._files = [self.file, file_item("x", "science", "x.fits", b"x", group="M 1")]
         with self.assertRaises(archive.ArchiveError):
             self.archiver(self.store, self.s3).run()
+
+
+PHOT_SUMMARY = {
+    "schemaVersion": 1, "run": 1, "status": "done", "comparisonSources": ["aavso-vsp"],
+    "series": [{"index": 0, "target": {"name": "=HYPERLINK(1)"}, "filter": "V", "ensemble": [
+        {"id": "C1", "x": 10.5, "y": 20.25, "raDeg": 120.0, "decDeg": 30.0, "referenceFlux": 1000.0, "scatter": 0.002,
+         "inEnsemble": True, "catalog": {"source": "aavso-vsp", "auid": "000-AAA-001", "label": "112", "chartId": "X1",
+                                         "band": "V", "mag": 11.2, "magErr": 0.01}}],
+        "check": {"id": "C2", "x": 1.0, "y": 2.0, "inEnsemble": False, "catalog": None}}],
+}
+
+
+def phot_row(n: int) -> dict[str, Any]:
+    from frame_analysis.photometry_task import PHOT_ROW_FIELDS
+
+    row: dict[str, Any] = {f: None for f in PHOT_ROW_FIELDS}
+    row.update(series=0, n=n, fileId="a1", name="=cmd()" if n == 0 else "light.fits", used=n != 1,
+               excluded=["clouds"] if n == 1 else [], relativeFlux=1.0 + n / 1000,
+               calibration={"bias": True, "dark": False, "flat": True, "complete": False, "missing": ["dark"]})
+    return row
+
+
+class Photometry(Tar):
+    def with_photometry(self, **extra):
+        self.store.item.update({"photometryStatus": "done", "photometryRun": 1, "analysisRuns": 1,
+                                "photometrySummary": json.dumps(PHOT_SUMMARY), **extra})
+        self.store.phot = [phot_row(1), phot_row(0)]
+
+    def test_photometry_files_in_the_tar(self):
+        self.with_photometry()
+        self.assertEqual(self.run_archive(), 0)
+        with tarfile.open(fileobj=io.BytesIO(self.tar_bytes()), mode="r") as tar:
+            names = tar.getnames()
+            self.assertEqual(names[3:], ["analysis.csv", "analysis.json", "photometry.csv", "photometry.json",
+                                         "comparison-stars.csv", "LICENSE.txt", "manifest.json"])
+            lines = tar.extractfile("photometry.csv").read().decode().splitlines()
+            doc = json.loads(tar.extractfile("photometry.json").read())
+            comps = tar.extractfile("comparison-stars.csv").read().decode().splitlines()
+            manifest = json.loads(tar.extractfile("manifest.json").read())
+        self.assertTrue(lines[0].startswith("series,n,fileId,name,"))
+        self.assertEqual(len(lines), 3)
+        self.assertIn(",'=cmd(),", lines[1])  # rows in order; a formula-looking name is defused
+        self.assertIn("clouds", lines[2])
+        self.assertIn("bias=true dark=false flat=true complete=false missing=dark", lines[1])
+        self.assertEqual(doc["summary"], PHOT_SUMMARY)
+        self.assertEqual([r["n"] for r in doc["rows"]], [0, 1])
+        self.assertEqual(len(doc["credits"]), 2)
+        self.assertIn("APASS", doc["credits"][1])
+        self.assertEqual(comps[0].split(",")[:5], ["series", "target", "filter", "id", "role"])
+        self.assertTrue(comps[1].startswith("0,'=HYPERLINK(1),V,C1,ensemble,10.5,20.25,"))
+        self.assertIn("000-AAA-001", comps[1])
+        self.assertTrue(comps[2].startswith("0,'=HYPERLINK(1),V,C2,check,"))
+        kinds = {m["name"]: m["kind"] for m in manifest["members"]}
+        self.assertEqual(kinds["photometry.json"], "photometry")
+        self.assertEqual(kinds["comparison-stars.csv"], "photometry")
+
+    def test_no_photometry_files_unless_finished_for_this_run(self):
+        for extra in ({"photometryStatus": "running"}, {"analysisRuns": 2}):
+            self.setUp()
+            self.with_photometry(**extra)
+            self.assertEqual(self.run_archive(), 0)
+            with tarfile.open(fileobj=io.BytesIO(self.tar_bytes()), mode="r") as tar:
+                self.assertNotIn("photometry.csv", tar.getnames())
+
+    def test_zip_mode_side_files(self):
+        z = b"PK\x03\x04" + bytes(range(256)) * 4
+        f = file_item("z1", "archive", "archive.zip", z)
+        self.s3 = FakeS3({f["s3Key"]: z})
+        self.store = FakeStore(response(mode="zip"), [f], [failed_row("z1", "archive.zip")])
+        self.with_photometry()
+        self.assertEqual(self.archiver(self.store, self.s3).run(), 0)
+        for name in photometry_writers.PHOTOMETRY_FILES:
+            self.assertIn(PREFIX + name, self.s3.objects)
+        self.assertEqual(self.s3.objects[PREFIX + "photometry.csv"].decode().count("\n"), 3)
+
 
 
 class Command(Base):

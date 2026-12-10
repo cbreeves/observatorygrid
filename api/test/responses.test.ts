@@ -280,6 +280,7 @@ test('the routes are the design\'s §10 routes, all behind the responses flag', 
     'GET /api/responses/{id}',
     'GET /api/responses/{id}/analysis',
     'GET /api/responses/{id}/comments',
+    'GET /api/responses/{id}/photometry',
     'GET /api/responses/{id}/uploads/{uid}/parts',
     'POST /api/requests/{id}/responses',
     'POST /api/responses/{id}/analysis/rerun',
@@ -1393,4 +1394,130 @@ test('moderation stops the running execution first; if it cannot be stopped noth
   const open = await licensed();
   assert.equal((await call('POST /api/responses/{id}/remove', { id: open }, { reason: 'Spam' }, asAdmin)).status, 200);
   assert.deepEqual(stopped, []);
+});
+
+// ------------------------------------------------------------ photometry (photometry.md §3, §4; T-104)
+
+const PHOTOMETRY = 'GET /api/responses/{id}/photometry';
+
+/** A light-curve row as the photometry task writes it (frame_analysis/task.py DynamoStore.put_photometry_rows). */
+function photRow(id: string, series: number, n: number, run: number, utc: string, used = true) {
+  const row = { series, n, utc, used, exposureSeconds: 60, relativeFlux: 1, name: `light_${n}.fits` };
+  db.tables.responses.push({
+    pk: `REQ#${id.split('.')[0]}`, sk: `PHOT#${keyPart(id)}#${String(series).padStart(2, '0')}#${String(n).padStart(6, '0')}`,
+    responseId: keyPart(id), run, row: JSON.stringify(row),
+  });
+}
+
+const photSummary = (run: number, sources: string[] = []) => ({
+  schemaVersion: 1, run, case: 'variable', status: 'done', series: [{ index: 0, targetIndex: 0 }], comparisonSources: sources,
+  site: 'rounded-1deg', message: null,
+});
+
+test('submit: transit, variable and Custom-with-photometry requests get a case and photometry in the execution input; others do not', async () => {
+  const cases: [Item, string | undefined][] = [
+    [{ scienceCase: 'exoplanet-transit' }, 'transit'],
+    [{ scienceCase: 'variable-stars' }, 'variable'],
+    [{ scienceCase: 'custom', photometry: true }, 'custom'],
+    [{ scienceCase: 'custom' }, undefined],
+    [{ scienceCase: 'deep-imaging' }, undefined],
+    [{}, undefined],
+  ];
+  for (const [fields, expected] of cases) {
+    db = new FakeDb();
+    seed();
+    executions = [];
+    Object.assign(db.find('requests', { pk: `REQ#${REQ}`, sk: 'META' })!.data as Item, fields);
+    const id = await submitted();
+    const item = responseItem(id)!;
+    assert.equal(item.photometryCase, expected, JSON.stringify(fields));
+    assert.deepEqual(executions[0].input, { requestId: REQ, responseId: keyPart(id), ...(expected ? { photometry: true } : {}) });
+    const view = (await call('GET /api/responses/{id}', { id }, undefined, asObs)).body.response as Item;
+    assert.deepEqual(view.photometry, expected
+      ? { case: expected, status: null, startedAt: null, finishedAt: null, progress: null, summary: null }
+      : undefined);
+  }
+});
+
+test('photometry: both parties read the rows of the current run, paged, with the summary, credits and coverage', async () => {
+  db.pageSize = 5000;
+  (db.find('requests', { pk: `REQ#${REQ}`, sk: 'META' })!.data as Item).scienceCase = 'variable-stars';
+  const id = await submitted();
+  // Nothing measured yet: the case, no rows.
+  const before = await call(PHOTOMETRY, { id }, undefined, asOwner);
+  assert.equal(before.status, 200, JSON.stringify(before.body));
+  assert.deepEqual([before.body.case, before.body.status, before.body.rows, before.body.cursor, before.body.coverage], ['variable', null, [], null, null]);
+  // Rows of run 1 (stale) and run 2 (current), one per minute inside the request's window.
+  const at = (i: number) => new Date(Date.parse('2026-12-20T21:00:00Z') + i * 60_000).toISOString();
+  for (let i = 0; i < 3; i++) photRow(id, 0, i, 1, at(i));
+  for (let i = 0; i < 1200; i++) photRow(id, 0, i + 3, 2, at(i % 240));
+  Object.assign(responseItem(id)!, {
+    status: 'analyzed', analysisRuns: 2, photometryRun: 2, photometryStatus: 'done', photometryAt: '2026-12-21T14:00:00.000Z',
+    photometryStartedAt: '2026-12-21T13:00:00.000Z', photometrySummary: JSON.stringify(photSummary(2, ['aavso-vsp'])),
+  });
+  for (const who of [asObs, asOwner]) {
+    const one = await call(PHOTOMETRY, { id }, undefined, who);
+    assert.equal(one.status, 200, JSON.stringify(one.body).slice(0, 300));
+    const rows = one.body.rows as Item[];
+    assert.equal(rows.length, 1000);
+    assert.equal(rows[0].n, 3, 'the stale run\'s rows are filtered out');
+    assert.equal(one.body.status, 'done');
+    assert.ok((one.body.credits as string[]).some((c) => c.includes('AAVSO')));
+    assert.equal(one.body.coverage, null, 'coverage only when the light curve fits one page');
+    const two = await callQ(PHOTOMETRY, { id }, { cursor: String(one.body.cursor) }, who);
+    assert.equal((two.body.rows as Item[]).length, 200);
+    assert.equal(two.body.cursor, null);
+    const view = (await call('GET /api/responses/{id}', { id }, undefined, who)).body.response as Item;
+    assert.deepEqual((view.photometry as Item).summary, photSummary(2, ['aavso-vsp']));
+  }
+  // A light curve that fits one page carries its coverage of the request's window (four hours).
+  db.tables.responses = db.tables.responses.filter((r) => !String(r.sk).startsWith('PHOT#') || Number((JSON.parse(String(r.row)) as Item).n) < 243);
+  const whole = await call(PHOTOMETRY, { id }, undefined, asObs);
+  assert.equal(whole.body.cursor, null);
+  const coverage = whole.body.coverage as Item[];
+  assert.equal(coverage.length, 1);
+  const w = (coverage[0].windows as Item[])[0];
+  assert.equal(w.points, 240);
+  assert.equal(w.share, 0.998); // minute 0 to 239 plus half an exposure: 239.5 of 240 minutes
+  // A photometry left from an earlier run is not shown.
+  responseItem(id)!.analysisRuns = 3;
+  const stale = await call(PHOTOMETRY, { id }, undefined, asObs);
+  assert.deepEqual([stale.body.status, stale.body.rows, stale.body.summary], [null, [], null]);
+  // Refusals: an unknown parameter, a malformed cursor, another response's cursor.
+  responseItem(id)!.analysisRuns = 2;
+  assert.equal((await callQ(PHOTOMETRY, { id }, { type: 'science' }, asObs)).status, 400);
+  assert.equal((await callQ(PHOTOMETRY, { id }, { cursor: 'not!base64' }, asObs)).status, 400);
+  const foreign = Buffer.from(`PHOT#${'0'.repeat(8)}-0000-4000-8000-000000000999#00#000001`).toString('base64url');
+  assert.equal((await callQ(PHOTOMETRY, { id }, { cursor: foreign }, asObs)).status, 400);
+  const analysisCursor = Buffer.from(`ANALYSIS#${keyPart(id)}#x`).toString('base64url');
+  assert.equal((await callQ(PHOTOMETRY, { id }, { cursor: analysisCursor }, asObs)).status, 400);
+});
+
+test('photometry: third parties get 404 (or 403 without the permissions); a response without a case has none', async () => {
+  (db.find('requests', { pk: `REQ#${REQ}`, sk: 'META' })!.data as Item).scienceCase = 'exoplanet-transit';
+  const id = await submitted();
+  photRow(id, 0, 0, 1, '2026-12-20T21:00:00.000Z');
+  Object.assign(responseItem(id)!, { photometryRun: 1, photometryStatus: 'done', photometrySummary: JSON.stringify(photSummary(1)) });
+  for (const [who, status] of [[asOtherObs, 404], [asRival, 404], [asPlain, 403], [asAdmin, 403]] as const) {
+    const r = await call(PHOTOMETRY, { id }, undefined, who);
+    assert.equal(r.status, status, JSON.stringify(who));
+    assert.ok(!JSON.stringify(r.body).includes('light_0'));
+  }
+  delete responseItem(id)!.photometryCase;
+  const none = await call(PHOTOMETRY, { id }, undefined, asObs);
+  assert.deepEqual([none.status, none.body.error], [404, 'no_photometry']);
+});
+
+test('re-run: photometry is asked for again and the previous photometry\'s status and summary are cleared', async () => {
+  (db.find('requests', { pk: `REQ#${REQ}`, sk: 'META' })!.data as Item).scienceCase = 'variable-stars';
+  const id = await submitted();
+  Object.assign(responseItem(id)!, {
+    status: 'analysis-failed', photometryRun: 1, photometryStatus: 'failed', photometrySummary: '{}', photometryProgress: { series: 1 },
+    photometryStartedAt: '2026-12-21T13:00:00.000Z', photometryAt: '2026-12-21T14:00:00.000Z',
+  });
+  assert.equal((await call(RERUN, { id }, { reason: 'Retry' }, asAdmin)).status, 200);
+  assert.deepEqual(executions[1].input, { requestId: REQ, responseId: keyPart(id), photometry: true });
+  const item = responseItem(id)!;
+  assert.equal(item.photometryCase, 'variable');
+  for (const k of ['photometryStatus', 'photometrySummary', 'photometryProgress', 'photometryStartedAt', 'photometryAt']) assert.equal(item[k], undefined, k);
 });

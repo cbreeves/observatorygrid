@@ -32,6 +32,8 @@ from .readers import MAX_PIXELS, Frame, ReadFailure, ReadOptions, VideoInfo, sam
 HEADER_BYTES = 178
 FILE_ID = b"LUCAM-RECORDER"
 TICKS_PER_SECOND = 10_000_000
+#: Seconds from 0001-01-01 (the trailer's epoch, .NET ticks, UTC) to 1970-01-01.
+UNIX_EPOCH_TICKS_SECONDS = 62_135_596_800
 COLOR_IDS: dict[int, tuple[str, str | None]] = {
     0: ("mono", None),
     8: ("cfa", "RGGB"), 9: ("cfa", "GRBG"), 10: ("cfa", "GBRG"), 11: ("cfa", "BGGR"),
@@ -128,14 +130,28 @@ class _SerVideo:
                     if h.pattern == "BGR":
                         planes = planes[::-1]
                     frame = to_frame(planes, {}, None, color="rgb", color_method="format", format="ser",
-                                     saturation=saturation)
+                                     saturation=saturation, video_frame=i)
                 elif h.layout == "cfa":
                     frame = to_frame(data.reshape(h.height, h.width), {}, None, color="cfa", cfa_pattern=h.pattern,
-                                     color_method="format", format="ser", saturation=saturation)
+                                     color_method="format", format="ser", saturation=saturation, video_frame=i)
                 else:
-                    frame = to_frame(data.reshape(h.height, h.width), {}, None, format="ser", saturation=saturation)
+                    frame = to_frame(data.reshape(h.height, h.width), {}, None, format="ser", saturation=saturation,
+                                     video_frame=i)
                 n += 1
                 yield frame
+
+    def frame_times(self) -> np.ndarray:
+        """Each frame's timestamp from the trailer as Unix seconds (UTC), NaN where it has none (photometry)."""
+        h = self.header
+        out = np.full(h.frames, np.nan)
+        if h.trailer_at is None:
+            return out
+        with open(self.path, "rb") as f:
+            f.seek(h.trailer_at)
+            ticks = np.frombuffer(f.read(8 * h.declared), "<i8")[: h.frames]
+        valid = ticks > 0
+        out[: ticks.size][valid] = ticks[valid].astype(np.float64) / TICKS_PER_SECOND - UNIX_EPOCH_TICKS_SECONDS
+        return out
 
     def info(self) -> VideoInfo:
         h = self.header

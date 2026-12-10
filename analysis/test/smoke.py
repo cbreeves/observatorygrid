@@ -11,9 +11,9 @@ unprivileged user:
   3. siril-cli converts a DSLR raw (a synthetic DNG) to a CFA FITS, pixel-exact, with its Bayer
      pattern;
   4. ffmpeg decodes AVI (8-bit Y800 and 24-bit BGR) to raw frames on a pipe, pixel-exact;
-  5. the task commands (T-082): frame_analysis and its dependencies import in the image's venv, `analyze`
-     and `archive` refuse to start without their environment, and the archive's license texts are in the image
-     (T-083).
+  5. the task commands (T-082): frame_analysis and its dependencies import in the image's venv, `analyze`,
+     `photometry` and `archive` refuse to start without their environment, the archive's license texts are in the
+     image (T-083), and BJD_TDB is computed with no network (T-104).
 
 Usage: smoke.py [--image IMAGE] [--keep] [--only solve|xisf|raw|avi|task]...
 """
@@ -294,8 +294,8 @@ def check_avi(c: Container) -> str:
 
 # ---------------------------------------------------------------------------------------------------
 # 5. The task commands (T-082): the package and its dependencies import in the image, `analyze` refuses to run
-# without its environment (it never reaches AWS here: --network none), nor does `archive` (T-083), whose
-# LICENSE.txt text must be in the image with the package.
+# without its environment (it never reaches AWS here: --network none), nor do `archive` (T-083), whose
+# LICENSE.txt text must be in the image with the package, and `photometry` (T-104), whose BJD_TDB must work offline.
 
 
 def check_task(c: Container) -> str:
@@ -309,6 +309,18 @@ def check_task(c: Container) -> str:
     proc = c.run("archive", timeout=120)
     if proc.returncode == 0 or "REQUEST_ID is missing" not in proc.stderr:
         raise _fail("archive without REQUEST_ID should refuse to start", proc)
+    proc = c.run("photometry", timeout=120)
+    if proc.returncode == 0 or "REQUEST_ID is missing" not in proc.stderr:
+        raise _fail("photometry without REQUEST_ID should refuse to start", proc)
+    # BJD_TDB and airmass with no network (T-104): the bundled IERS tables and the built-in ephemeris only.
+    proc = c.run("/opt/venv/bin/python", "-I", "-B", "-c",
+                 "import json\nfrom frame_analysis import times\n"
+                 "t = [times.parse_utc('2024-08-15T05:00:00Z')]\n"
+                 "bjd, air = times.barycentric(t, 300.18, 22.71, times.Site(33.0, -112.0))\n"
+                 "print(json.dumps({'ok': abs(bjd[0] - 2460537.713341406) < 1e-8 and air[0] is not None}))",
+                 timeout=120)
+    if proc.returncode != 0 or '"ok": true' not in proc.stdout:
+        raise _fail("BJD_TDB could not be computed offline in the image", proc)
     proc = c.run("/opt/venv/bin/python", "-I", "-B", "-c",
                  "import json\nfrom frame_analysis import archive\n"
                  "names = sorted(p.name for p in archive.LICENSES.glob('observation-license-*.txt'))\n"

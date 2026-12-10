@@ -3905,6 +3905,16 @@ Resources:
       AuthorizationType: CUSTOM
       AuthorizerId: !Ref JweAuthorizer
       Target: !Sub integrations/${ResponsesIntegration}
+  # Photometry (docs/design/photometry.md section 4; T-104): the light curve for both parties, and the
+  # observer's AAVSO export. Behind the responses flag in code.
+  ResponsesPhotometryRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: GET /api/responses/{id}/photometry
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${ResponsesIntegration}
   ResponsesAnalysisRerunRoute:
     Type: AWS::ApiGatewayV2::Route
     Properties:
@@ -4092,6 +4102,9 @@ Outputs:
     Value: !Ref EquipmentTable
   RequestsTableName:
     Value: !Ref RequestsTable
+    # Imported by the analysis stack's photometry task (T-104).
+    Export:
+      Name: observatorygrid-requests-table-name
   CostsTableName:
     Value: !Ref CostsTable
   CostsFetchFunctionName:
@@ -4116,6 +4129,11 @@ Outputs:
     Value: !GetAtt ResponsesTable.Arn
     Export:
       Name: observatorygrid-responses-table-arn
+  # The photometry task reads a request's comparison stars (COMP# items; T-104).
+  RequestsTableArn:
+    Value: !GetAtt RequestsTable.Arn
+    Export:
+      Name: observatorygrid-requests-table-arn
   DataKeyArn:
     Value: !GetAtt DataKey.Arn
     Export:
