@@ -210,7 +210,11 @@ be deployed (once, and again whenever an export is added) before that stack.
 it, through its role's `lambda:InvokeFunction` on the exported ARN; the function
 has no resource policy. Its role reads and updates the response item
 (`ResponsesTable`, `REQ#` partitions), reads the request and the owner's profile,
-and sends through the SES identity and configuration set.
+and sends through the SES identity and configuration set. Before the email it
+stores the response's request-fit report and header-consistency findings
+(`analysisReport`, T-100, `docs/design/frame-analysis.md` §3.5): its role also
+queries the response's `ANALYSIS#` rows (`dynamodb:Query` on `ResponsesTable`,
+`REQ#` partitions, no index).
 
 #### Observations storage (responses to science requests)
 
@@ -302,6 +306,9 @@ in the change set:
   `AnalysisReadyFunction`, `AnalysisReadyRole`, `AnalysisReadyLogGroup` and the
   export `observatorygrid-analysis-ready-function-arn` are **Add**. Run
   `authz-bootstrap` again so the route map holds the two routes.
+- With T-100: `AnalysisReadyRole` is a **Modify** (`dynamodb:Query` added to its
+  `Responses` statement, still `REQ#` partitions only) and so is
+  `AnalysisReadyFunction` (512 MB, 50 s timeout).
 
 ### 6. Route `/api/*` through CloudFront
 

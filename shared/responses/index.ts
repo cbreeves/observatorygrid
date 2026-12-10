@@ -11,3 +11,4 @@ export * from './zip.ts';
 export * from './inspect.ts';
 export * from './checks.ts';
 export * from './analysis.ts';
+export * from './fit.ts';

@@ -32,6 +32,8 @@ Astronomical observations, FITS files, calibration frames, research submissions,
 
 Rights to those materials will be defined separately, taking into account the originating observer, research requirements, provenance, and applicable agreements.
 
+Observations submitted through the platform in response to a science request are licensed under the **Observation License** (`shared/legal/observationLicense.ts`, shown on the site at `/legal/observation-license`; current version 2026-12-09). The observer keeps their rights; the license grants the researcher, their institution and ObservatoryGrid the rights it names. The repository itself still never holds such observations (CLAUDE.md rule 7).
+
 ## Third-party material
 
 Third-party software, fonts, themes, images, and other materials retain their original licenses. Nothing in this policy supersedes those licenses.

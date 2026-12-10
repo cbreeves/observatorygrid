@@ -1,13 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
 // Shapes of the responses API as the observer sees them (api/src/handlers/responses.ts), docs/design/request-responses.md §10.
 import type { FileWarning, ResponseRecord } from '../../../shared/responses';
-import type { FileCategory, Inspection } from '../../../shared/responses';
+import type { AnalysisSummary, FileCategory, Inspection } from '../../../shared/responses';
 
 /** `GET /api/responses/{id}`'s `response`: the record without the observer's sub (the API never sends it). */
 export type ResponseView = Omit<ResponseRecord, 'observerSub' | 'commitmentId'> & {
   uploadsInProgress?: number;
   reservedBytes?: number;
   removal?: { reason?: string; at?: string };
+  /** Present once the response has been submitted for analysis (frame-analysis.md §7). */
+  analysis?: { startedAt: string | null; analyzedAt: string | null; progress: { files: number; filesDone: number; rows: number } | null; summary: AnalysisSummary | null; runs: number };
 };
 
 export interface FileView {

@@ -9,6 +9,7 @@ import { isEditable, type ResponseMode } from '../../../shared/responses';
 import { usePageTitle } from '../usePageTitle';
 import { Dialog, ErrorNote, Group, PageHeader, Stack } from '../ui';
 import { both } from '../requests/format';
+import AnalysisResults, { ANALYSIS_STATUSES } from './AnalysisResults';
 import Comments from './Comments';
 import { formatBytes, nightText, STATUS_LABEL } from './format';
 import LicenseStep from './LicenseStep';
@@ -172,6 +173,7 @@ export default function ResponsePage() {
               <Warnings files={files} />
             </Stack>
           </Group>
+          {ANALYSIS_STATUSES.includes(response.status) && <AnalysisResults responseId={response.id} status={response.status} summary={response.analysis?.summary} />}
           {response.status !== 'removed' && <Comments responseId={response.id} canPost />}
         </>
       )}

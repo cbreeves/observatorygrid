@@ -109,7 +109,9 @@ export interface Run {
 }
 
 /** The observable runs of one target over samples, plus a tally of what blocked it. */
-function runsFor(target: Target, samples: Sample[], observer: Observer, site: Site, c: ObservingConstraints): { runs: Run[]; tally: Tally } {
+function runsFor(
+  target: Target, samples: Sample[], observer: Observer, site: Pick<Site, 'horizon' | 'horizonMinAltDeg'>, c: ObservingConstraints,
+): { runs: Run[]; tally: Tally } {
   const dec = target.decDeg * RAD, ra = target.raDeg * RAD;
   const vec = new Vector(Math.cos(dec) * Math.cos(ra), Math.cos(dec) * Math.sin(ra), Math.sin(dec), MakeTime(new Date(samples[0]?.ms ?? 0)));
   const minAlt = requestMinAltitude(c);
@@ -137,6 +139,21 @@ function runsFor(target: Target, samples: Sample[], observer: Observer, site: Si
     }
   }
   return { runs, tally };
+}
+
+/**
+ * The runs during which a target is observable from a place in [startMs, endMs] under the request's constraints
+ * (the same sampling as checkVisibility; the site's horizon is the flat horizon unless given). Used by the
+ * request-fit report (shared/responses/fit.ts) with the response's rounded site region.
+ */
+export function observableRuns(
+  target: Pick<Target, 'raDeg' | 'decDeg'>, startMs: number, endMs: number, c: ObservingConstraints,
+  place: { latitude: number; longitude: number; elevationM?: number; horizonMinAltDeg?: number },
+): Run[] {
+  if (!(endMs > startMs)) return [];
+  const observer = new Observer(place.latitude, place.longitude, place.elevationM ?? 0);
+  const samples = sampleSpan(observer, startMs, endMs, SUN_LIMIT_DEG[c.darkness]);
+  return runsFor({ name: '', ...target }, samples, observer, { horizonMinAltDeg: place.horizonMinAltDeg }, c).runs;
 }
 
 const longest = (runs: Run[]) => runs.reduce((m, r) => Math.max(m, r.minutes), 0);

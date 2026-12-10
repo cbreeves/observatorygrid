@@ -134,6 +134,9 @@ export interface StoredResponse {
   analysisProgress?: { files: number; filesDone: number; rows: number };
   /** The summary as JSON (shared/responses/analysis.ts AnalysisSummary). */
   analysisSummary?: string;
+  /** The request-fit report and header-consistency findings as JSON (shared/responses/fit.ts AnalysisReport), set by
+   * AnalysisReadyFunction once the analysis has finished (T-100). */
+  analysisReport?: string;
   analyzedAt?: string;
   analysisNotifiedAt?: string;
 }
@@ -260,24 +263,28 @@ function fileView(f: StoredFile, request: StoredRequest | undefined, r: StoredRe
   });
 }
 
-/** The stored summary, or null (none yet, or not readable). */
-function parsedSummary(r: StoredResponse): unknown {
-  if (typeof r.analysisSummary !== 'string') return null;
+/** A stored JSON attribute (the summary, the report), or null (none yet, or not readable). */
+function parsedJson(value: string | undefined): unknown {
+  if (typeof value !== 'string') return null;
   try {
-    return JSON.parse(r.analysisSummary) as unknown;
+    return JSON.parse(value) as unknown;
   } catch {
     return null;
   }
 }
 
-/** The analysis as both parties see it (frame-analysis.md §7): progress while analyzing, then the summary. */
+/**
+ * The analysis as both parties see it (frame-analysis.md §7): progress while analyzing, then the summary, and the
+ * request-fit report with the header-consistency findings (§3.5, §3.3) once the analysis has finished.
+ */
 function analysisView(r: StoredResponse): Raw | undefined {
   if (!r.analysisRuns && !r.analysisStartedAt && !r.analysisSummary) return undefined;
   return {
     startedAt: r.analysisStartedAt ?? null,
     analyzedAt: r.analyzedAt ?? null,
     progress: r.analysisProgress ?? null,
-    summary: parsedSummary(r),
+    summary: parsedJson(r.analysisSummary),
+    report: parsedJson(r.analysisReport),
     runs: r.analysisRuns ?? 1,
   };
 }
@@ -1210,7 +1217,7 @@ async function rerunAnalysis(deps: ResponsesDeps, principal: Principal, id: stri
         Update: {
           TableName: deps.tables.responses,
           Key: { pk: r.pk, sk: r.sk },
-          UpdateExpression: 'SET #s = :analyzing, analysisRuns = :run, analysisExecution = :execution, analysisStartedAt = :at, updatedAt = :at',
+          UpdateExpression: 'SET #s = :analyzing, analysisRuns = :run, analysisExecution = :execution, analysisStartedAt = :at, updatedAt = :at REMOVE analysisReport',
           ConditionExpression: '#s = :was',
           ExpressionAttributeNames: { '#s': 'status' },
           ExpressionAttributeValues: { ':analyzing': 'analyzing', ':run': run, ':execution': execution, ':at': iso, ':was': r.status },
