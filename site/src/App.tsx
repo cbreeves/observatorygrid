@@ -23,6 +23,9 @@ import Profile from './pages/Profile';
 import Register from './pages/Register';
 import SignIn from './pages/SignIn';
 import EquipmentPage from './equipment/EquipmentPage';
+import CommitmentsPage from './requests/CommitmentsPage';
+import RequestDetailPage from './requests/RequestDetailPage';
+import RequestsPage from './requests/RequestsPage';
 import ResearcherPage from './researcher/ResearcherPage';
 import { posts } from './posts';
 import { Main } from './ui';
@@ -66,6 +69,17 @@ function EquipmentRoute() {
   return (
     <Gate item="equipment" fallback={<AppPage><NotFound /></AppPage>}>
       <AppPage><EquipmentPage /></AppPage>
+    </Gate>
+  );
+}
+
+/** /requests, /requests/committed and /requests/:id: the same access as the left-nav entries; otherwise the not-found page. */
+function RequestsRoute({ children }: { children: ReactNode }) {
+  const { ready } = useAuth();
+  if (!ready) return <AppPage><p className="muted">Loading…</p></AppPage>;
+  return (
+    <Gate item="find-requests" fallback={<AppPage><NotFound /></AppPage>}>
+      <AppPage>{children}</AppPage>
     </Gate>
   );
 }
@@ -124,6 +138,9 @@ export default function App() {
         <Route path="/profile" element={<AppPage><Profile /></AppPage>} />
         <Route path="/researcher" element={<ResearcherRoute />} />
         <Route path="/equipment" element={<EquipmentRoute />} />
+        <Route path="/requests" element={<RequestsRoute><RequestsPage /></RequestsRoute>} />
+        <Route path="/requests/committed" element={<RequestsRoute><CommitmentsPage /></RequestsRoute>} />
+        <Route path="/requests/:id" element={<RequestsRoute><RequestDetailPage /></RequestsRoute>} />
         <Route path="/admin" element={<AdminRoute />} />
         {import.meta.env.DEV && UiGallery && (
           <Route
