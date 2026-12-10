@@ -23,6 +23,7 @@ import findingRequests from './articles/finding-requests.html?raw';
 import committingToRequests from './articles/committing-to-requests.html?raw';
 import scienceCases from './articles/science-cases.html?raw';
 import requestRequirements from './articles/request-requirements.html?raw';
+import platformCosts from './articles/platform-costs.html?raw';
 import contactingUs from './articles/contacting-us.html?raw';
 import adminInbox from './articles/admin-inbox.html?raw';
 
@@ -266,6 +267,16 @@ export const ARTICLES: HelpArticle[] = [
     routes: ['/contact'],
     access: { feature: 'contact' },
     html: contactingUs,
+  },
+  {
+    id: 'platform-costs',
+    title: 'Platform costs',
+    area: 'Getting started',
+    summary: 'Where the numbers come from, why this month is an estimate, credits and tax, what each service does, and per-user and per-visit figures.',
+    keywords: ['costs', 'aws', 'bill', 'net billed', 'credits', 'tax', 'estimate', 'cost explorer', 'per user', 'per 1,000 visits', 'lambda', 'dynamodb', 'cloudfront'],
+    routes: ['/costs'],
+    access: { feature: 'costs', permission: 'authenticated' },
+    html: platformCosts,
   },
   {
     id: 'admin-inbox',

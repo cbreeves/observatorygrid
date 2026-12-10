@@ -6,7 +6,7 @@ import { ApiError } from '../auth/api';
 import Chart, { type SeriesSpec } from '../admin/usage/Chart';
 import SeriesTable from '../admin/usage/SeriesTable';
 import { usePageTitle } from '../usePageTitle';
-import { ErrorNote, PageHeader, Stack } from '../ui';
+import { ErrorNote, PageHeader, Stack, Tip } from '../ui';
 import { describeService } from './describe';
 import type { CostsView, MonthView } from './types';
 
@@ -25,6 +25,7 @@ function MonthTable({ title, m, currency }: { title: string; m: MonthView | null
     <table className="table costs-table">
       <caption>
         {title} ({monthName(m.month)}){m.estimated ? ', estimate' : ''}
+        {m.estimated && <> <Tip term="cost-estimated" /></>}
       </caption>
       <thead>
         <tr>
@@ -56,13 +57,13 @@ function MonthTable({ title, m, currency }: { title: string; m: MonthView | null
         </tr>
         {m.adjustments.map((a) => (
           <tr key={a.name}>
-            <th scope="row">{adjustmentLabel(a.name)}</th>
+            <th scope="row">{adjustmentLabel(a.name)}{a.name === 'Credit' && <> <Tip term="cost-credits" /></>}</th>
             <td className="num">{money(a.amount, currency)}</td>
             <td className="num" />
           </tr>
         ))}
         <tr>
-          <th scope="row">Net billed</th>
+          <th scope="row">Net billed <Tip term="cost-net-billed" /></th>
           <td className="num"><strong>{money(m.net, currency)}</strong></td>
           <td className="num" />
         </tr>
@@ -175,7 +176,7 @@ export default function CostsPage() {
                   <th scope="col" className="num">Registered users</th>
                   <th scope="col" className="num">Per user</th>
                   <th scope="col" className="num">Visits</th>
-                  <th scope="col" className="num">Per 1,000 visits</th>
+                  <th scope="col" className="num">Per 1,000 visits <Tip term="cost-per-thousand-visits" /></th>
                 </tr>
               </thead>
               <tbody>

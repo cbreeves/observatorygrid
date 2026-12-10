@@ -666,6 +666,30 @@ export const GLOSSARY = {
     article: 'request-requirements',
     anchor: 'site-lines',
   },
+  'cost-net-billed': {
+    term: 'Net billed',
+    definition: 'Usage plus credits, refunds, tax and support: what AWS actually charges for the month.',
+    article: 'platform-costs',
+    anchor: 'net-billed',
+  },
+  'cost-credits': {
+    term: 'Credits',
+    definition: 'Money AWS takes off the bill, such as promotional credits. Shown as a negative amount.',
+    article: 'platform-costs',
+    anchor: 'credits',
+  },
+  'cost-estimated': {
+    term: 'Estimate',
+    definition: 'AWS finalizes a month only after it ends, so these figures can still change a little.',
+    article: 'platform-costs',
+    anchor: 'estimated',
+  },
+  'cost-per-thousand-visits': {
+    term: 'Per 1,000 visits',
+    definition: 'Net billed divided by the month’s visits, times 1,000. Visits stand in for users, which we don’t count.',
+    article: 'platform-costs',
+    anchor: 'per-user',
+  },
 } as const satisfies Record<string, GlossaryEntry>;
 
 export type GlossaryKey = keyof typeof GLOSSARY;
