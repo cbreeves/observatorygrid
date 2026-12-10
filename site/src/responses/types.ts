@@ -7,7 +7,7 @@ import type { FileCategory, Inspection } from '../../../shared/responses';
 export type ResponseView = Omit<ResponseRecord, 'observerSub' | 'commitmentId'> & {
   uploadsInProgress?: number;
   reservedBytes?: number;
-  removal?: { reason?: string };
+  removal?: { reason?: string; at?: string };
 };
 
 export interface FileView {

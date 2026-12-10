@@ -4,7 +4,7 @@
 import { posts } from '../posts';
 import { canSee, type Access, type AccessState } from './access';
 
-export type NavPlace = 'top' | 'left' | 'admin' | 'profile' | 'header' | 'footer';
+export type NavPlace = 'top' | 'left' | 'admin' | 'profile' | 'header' | 'footer' | 'route';
 
 export interface NavItem {
   id: string;
@@ -35,6 +35,10 @@ export const NAV: NavItem[] = [
   { id: 'platform-costs', place: 'left', to: '/costs', label: 'Platform costs', access: { feature: 'costs', permission: 'authenticated' } },
   // Researchers' science requests (T-065); the `requests` flag is off until T-068.
   { id: 'requests.mine', place: 'left', to: '/requests/mine', label: 'My requests', access: { feature: 'requests', permission: 'requests:create' } },
+  // Pages and controls without a link of their own (no renderer shows this place); they use the registry for access only.
+  // Responses to requests (T-076): the researcher's pages and the admin's list, while the `responses` flag is on.
+  { id: 'request-responses', place: 'route', to: '/requests/mine', label: 'Responses to my requests', access: { feature: 'responses', permission: 'requests:create' } },
+  { id: 'admin.responses', place: 'route', to: 'requests', label: 'Responses to a request', access: { feature: 'responses', permission: 'requests:moderate' } },
   { id: 'admin.permissions', place: 'admin', to: 'permissions', label: 'Permissions', access: { permission: 'admin' } },
   { id: 'admin.roles', place: 'admin', to: 'roles', label: 'Roles', access: { permission: 'admin' } },
   { id: 'admin.users', place: 'admin', to: 'users', label: 'Users', access: { permission: 'admin' } },
