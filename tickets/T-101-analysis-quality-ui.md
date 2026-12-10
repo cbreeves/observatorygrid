@@ -2,7 +2,7 @@
 id: T-101
 title: UI: quality flags, calibration completeness and request-fit report
 milestone: M11 Frame analysis
-status: todo
+status: done
 depends: [T-100, T-084]
 size: M
 model: sonnet
@@ -26,8 +26,8 @@ Design: `docs/design/frame-analysis.md` §3.3–§3.5, §7. UI: `docs/design/ui.
 - Light curves (T-105).
 
 ## Acceptance criteria
-- [ ] Scope 1–4.
-- [ ] `tools/ci.sh` passes.
+- [x] Scope 1–4.
+- [x] `tools/ci.sh` passes.
 
 ## Verify
 ```bash
@@ -39,3 +39,11 @@ tools/ci.sh
 -
 
 ## Progress log
+
+- 2026-12-10: Flag badges per frame, "Hide flagged frames" filter (per tab, shows the count), Master/Stacked and CFA
+  markers beside file names (`analysisTable.ts` `markersOf`); `QualityPanels.tsx`: calibration panel per science
+  group (status badges, fixes) from `summary.calibration.completeness`, and the request-fit checklist from
+  `analysis.report` (checks, coverage per window with a decorative bar plus the same numbers and gaps in text,
+  integration, header findings). Wired into both response pages; `types.ts` gains `analysis.report`.
+  Tests: `site/src/responses/quality.test.tsx` (5: rendering, filter, calibration, coverage text, tab order, axe).
+  Verification: `npm --prefix site test` 488 pass; `tools/ci.sh` CI OK. No deviations.

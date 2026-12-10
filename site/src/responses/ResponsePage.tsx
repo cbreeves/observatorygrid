@@ -173,7 +173,7 @@ export default function ResponsePage() {
               <Warnings files={files} />
             </Stack>
           </Group>
-          {ANALYSIS_STATUSES.includes(response.status) && <AnalysisResults responseId={response.id} status={response.status} summary={response.analysis?.summary} />}
+          {ANALYSIS_STATUSES.includes(response.status) && <AnalysisResults responseId={response.id} status={response.status} summary={response.analysis?.summary} report={response.analysis?.report} />}
           {response.status !== 'removed' && <Comments responseId={response.id} canPost />}
         </>
       )}
