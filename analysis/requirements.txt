@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 # Python packages for analysis/ (T-079). Installed into analysis/.venv by analysis/bootstrap.sh for the
 # analysis tests and the container smoke test, and license-checked like every other dependency
-# (tools/check_licenses.py, the tools/ci.sh `licenses` step). Not installed in the image yet (T-080).
+# (tools/check_licenses.py, the tools/ci.sh `licenses` step). Not installed in the image yet (T-082 runs the
+# package in it). No scipy or photutils: scipy's wheels bundle libquadmath (LGPL-2.1-or-later; T-080 log).
 # Pinned, including the transitive ones, so the tests are reproducible.
 numpy==2.5.5                              # BSD-3-Clause (and bundled MIT/0BSD/Zlib/CC0 parts)
 astropy==8.0.3                            # BSD-3-Clause; WCS and FITS for the synthetic frames
