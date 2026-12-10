@@ -1,0 +1,41 @@
+<p>This article is for approved researchers. Open <strong>My requests</strong> and choose <strong>New request</strong>. A request is a short description of something you want observed; observers whose equipment and sites can do it will see it, and can commit to it.</p>
+
+<h2 id="steps">The six steps</h2>
+<p>The wizard has six steps, shown as buttons across the top so you can go back to any of them: <strong>Science case</strong>, <strong>Basics</strong>, <strong>Targets</strong>, <strong>Time</strong>, <strong>Requirements</strong> and <strong>Review</strong>. Problems are listed at the top of a step, and each links to its field. Nothing is saved until you choose <strong>Save draft</strong> or <strong>Publish</strong> on the last step.</p>
+
+<h2 id="templates">Science cases and templates</h2>
+<p>The first step asks what kind of observation this is: exoplanet transit, variable stars, occultation, astrometry, transient follow-up, spectroscopy, high-speed imaging, deep imaging, or custom. Each case is a <strong>template</strong>: it starts you with the requirements that usually matter, a suggested time mode and sensible observing constraints, and shows a short note on how to fill the rest. You can change, remove or add anything afterwards. <em>Custom</em> starts empty. Changing the case on an existing request only relabels it; your requirements stay as they are.</p>
+
+<h2 id="basics">Basics</h2>
+<p>Give the request a <strong>title</strong> (up to 120 characters) and a <strong>summary</strong> (up to 2000) written for observers: what you want, why, and what precision you need. Optionally name a <strong>program</strong> such as an AAVSO alert or ExoClock, with a link. Choose how observers are credited (see <a data-help="credit-policies">Credit policies</a>), how many <strong>observers</strong> you want (1 to 200), a <strong>priority</strong> (normal, high or urgent, shown to observers and used in ranking) and an optional <strong>report-by</strong> date.</p>
+
+<h2 id="targets">Targets</h2>
+<p>Add one to 50 targets. Each needs a name and J2000 coordinates, as degrees or as hours, minutes and seconds. For a moving object, give its position at the middle of the observing period and its motion in arcseconds per minute. You can add a brightness range with its band, notes, and up to five links such as a finder chart or an ephemeris from the Minor Planet Center or JPL Horizons.</p>
+
+<h2 id="time">Time modes</h2>
+<ul>
+  <li><strong>Fixed windows</strong>: one or more UTC intervals, each at most 14 days. Use it for a transit, with baseline before and after, or an occultation, with a couple of minutes either side. <em>Continuous coverage</em> says how long an unbroken run you need inside a window.</li>
+  <li><strong>Campaign</strong>: a range of nights, at most 366, with a cadence (one series per night, or one point every few minutes), the number of nights needed and, optionally, the observable minutes each night must offer.</li>
+  <li><strong>As soon as possible</strong>: observations should start within a number of hours of publishing, and end by a date within 60 days. Use it for transients.</li>
+</ul>
+
+<h2 id="constraints">Observing constraints</h2>
+<p>Whatever the mode, you can set a <strong>minimum altitude</strong> or a <strong>maximum airmass</strong>, how dark the sky must be (astronomical night, nautical twilight or darker, or any), and, optionally, the Moon's least separation and greatest illumination while it is up. A site passes only if the target meets all of these for long enough, as computed from the site's own position. Visibility is always checked and cannot be removed.</p>
+
+<h2 id="occultation">Occultation paths and regions</h2>
+<p>For an occultation the target is the <strong>star</strong>. Add the <em>Occultation path</em> requirement on the Requirements step, then paste the path's centre line in the Time step as latitude, longitude pairs in degrees, one per line in order along the path (up to 500), with a <strong>half-width</strong> in kilometres and, optionally, an <strong>uncertainty</strong>. An observer matches when a site is inside the path, or within their stated travel distance of it if their mount is portable. A <em>Region</em> requirement instead gives a latitude and longitude box; use it only when the science really needs one. A west edge east of the east edge crosses the antimeridian.</p>
+
+<h2 id="requirements">Choosing requirements</h2>
+<p>Requirements are what an observer's equipment, site or profile must offer: filters, image scale, field of view, timing accuracy, exposure and frame rate, sky quality and more. Each has a short explanation under its name, and values start at the template's defaults. Ask only for what the science needs: every requirement you add can rule observers out. Use <strong>Other requirement</strong> to add one the template didn't show.</p>
+
+<h2 id="strength">Hard and preferred</h2>
+<p>Every requirement is either <strong>hard</strong> or <strong>preferred</strong>. An observer who fails a hard requirement can't commit. A preferred requirement never excludes anyone; observers who meet it are ranked higher. A fact an observer hasn't entered is shown as unknown, never as a pass, and an observer with only unknowns can see what to add. Availability can only be preferred.</p>
+
+<h2 id="review">Review and publish</h2>
+<p>The last step shows everything you entered, grouped by step, with a link back to each. Problems are listed first and must be fixed before you can save. <strong>Save draft</strong> keeps it private; <strong>Publish</strong> makes it visible to observers.</p>
+
+<h2 id="lifecycle">Lifecycle and limits</h2>
+<p>A request is a <strong>draft</strong> until you publish it, then <strong>published</strong>. You can <strong>close</strong> it when you have enough data, or <strong>cancel</strong> it; it also expires by itself once every window, the campaign's last night or the as-soon-as-possible deadline has passed. Drafts can be deleted. You can have 20 requests that are drafts or published at the same time. An administrator can unpublish a request that breaks the rules; it goes back to a draft and you see their reason on My requests and in the wizard, so you can fix it and publish again.</p>
+
+<h2 id="editing">Editing a published request</h2>
+<p>Choose <strong>Edit</strong> on My requests. If you change the targets, time, observing constraints, location or requirements, you are asked to confirm: observers who committed are then marked <em>needs re-check</em> and asked to confirm they can still do it. Changes to the title, summary and similar text don't ask. See <a data-help="reviewing-commitments">Reviewing commitments</a>.</p>

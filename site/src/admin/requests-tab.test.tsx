@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router';
-import { expectNoAxeViolations } from '../test/helpers';
+import { expectNoAxeViolations, expectTabOrder } from '../test/helpers';
 
 type Call = { path: string; method: string; body?: unknown };
 let calls: Call[];
@@ -96,4 +96,19 @@ test('an API error keeps the dialog open', async () => {
   fireEvent.change(within(dialog).getByLabelText(/Reason/), { target: { value: 'x' } });
   fireEvent.click(within(dialog).getByRole('button', { name: 'Unpublish' }));
   await within(dialog).findByText('A closed request cannot be unpublished.');
+});
+
+test('keyboard order: the tab list is one stop, then the toolbar, then each row\'s action', async () => {
+  const c = view();
+  await screen.findByText('Transit of WASP-12b');
+  await expectNoAxeViolations(c);
+  await expectTabOrder(c, ['Requests', /^Status/, 'Refresh', 'Unpublish Transit of WASP-12b']);
+});
+
+test('the unpublish dialog has no accessibility violations and starts on its first control', async () => {
+  view();
+  fireEvent.click(await screen.findByRole('button', { name: 'Unpublish Transit of WASP-12b' }));
+  const dialog = await screen.findByRole('dialog');
+  await expectNoAxeViolations(dialog);
+  expect(within(dialog).getByRole('button', { name: /About Reason/ })).toBeTruthy();
 });

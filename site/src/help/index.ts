@@ -26,6 +26,10 @@ import requestRequirements from './articles/request-requirements.html?raw';
 import platformCosts from './articles/platform-costs.html?raw';
 import contactingUs from './articles/contacting-us.html?raw';
 import adminInbox from './articles/admin-inbox.html?raw';
+import creatingARequest from './articles/creating-a-request.html?raw';
+import creditPolicies from './articles/credit-policies.html?raw';
+import reviewingCommitments from './articles/reviewing-commitments.html?raw';
+import adminModeratingRequests from './articles/admin-moderating-requests.html?raw';
 
 export const AREAS = [
   'Getting started',
@@ -60,6 +64,8 @@ const EQUIPMENT_ACCESS: Access = { feature: 'observers', permission: 'observer' 
 
 /** The Find requests pages: the same rule as their navigation items (requests flag, observer permission). */
 const REQUESTS_ACCESS: Access = { feature: 'requests', permission: 'observer' };
+/** Researchers' request screens: the same rule as the My requests navigation item (requests flag, requests:create). */
+const RESEARCHER_REQUESTS_ACCESS: Access = { feature: 'requests', permission: 'requests:create' };
 
 export const ARTICLES: HelpArticle[] = [
   {
@@ -287,6 +293,46 @@ export const ARTICLES: HelpArticle[] = [
     routes: ['/admin'],
     access: { feature: 'contact', permission: 'inbox:manage' },
     html: adminInbox,
+  },
+  {
+    id: 'creating-a-request',
+    title: 'Creating a request',
+    area: 'Creating requests',
+    summary: 'The wizard step by step: science case templates, requirements and strengths, time modes, observing constraints, occultation paths, lifecycle and editing.',
+    keywords: ['request', 'wizard', 'template', 'science case', 'requirement', 'hard', 'preferred', 'windows', 'campaign', 'asap', 'constraints', 'occultation', 'path', 'publish', 'draft', 'limit', 'edit'],
+    routes: ['/requests/mine', '/requests/new', '/requests/:id/edit'],
+    access: RESEARCHER_REQUESTS_ACCESS,
+    html: creatingARequest,
+  },
+  {
+    id: 'credit-policies',
+    title: 'Credit policies',
+    area: 'Creating requests',
+    summary: 'Co-authorship, acknowledgement or no credit: what each promises observers, and external reports.',
+    keywords: ['credit', 'co-authorship', 'acknowledgement', 'authorship', 'aavso', 'mpc', 'exoclock', 'report'],
+    routes: ['/requests/new', '/requests/:id/edit'],
+    access: RESEARCHER_REQUESTS_ACCESS,
+    html: creditPolicies,
+  },
+  {
+    id: 'reviewing-commitments',
+    title: 'Reviewing commitments',
+    area: 'Creating requests',
+    summary: 'What you see about each observer who committed, the statuses, and what to do when you change a request.',
+    keywords: ['commitment', 'observer', 'needs re-check', 'withdrawn', 'region', 'responses', 'location', 'privacy'],
+    routes: ['/requests/:id/commitments'],
+    access: RESEARCHER_REQUESTS_ACCESS,
+    html: reviewingCommitments,
+  },
+  {
+    id: 'admin-moderating-requests',
+    title: 'Moderating requests',
+    area: 'Administration',
+    summary: 'When to unpublish a request, what to write in the reason, and what the researcher then sees.',
+    keywords: ['moderate', 'unpublish', 'requests', 'reason', 'researcher', 'draft'],
+    routes: ['/admin'],
+    access: { feature: 'requests', permission: 'requests:moderate' },
+    html: adminModeratingRequests,
   },
 ];
 
