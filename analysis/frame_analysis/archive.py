@@ -4,7 +4,8 @@ failed), each response becomes one S3 Glacier Instant Retrieval object and its S
 
 Frames mode: every file is streamed from S3 into `responses/<requestId>/<responseId>/archive.tar` (POSIX pax), in
 the files' own category/group layout (`science/M 57/R/<fileId>-<name>`, the S3 key below the response's prefix),
-followed by `analysis.csv`, `analysis.json`, `LICENSE.txt` (the accepted Observation License with its version and
+followed by `analysis.csv`, `analysis.json`, when the response has a finished photometry (T-104) `photometry.csv`,
+`photometry.json` and `comparison-stars.csv`, `LICENSE.txt` (the accepted Observation License with its version and
 licensees) and, last, `manifest.json` (each other member's name, size, SHA-256 and the offset of its data in the
 tar). The tar is written by one multipart upload with `StorageClass: GLACIER_IR`, PART_BYTES parts, each with a
 SHA-256 checksum that S3 verifies. Only after CompleteMultipartUpload succeeds: each file item gets `archive` (the
@@ -13,7 +14,7 @@ where), and then the originals are deleted. Any failure before completion aborts
 originals as they were (exit 1; Step Functions retries the task).
 
 Zip mode: the zip is the archive. It is copied in place to GLACIER_IR (CopyObject up to 5 GB, UploadPartCopy above),
-after `analysis.csv`, `analysis.json`, `LICENSE.txt` and `manifest.json` are stored beside it as small Standard
+after `analysis.csv`, `analysis.json`, the photometry files (if any), `LICENSE.txt` and `manifest.json` are stored beside it as small Standard
 objects; nothing is deleted.
 
 Retried tasks: an `archived` response only has its remaining originals deleted (the task stopped after the status
@@ -44,7 +45,8 @@ from . import writers
 
 #: The archive's object names below the response's prefix. Keep in step with shared/responses/model.ts.
 ARCHIVE_TAR = "archive.tar"
-SIDE_FILES = ("analysis.csv", "analysis.json", "LICENSE.txt", "manifest.json")
+SIDE_FILES = ("analysis.csv", "analysis.json", "photometry.csv", "photometry.json", "comparison-stars.csv",
+              "LICENSE.txt", "manifest.json")
 ARCHIVE_NAMES = (ARCHIVE_TAR, *SIDE_FILES)
 STORAGE_CLASS = "GLACIER_IR"
 #: Bytes per uploaded part (design §4); S3 allows 10,000 parts, so up to 1.28 TB (the response quota is 200 GB).
@@ -82,6 +84,7 @@ class Store(Protocol):
     def response(self) -> dict[str, Any] | None: ...
     def files(self) -> list[dict[str, Any]]: ...
     def rows(self) -> list[dict[str, Any]]: ...
+    def photometry_rows(self, run: int) -> list[dict[str, Any]]: ...
     def archive_file(self, file_id: str, pointer: dict[str, Any]) -> None: ...
     def archived(self, archive: dict[str, Any]) -> bool: ...
 
@@ -235,6 +238,14 @@ class MultipartWriter(io.RawIOBase):
 # ------------------------------------------------------------------------------------------ the archive
 
 
+def _kind(name: str) -> str:
+    if name.startswith("analysis"):
+        return "analysis"
+    if name.startswith(("photometry", "comparison-stars")):
+        return "photometry"
+    return "license"
+
+
 def _epoch(iso: Any) -> int:
     try:
         return int(datetime.fromisoformat(str(iso).replace("Z", "+00:00")).timestamp())
@@ -294,6 +305,7 @@ class Archiver:
         side = {
             "analysis.csv": writers.to_csv(rows).encode("utf-8"),
             "analysis.json": writers.to_json(rows, result).encode("utf-8"),
+            **self._photometry(response),
             "LICENSE.txt": license_text(response.get("license")).encode("utf-8"),
         }
         zipped = response.get("mode") == "zip" or any(f.get("category") == "archive" for f in files)
@@ -311,6 +323,19 @@ class Archiver:
             self.log({"event": "archive", "outcome": "status-changed"})
             return 0
         return self._finish({**response, "archive": archive}, files)
+
+    def _photometry(self, response: dict[str, Any]) -> dict[str, bytes]:
+        """photometry.csv, photometry.json and comparison-stars.csv when the response's photometry finished for its
+        latest analysis run (docs/design/photometry.md §4); nothing otherwise."""
+        from . import photometry_writers
+
+        stored = response.get("photometrySummary")
+        run = response.get("photometryRun")
+        if (response.get("photometryStatus") not in ("done", "failed") or not isinstance(stored, str) or not stored
+                or run != (response.get("analysisRuns") or 1)):
+            return {}
+        rows = sorted(self.store.photometry_rows(int(run)), key=lambda r: (r.get("series", 0), r.get("n", 0)))
+        return photometry_writers.files(rows, json.loads(stored))
 
     def _finish(self, response: dict[str, Any], files: list[dict[str, Any]] | None = None) -> int:
         """Deletes the originals of a tar archive (idempotent; a retried task finishes what was left)."""
@@ -357,7 +382,7 @@ class Archiver:
             for name, data in side.items():
                 offset = self._add(tar, _info(name, len(data), mtime), io.BytesIO(data))
                 members.append({"name": name, "size": len(data), "sha256": hashlib.sha256(data).hexdigest(),
-                                "offset": offset, "kind": "analysis" if name.startswith("analysis") else "license"})
+                                "offset": offset, "kind": _kind(name)})
             manifest = self._manifest(response, "tar", at, members)
             self._add(tar, _info("manifest.json", len(manifest), mtime), io.BytesIO(manifest))
             tar.close()
@@ -420,8 +445,7 @@ class Archiver:
                         "fileId": str(f["id"]), "category": "archive", "key": key}]
             for name, data in side.items():
                 members.append({"name": name, "size": len(data), "sha256": hashlib.sha256(data).hexdigest(),
-                                "kind": "analysis" if name.startswith("analysis") else "license",
-                                "key": self.prefix + name})
+                                "kind": _kind(name), "key": self.prefix + name})
             manifest = self._manifest(response, "zip", at, members, {"key": key, "storageClass": STORAGE_CLASS})
             for name, data in {**side, "manifest.json": manifest}.items():
                 self._put(self.prefix + name, data)

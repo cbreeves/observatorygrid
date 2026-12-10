@@ -8,6 +8,9 @@
 // T-082): submitting starts the response's Step Functions execution (named after its id; a second start is a no-op)
 // and the response becomes `analyzing`; both parties read the rows the analyze task writes (paged, by type) and the
 // summary on the response; an admin re-runs a failed analysis (audited); moderation stops a running execution first.
+// Photometry (docs/design/photometry.md; T-104): a response to a transit, variable-star or Custom photometry request
+// gets `photometryCase` at submit and its execution input says `photometry: true`; both parties read the light
+// curve's rows (GET /api/responses/{id}/photometry) and the summary on the response.
 //
 // Item layout: lib/response-files.ts. A response's id in the API is `<requestId>.<key>`, so every route finds its
 // item (pk REQ#<requestId>) without an index; `key` is the response's own id in its sk and S3 prefix.
@@ -50,6 +53,8 @@ import {
   type FileCategory, type Inspection, type ResponseMode, type ResponseNight, type ResponseStatus,
 } from '../../../shared/responses/index.ts';
 import { OBSERVATION_LICENSE } from '../../../shared/legal/observationLicense.ts';
+import { comparisonCredits } from '../../../shared/photometry/comparison-sources.ts';
+import { photometryCaseOf, windowCoverage, type PhotometryCase, type PhotometryRow, type PhotometrySummary } from '../../../shared/photometry/results.ts';
 
 // ------------------------------------------------------------ dependencies
 
@@ -139,6 +144,16 @@ export interface StoredResponse {
   analysisReport?: string;
   analyzedAt?: string;
   analysisNotifiedAt?: string;
+  // Photometry (T-104): the case is set at submit by the API, the rest by the photometry task.
+  photometryCase?: PhotometryCase;
+  photometryStatus?: 'running' | 'done' | 'failed' | 'none';
+  /** The analysis run the photometry belongs to (analysisRuns when it started). */
+  photometryRun?: number;
+  photometryStartedAt?: string;
+  photometryAt?: string;
+  photometryProgress?: { series: number; seriesDone: number; frames: number; framesDone: number };
+  /** shared/photometry/results.ts PhotometrySummary as JSON. */
+  photometrySummary?: string;
 }
 
 interface StoredFile {
@@ -289,6 +304,23 @@ function analysisView(r: StoredResponse): Raw | undefined {
   };
 }
 
+/**
+ * The photometry as both parties see it (photometry.md §4): its case, then progress while it runs and the summary
+ * once it has finished. A photometry left from an earlier analysis run is not shown (a re-run measures again).
+ */
+function photometryView(r: StoredResponse): Raw | undefined {
+  if (!r.photometryCase) return undefined;
+  const current = r.photometryRun !== undefined && r.photometryRun === (r.analysisRuns ?? 1);
+  return {
+    case: r.photometryCase,
+    status: current ? r.photometryStatus ?? null : null,
+    startedAt: current ? r.photometryStartedAt ?? null : null,
+    finishedAt: current ? r.photometryAt ?? null : null,
+    progress: current ? r.photometryProgress ?? null : null,
+    summary: current ? parsedJson(r.photometrySummary) : null,
+  };
+}
+
 /** What both parties see of a response. Never the observer's sub. */
 function sharedView(r: StoredResponse): Raw {
   return plain({
@@ -297,6 +329,7 @@ function sharedView(r: StoredResponse): Raw {
     status: r.status, receivedAt: r.receivedAt, removal: r.removal, bytes: r.bytes, fileCount: r.fileCount,
     retainUntil: r.retainUntil, createdAt: r.createdAt, updatedAt: r.updatedAt, submittedAt: r.submittedAt,
     analysis: analysisView(r),
+    photometry: photometryView(r),
   });
 }
 
@@ -992,7 +1025,7 @@ function analysisTargets(request: StoredRequest | undefined): { name: string; ra
 async function startAnalysis(deps: ResponsesDeps, r: StoredResponse): Promise<ResponseStatus> {
   const name = r.analysisExecution ?? executionName(r.requestId, r.id, 1);
   try {
-    const outcome = await deps.analysis.start(name, { requestId: r.requestId, responseId: r.id });
+    const outcome = await deps.analysis.start(name, { requestId: r.requestId, responseId: r.id, ...(r.photometryCase ? { photometry: true } : {}) });
     if (outcome === 'unconfigured') return 'submitted';
     count('event', 'responses.analysis-started', outcome);
   } catch (err) {
@@ -1038,7 +1071,9 @@ async function submit(deps: ResponsesDeps, principal: Principal, id: string | un
   const iso = now(deps);
   const commitKey = { pk: reqPk(r.requestId), sk: COMMIT_PREFIX + r.observerSub };
   const commitment = await getItem(deps, deps.tables.requests, commitKey);
-  const targets = analysisTargets(await getRequest(deps, r.requestId));
+  const request = await getRequest(deps, r.requestId);
+  const targets = analysisTargets(request);
+  const photometryCase = request ? photometryCaseOf(request.data) : undefined;
   const execution = executionName(r.requestId, r.id, 1);
   const items: TransactItem[] = [
     {
@@ -1046,12 +1081,12 @@ async function submit(deps: ResponsesDeps, principal: Principal, id: string | un
         TableName: deps.tables.responses,
         Key: { pk: r.pk, sk: r.sk },
         UpdateExpression:
-          'SET #s = :submitted, submittedAt = :at, updatedAt = :at, analysisTargets = :targets, analysisRuns = :one, analysisExecution = :execution',
+          `SET #s = :submitted, submittedAt = :at, updatedAt = :at, analysisTargets = :targets, analysisRuns = :one, analysisExecution = :execution${photometryCase ? ', photometryCase = :pc' : ''}`,
         ConditionExpression: '#s = :licensed AND uploads = :zero AND fileCount = :n',
         ExpressionAttributeNames: { '#s': 'status' },
         ExpressionAttributeValues: {
           ':submitted': 'submitted', ':licensed': 'licensed', ':at': iso, ':zero': 0, ':n': files.length, ':targets': targets, ':one': 1,
-          ':execution': execution,
+          ':execution': execution, ...(photometryCase ? { ':pc': photometryCase } : {}),
         },
       },
     },
@@ -1075,7 +1110,10 @@ async function submit(deps: ResponsesDeps, principal: Principal, id: string | un
   }
   count('event', 'responses.submitted');
   await notify(deps, 'researcher', r, submittedEmail({ siteOrigin: deps.mailer.siteOrigin, responseId: responseIdOf(r) }), false);
-  const fresh: StoredResponse = { ...r, status: 'submitted', submittedAt: iso, updatedAt: iso, analysisTargets: targets, analysisRuns: 1, analysisExecution: execution };
+  const fresh: StoredResponse = {
+    ...r, status: 'submitted', submittedAt: iso, updatedAt: iso, analysisTargets: targets, analysisRuns: 1, analysisExecution: execution,
+    ...(photometryCase ? { photometryCase } : {}),
+  };
   const status = await startAnalysis(deps, fresh);
   return json(200, { response: ownerView({ ...fresh, status }), analysisStarted: status !== 'submitted' });
 }
@@ -1188,6 +1226,81 @@ async function listAnalysis(deps: ResponsesDeps, principal: Principal, id: strin
   });
 }
 
+// ------------------------------------------------------------ photometry (photometry.md §3, §4; T-104)
+
+/** Rows per page of GET /api/responses/{id}/photometry (a light curve is read whole: a few pages at most). */
+export const PHOTOMETRY_PAGE = 1000;
+const MAX_PHOTOMETRY_READS = 10;
+const PHOT_SK = /^PHOT#[0-9a-f-]{36}#\d{2}#\d{6}$/;
+const photPrefix = (key: string) => `PHOT#${key}#`;
+
+function decodePhotCursor(raw: string, key: string): string {
+  if (raw.length > 200 || !/^[A-Za-z0-9_-]+$/.test(raw)) throw badCursor();
+  const sk = Buffer.from(raw, 'base64url').toString('utf8');
+  if (!sk.startsWith(photPrefix(key)) || !PHOT_SK.test(sk)) throw badCursor();
+  return sk;
+}
+
+/**
+ * GET /api/responses/{id}/photometry?cursor= (photometry.md §4): the light curve for the observer who owns the
+ * response and the request's owner once it is submitted; anyone else 404 (403 without either permission). The rows
+ * of the current analysis run in key order (series, then time), `PHOTOMETRY_PAGE` at most; with the status,
+ * progress and summary, the comparison-star sources' credit lines, and each series's coverage of the request's
+ * windows. The AAVSO export is made by the observer's browser from these rows and their own profile
+ * (shared/photometry/results.ts aavsoExtended): this function never reads the observer's profile.
+ */
+async function getPhotometry(deps: ResponsesDeps, principal: Principal, id: string | undefined, query: Record<string, string | undefined>): Promise<Result> {
+  if (!principal.has(OBSERVER) && !principal.has(REQUESTS_CREATE)) throw forbidden();
+  const { r, request } = await partyOf(deps, principal, id);
+  for (const k of Object.keys(query)) if (k !== 'cursor') throw invalid({ [k]: 'unknown' });
+  const view = photometryView(r);
+  if (!view) throw new HttpError(404, 'no_photometry', 'This response has no photometry.');
+  const run = r.photometryRun;
+  const current = view.status !== null && run !== undefined;
+  const rows: PhotometryRow[] = [];
+  let start: Raw | undefined = query.cursor ? { pk: r.pk, sk: decodePhotCursor(query.cursor, r.id) } : undefined;
+  let last: string | undefined;
+  let reads = 0;
+  if (current) {
+    do {
+      reads += 1;
+      const out = (await deps.db.send(
+        new QueryCommand({
+          TableName: deps.tables.responses,
+          KeyConditionExpression: 'pk = :pk AND begins_with(sk, :p)',
+          FilterExpression: '#run = :run',
+          ExpressionAttributeNames: { '#run': 'run' },
+          ExpressionAttributeValues: { ':pk': r.pk, ':p': photPrefix(r.id), ':run': run },
+          ExclusiveStartKey: start,
+          Limit: PHOTOMETRY_PAGE - rows.length,
+          ConsistentRead: true,
+        }),
+      )) as { Items?: Raw[]; LastEvaluatedKey?: Raw };
+      for (const item of out.Items ?? []) {
+        const row = parsedRow(item);
+        if (row !== undefined) rows.push(row as PhotometryRow);
+        last = String(item.sk);
+      }
+      start = out.LastEvaluatedKey;
+      if (start && typeof start.sk === 'string') last = start.sk;
+    } while (start && rows.length < PHOTOMETRY_PAGE && reads < MAX_PHOTOMETRY_READS);
+  }
+  const summary = view.summary as PhotometrySummary | null;
+  const time = request.data.time;
+  const windows = time?.mode === 'windows' ? time.windows : [];
+  return json(200, {
+    case: view.case,
+    status: view.status,
+    progress: view.progress,
+    summary,
+    rows,
+    cursor: current && start && last ? encodeCursor(last) : null,
+    credits: comparisonCredits(summary?.comparisonSources ?? []),
+    // Coverage from the rows of this page: complete when the light curve fits one page (cursor null).
+    coverage: summary && !start ? summary.series.map((s) => ({ series: s.index, windows: windowCoverage(rows, s.index, windows) })) : null,
+  });
+}
+
 /** An admin re-runs this many analyses of one response at most (the execution name's suffix). */
 const MAX_ANALYSIS_RUNS = 20;
 /** Statuses an admin may re-run the analysis from: it failed, or it never started. */
@@ -1217,7 +1330,9 @@ async function rerunAnalysis(deps: ResponsesDeps, principal: Principal, id: stri
         Update: {
           TableName: deps.tables.responses,
           Key: { pk: r.pk, sk: r.sk },
-          UpdateExpression: 'SET #s = :analyzing, analysisRuns = :run, analysisExecution = :execution, analysisStartedAt = :at, updatedAt = :at REMOVE analysisReport',
+          UpdateExpression:
+            'SET #s = :analyzing, analysisRuns = :run, analysisExecution = :execution, analysisStartedAt = :at, updatedAt = :at ' +
+            'REMOVE analysisReport, photometryStatus, photometrySummary, photometryProgress, photometryStartedAt, photometryAt',
           ConditionExpression: '#s = :was',
           ExpressionAttributeNames: { '#s': 'status' },
           ExpressionAttributeValues: { ':analyzing': 'analyzing', ':run': run, ':execution': execution, ':at': iso, ':was': r.status },
@@ -1241,7 +1356,7 @@ async function rerunAnalysis(deps: ResponsesDeps, principal: Principal, id: stri
     throw err;
   }
   try {
-    await deps.analysis.start(execution, { requestId: r.requestId, responseId: r.id });
+    await deps.analysis.start(execution, { requestId: r.requestId, responseId: r.id, ...(r.photometryCase ? { photometry: true } : {}) });
   } catch (err) {
     console.error('responses: analysis re-run not started', { error: err instanceof Error ? err.name : 'Error' });
     try {
@@ -1554,6 +1669,11 @@ export function responsesRoutes(deps: () => ResponsesDeps): Routes {
     'GET /api/responses/{id}/analysis': {
       auth: 'authenticated', flag: 'responses',
       handle: ({ principal, event }) => detailed(() => listAnalysis(d(), principal, pathParam(event, 'id'), event.queryStringParameters ?? {})),
+    },
+    // Both parties; who may read is decided in code (photometry.md §4).
+    'GET /api/responses/{id}/photometry': {
+      auth: 'authenticated', flag: 'responses',
+      handle: ({ principal, event }) => detailed(() => getPhotometry(d(), principal, pathParam(event, 'id'), event.queryStringParameters ?? {})),
     },
     'POST /api/responses/{id}/analysis/rerun': moderator({ handle: ({ principal, event, body }) => detailed(() => rerunAnalysis(d(), principal, pathParam(event, 'id'), body)) }),
   };

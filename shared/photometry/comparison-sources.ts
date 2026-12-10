@@ -41,7 +41,10 @@ export const COMPARISON_SOURCES: Record<ComparisonSourceId, ComparisonSource> = 
   },
 };
 
-/** Science cases whose published requests get comparison stars (decision 1; a Custom `photometry` flag is T-104's). */
+/**
+ * Science cases whose published requests get comparison stars (decision 1). Custom requests with the `photometry` flag
+ * (T-104) are measured but get no comparison stars yet (a follow-up of T-104).
+ */
 export const PHOTOMETRY_SCIENCE_CASES: readonly ScienceCase[] = ['exoplanet-transit', 'variable-stars'];
 
 export const needsComparisonStars = (scienceCase: ScienceCase): boolean => PHOTOMETRY_SCIENCE_CASES.includes(scienceCase);

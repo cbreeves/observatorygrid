@@ -4,11 +4,11 @@ Description: >-
   private VPC with no route to the internet (gateway endpoints for S3 and
   DynamoDB, interface endpoints for ECR and CloudWatch Logs in one Availability
   Zone), the analysis image's ECR repository, an ECS cluster (Fargate and
-  Fargate Spot) with the analyze and archive task definitions, their
-  least-privilege roles, and the Step Functions state machine that runs them
-  for each submitted response. Reads the observations bucket, its key,
-  ResponsesTable, the data key and the analysis-ready function from the API
-  stack's exports.
+  Fargate Spot) with the analyze, photometry and archive task definitions,
+  their least-privilege roles, and the Step Functions state machine that runs
+  them for each submitted response. Reads the observations bucket, its key,
+  ResponsesTable, RequestsTable, the data key and the analysis-ready function
+  from the API stack's exports.
 
 Metadata:
   AWSToolsMetrics:
@@ -211,6 +211,14 @@ Resources:
               AWS: !GetAtt TaskRole.Arn
             Action: [dynamodb:UpdateItem, dynamodb:PutItem, dynamodb:Query]
             Resource: !ImportValue observatorygrid-responses-table-arn
+          # Photometry (T-104, docs/design/photometry.md section 2 decision 3): the request's
+          # comparison stars (COMP# items), read only.
+          - Sid: ComparisonStars
+            Effect: Allow
+            Principal:
+              AWS: !GetAtt TaskRole.Arn
+            Action: dynamodb:Query
+            Resource: !ImportValue observatorygrid-requests-table-arn
 
   # Interface endpoints in one Availability Zone (decision 5: about $22/month); tasks in the
   # other subnet reach them across the AZ boundary.
@@ -418,6 +426,16 @@ Resources:
                 Condition:
                   ForAllValues:StringLike:
                     dynamodb:LeadingKeys: ['REQ#*']
+              # Photometry (T-104, docs/design/photometry.md section 2 decision 3): the request's
+              # comparison stars, stored by the requests API as COMP#<targetIndex> under REQ#<id>.
+              # Query only, the table itself (no index), REQ# partitions only.
+              - Sid: ComparisonStars
+                Effect: Allow
+                Action: dynamodb:Query
+                Resource: !ImportValue observatorygrid-requests-table-arn
+                Condition:
+                  ForAllValues:StringLike:
+                    dynamodb:LeadingKeys: ['REQ#*']
               - Sid: TableEncryptionViaDynamoDB
                 Effect: Allow
                 Action: [kms:Decrypt, kms:Encrypt, kms:GenerateDataKey, kms:DescribeKey]
@@ -428,7 +446,8 @@ Resources:
 
   # Same image, different command (section 6): 2 vCPU, 8 GB, 50 GiB ephemeral storage, x86_64
   # (ASTAP's amd64 build, T-079). The commands are programs on the image's PATH (analysis/Dockerfile):
-  # `analyze` runs frame_analysis.task (T-082), `archive` frame_analysis.archive (T-083).
+  # `analyze` runs frame_analysis.task (T-082), `photometry` frame_analysis.photometry_task (T-104),
+  # `archive` frame_analysis.archive (T-083).
   AnalyzeTaskDefinition:
     Type: AWS::ECS::TaskDefinition
     Properties:
@@ -463,6 +482,44 @@ Resources:
               awslogs-region: !Ref AWS::Region
               awslogs-stream-prefix: analyze
           # Spot gives two minutes' notice; the task stops at the next file boundary.
+          StopTimeout: 120
+
+  # Photometry (T-104): also reads the request's comparison stars, hence RequestsTable's name.
+  PhotometryTaskDefinition:
+    Type: AWS::ECS::TaskDefinition
+    Properties:
+      Family: observatorygrid-analysis-photometry
+      RequiresCompatibilities: [FARGATE]
+      NetworkMode: awsvpc
+      Cpu: '2048'
+      Memory: '8192'
+      EphemeralStorage:
+        SizeInGiB: 50
+      RuntimePlatform:
+        CpuArchitecture: X86_64
+        OperatingSystemFamily: LINUX
+      ExecutionRoleArn: !GetAtt ExecutionRole.Arn
+      TaskRoleArn: !GetAtt TaskRole.Arn
+      ContainerDefinitions:
+        - Name: analysis
+          Image: !Sub ${Repository.RepositoryUri}:${ImageTag}
+          Essential: true
+          Command: [photometry]
+          Privileged: false
+          User: '10001'
+          Environment:
+            - Name: OBSERVATIONS_BUCKET
+              Value: !ImportValue observatorygrid-observations-bucket
+            - Name: RESPONSES_TABLE
+              Value: !ImportValue observatorygrid-responses-table-name
+            - Name: REQUESTS_TABLE
+              Value: !ImportValue observatorygrid-requests-table-name
+          LogConfiguration:
+            LogDriver: awslogs
+            Options:
+              awslogs-group: !Ref LogGroup
+              awslogs-region: !Ref AWS::Region
+              awslogs-stream-prefix: photometry
           StopTimeout: 120
 
   ArchiveTaskDefinition:
@@ -519,12 +576,13 @@ Resources:
           PolicyDocument:
             Version: '2012-10-17'
             Statement:
-              # The two task families (any revision), only in this cluster.
+              # The three task families (any revision), only in this cluster.
               - Sid: RunAnalysisTasks
                 Effect: Allow
                 Action: ecs:RunTask
                 Resource:
                   - !Sub arn:${AWS::Partition}:ecs:${AWS::Region}:${AWS::AccountId}:task-definition/observatorygrid-analysis-analyze:*
+                  - !Sub arn:${AWS::Partition}:ecs:${AWS::Region}:${AWS::AccountId}:task-definition/observatorygrid-analysis-photometry:*
                   - !Sub arn:${AWS::Partition}:ecs:${AWS::Region}:${AWS::AccountId}:task-definition/observatorygrid-analysis-archive:*
                 Condition:
                   ArnEquals:
@@ -552,7 +610,8 @@ Resources:
                 Effect: Allow
                 Action: lambda:InvokeFunction
                 Resource: !ImportValue observatorygrid-analysis-ready-function-arn
-              # MarkAnalysisFailed: the response item's status, under REQ#<requestId> only.
+              # MarkAnalysisFailed and MarkPhotometryFailed: the response item's status, under
+              # REQ#<requestId> only.
               - Sid: MarkAnalysisFailed
                 Effect: Allow
                 Action: dynamodb:UpdateItem
@@ -583,6 +642,7 @@ Resources:
       DefinitionSubstitutions:
         Cluster: !GetAtt Cluster.Arn
         AnalyzeTask: !Ref AnalyzeTaskDefinition
+        PhotometryTask: !Ref PhotometryTaskDefinition
         ArchiveTask: !Ref ArchiveTaskDefinition
         SubnetA: !Ref PrivateSubnetA
         SubnetB: !Ref PrivateSubnetB
@@ -590,10 +650,10 @@ Resources:
         ResponsesTable: !ImportValue observatorygrid-responses-table-name
         AnalysisReadyFunction: !ImportValue observatorygrid-analysis-ready-function-arn
       Definition:
-        Comment: Analyze a submitted response's frames, then archive it (docs/design/frame-analysis.md section 6)
+        Comment: Analyze a submitted response's frames, measure its light curve if its request needs one, then archive it (docs/design/frame-analysis.md section 6, docs/design/photometry.md)
         StartAt: Analyze
-        # Two 6-hour tasks, each tried up to three times, plus waits.
-        TimeoutSeconds: 129600
+        # Three 6-hour tasks, each tried up to three times, plus waits.
+        TimeoutSeconds: 194400
         States:
           Analyze:
             Type: Task
@@ -682,6 +742,120 @@ Resources:
             Catch:
               - ErrorEquals: [States.ALL]
                 ResultPath: $.notifyError
+                Next: NeedsPhotometry
+            Next: NeedsPhotometry
+          # Photometry (T-104, docs/design/photometry.md section 2 decision 1): only for responses whose
+          # request needs a light curve (the API starts the execution with photometry: true); after the
+          # analysis, before the archive. A failure marks the photometry failed and still archives.
+          NeedsPhotometry:
+            Type: Choice
+            Choices:
+              - And:
+                  - Variable: $.photometry
+                    IsPresent: true
+                  - Variable: $.photometry
+                    BooleanEquals: true
+                Next: Photometry
+            Default: Archive
+          Photometry:
+            Type: Task
+            Resource: arn:aws:states:::ecs:runTask.sync
+            Parameters:
+              Cluster: ${Cluster}
+              TaskDefinition: ${PhotometryTask}
+              CapacityProviderStrategy:
+                - CapacityProvider: FARGATE_SPOT
+                  Weight: 1
+              NetworkConfiguration:
+                AwsvpcConfiguration:
+                  Subnets: ['${SubnetA}', '${SubnetB}']
+                  SecurityGroups: ['${SecurityGroup}']
+                  AssignPublicIp: DISABLED
+              Overrides:
+                ContainerOverrides:
+                  - Name: analysis
+                    Environment:
+                      - Name: REQUEST_ID
+                        Value.$: $.requestId
+                      - Name: RESPONSE_ID
+                        Value.$: $.responseId
+            TimeoutSeconds: 21600
+            ResultPath: null
+            Retry:
+              - ErrorEquals: [States.TaskFailed, ECS.AmazonECSException]
+                IntervalSeconds: 60
+                MaxAttempts: 1
+                BackoffRate: 2
+            Catch:
+              - ErrorEquals: [States.Timeout]
+                ResultPath: $.photometryError
+                Next: MarkPhotometryFailed
+              - ErrorEquals: [States.ALL]
+                ResultPath: $.photometryError
+                Next: PhotometryOnDemand
+            Next: Archive
+          PhotometryOnDemand:
+            Type: Task
+            Resource: arn:aws:states:::ecs:runTask.sync
+            Parameters:
+              Cluster: ${Cluster}
+              TaskDefinition: ${PhotometryTask}
+              CapacityProviderStrategy:
+                - CapacityProvider: FARGATE
+                  Weight: 1
+              NetworkConfiguration:
+                AwsvpcConfiguration:
+                  Subnets: ['${SubnetA}', '${SubnetB}']
+                  SecurityGroups: ['${SecurityGroup}']
+                  AssignPublicIp: DISABLED
+              Overrides:
+                ContainerOverrides:
+                  - Name: analysis
+                    Environment:
+                      - Name: REQUEST_ID
+                        Value.$: $.requestId
+                      - Name: RESPONSE_ID
+                        Value.$: $.responseId
+            TimeoutSeconds: 21600
+            ResultPath: null
+            Catch:
+              - ErrorEquals: [States.ALL]
+                ResultPath: $.photometryError
+                Next: MarkPhotometryFailed
+            Next: Archive
+          # Only a photometry that started and is still running (the task sets running first); the
+          # response's status is not touched, so the archive goes on as after any analysis.
+          MarkPhotometryFailed:
+            Type: Task
+            Resource: arn:aws:states:::dynamodb:updateItem
+            Parameters:
+              TableName: ${ResponsesTable}
+              Key:
+                pk:
+                  S.$: States.Format('REQ#{}', $.requestId)
+                sk:
+                  S.$: States.Format('RESP#{}', $.responseId)
+              UpdateExpression: 'SET #photometryStatus = :failed, #photometryAt = :now'
+              ConditionExpression: '#photometryStatus = :running'
+              ExpressionAttributeNames:
+                '#photometryStatus': photometryStatus
+                '#photometryAt': photometryAt
+              ExpressionAttributeValues:
+                ':failed': { S: failed }
+                ':running': { S: running }
+                ':now':
+                  S.$: $$.State.EnteredTime
+            ResultPath: null
+            Retry:
+              - ErrorEquals: [DynamoDB.ConditionalCheckFailedException]
+                MaxAttempts: 0
+              - ErrorEquals: [States.ALL]
+                IntervalSeconds: 5
+                MaxAttempts: 3
+                BackoffRate: 2
+            Catch:
+              - ErrorEquals: [States.ALL]
+                ResultPath: $.markPhotometryError
                 Next: Archive
             Next: Archive
           AnalysisFailed:

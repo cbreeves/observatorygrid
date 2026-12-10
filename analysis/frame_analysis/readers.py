@@ -72,6 +72,7 @@ class Frame:
     color_method: str = "none"  # how `color` was decided (the schema's COLOR_METHODS)
     format: str = "fits"  # the schema's ANALYSIS_FORMATS
     conversion: str | None = None  # "siril-cli", "ffmpeg" or None
+    video_frame: int | None = None  # a video frame's 0-based number in the file (photometry's time lookup)
 
     @property
     def height(self) -> int:

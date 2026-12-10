@@ -10,6 +10,8 @@ export interface AnalysisInput {
   requestId: string;
   /** The response's own id (its RESP#<key>), as the state machine and the task expect. */
   responseId: string;
+  /** The request needs a light curve: the state machine runs the photometry task (photometry.md; T-104). */
+  photometry?: true;
 }
 
 export type StartOutcome = 'started' | 'exists' | 'unconfigured';
