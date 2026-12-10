@@ -32,7 +32,9 @@ test/smoke.sh       container smoke test (tools/check.sh --area analysis; not in
 | `astap` | the `astap_cli` wrapper: hints from the request target (or a header WCS), scale from the train; a bare FITS in a scratch directory; timeout; `.ini` parsing; exit codes → reasons |
 | `zipstream` | `S3RangeReader` (ranged GETs through an injected client) so `zipfile` reads one entry at a time; the T-070 limits (constants checked against `shared/responses/zip.ts`) |
 | `analyze` | file or zip → rows of the results table; a bad file becomes a `failed`/`skipped` row, never a crash |
-| `summary`, `writers` | the response summary; `analysis.json` and `analysis.csv` |
+| `trails` | satellite and aircraft trails: a Hough transform on the background-subtracted, star-masked image (block-averaged to ≤ 1024 px), candidates verified along the line (length, fill, narrowness); row and column defects ignored |
+| `quality` | once every row is written: `apply(rows)` adds each row's `quality` section and the quality flags (`clouds`, `trail`, `elongated`, `drift`, `focus`, `duplicate`; design §3.3); `completeness(rows)` checks darks, flats and their calibration per science group with "what would fix it" sentences (§3.4). Every threshold is a named constant documented in the module |
+| `summary`, `writers` | the response summary (with the completeness report and flag counts; run `quality.apply` on the rows first); `analysis.json` and `analysis.csv` |
 | `schema` | `analysis.schema.json`, the copy of `shared/responses/analysis.ts`'s JSON Schema (regenerate with `UPDATE_ANALYSIS_SCHEMA=1 npm --prefix api test`), and a small validator every row and summary passes |
 
 photutils is not used: it requires scipy, whose wheels bundle libquadmath (LGPL-2.1-or-later), outside the
