@@ -4,7 +4,7 @@
 import { posts } from '../posts';
 import { canSee, type Access, type AccessState } from './access';
 
-export type NavPlace = 'top' | 'left' | 'admin' | 'profile' | 'header';
+export type NavPlace = 'top' | 'left' | 'admin' | 'profile' | 'header' | 'footer';
 
 export interface NavItem {
   id: string;
@@ -21,9 +21,12 @@ export const NAV: NavItem[] = [
   { id: 'blog', place: 'top', to: `/blog/${posts[0].slug}`, label: 'Blog' },
   // The help center (T-086); hidden with the Help links and tips' "More in Help" until T-092 turns the flag on.
   { id: 'help', place: 'top', to: '/help', label: 'Help', access: { feature: 'help' } },
+  // The contact form (T-110): linked from the footer, help and error pages only while the `contact` flag is on.
+  { id: 'contact', place: 'footer', to: '/contact', label: 'Contact us', access: { feature: 'contact' } },
   { id: 'admin', place: 'top', to: '/admin', label: 'Admin', visibleIfAnyIn: 'admin' },
   // Never satisfied until T-029 sets its access: the flag is off by default.
   { id: 'researcher', place: 'left', to: '/researcher', label: 'Research Application', access: { feature: 'researchers', permission: 'authenticated' } },
+  { id: 'equipment', place: 'left', to: '/equipment', label: 'Equipment', access: { feature: 'observers', permission: 'observer' } },
   { id: 'admin.permissions', place: 'admin', to: 'permissions', label: 'Permissions', access: { permission: 'admin' } },
   { id: 'admin.roles', place: 'admin', to: 'roles', label: 'Roles', access: { permission: 'admin' } },
   { id: 'admin.users', place: 'admin', to: 'users', label: 'Users', access: { permission: 'admin' } },
@@ -32,6 +35,7 @@ export const NAV: NavItem[] = [
   { id: 'admin.audit', place: 'admin', to: 'audit', label: 'Audit', access: { permission: 'admin' } },
   { id: 'admin.usage', place: 'admin', to: 'usage', label: 'Usage', access: { permission: 'usage:read' } },
   { id: 'admin.researchers', place: 'admin', to: 'researchers', label: 'Researchers', access: { feature: 'researchers', permission: 'researchers:review' } },
+  { id: 'admin.inbox', place: 'admin', to: 'inbox', label: 'Inbox', access: { feature: 'contact', permission: 'inbox:manage' } },
   // The reviewers' pending count next to the admin link (T-022); same access as the tab.
   { id: 'header.pending', place: 'header', to: '/admin?tab=researchers', label: 'Pending researcher applications', access: { feature: 'researchers', permission: 'researchers:review' } },
   { id: 'profile.researcher', place: 'profile', to: '/researcher', label: 'Researcher status', access: { feature: 'researchers' } },

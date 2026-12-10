@@ -282,7 +282,15 @@ function erasureDeps(): ErasureDeps {
     db: ddb,
     userPoolId: config.userPoolId,
     contactList: config.contactList,
-    tables: { auth: config.authTable, profile: config.profileTable, authz: config.authzTable, applications: config.applicationsTable },
+    tables: {
+      auth: config.authTable,
+      profile: config.profileTable,
+      authz: config.authzTable,
+      applications: config.applicationsTable,
+      equipment: config.equipmentTable,
+      inbox: config.inboxTable,
+      requests: config.requestsTable,
+    },
   };
 }
 

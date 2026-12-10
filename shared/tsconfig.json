@@ -17,5 +17,5 @@
     "noEmit": true,
     "skipLibCheck": true
   },
-  "include": ["*.ts", "equipment/*.ts"]
+  "include": ["*.ts", "equipment/*.ts", "requests/*.ts", "responses/*.ts", "legal/*.ts"]
 }

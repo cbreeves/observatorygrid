@@ -1,0 +1,23 @@
+<p>This article is for administrators, and for anyone given the <code>usage:read</code> permission. It explains the <strong>Usage</strong> tab.</p>
+
+<h2 id="counting">What is counted, and what isn't</h2>
+<p>We <strong>count, we don't track</strong>. The site and API keep daily totals: how many times a page was viewed, how many visits there were, and how often API calls and features were used. Nothing in a total can identify a person: there are no cookies, no stored identifiers and no per-person history. Your own page views as an administrator are not counted.</p>
+
+<h2 id="terms">Terms</h2>
+<ul>
+  <li><strong>Views</strong>: how many times a page was shown, including moving between pages in the app.</li>
+  <li><strong>Visits</strong>: the first page shown after a full page load. We can't count individual visitors without tracking them, so visits are the honest stand-in.</li>
+  <li><strong>Signed-in views</strong>: views where the person was signed in. A yes or no, never who.</li>
+  <li><strong>Referrers</strong>: the website a visit came from, host name only.</li>
+  <li><strong>Calls, 4xx and 5xx</strong> (per API route): 4xx are rejected requests (not allowed, not found, bad input); 5xx are failures on our side.</li>
+  <li><strong>Events</strong>: named things that happened, such as a registration completed.</li>
+</ul>
+
+<h2 id="window">Choosing a period</h2>
+<p>Pick the last 7, 30, 90 or 365 days, or custom dates, and whether to group by day, week or month. Counters are daily, so nothing finer is available. Pages with private addresses are counted under their pattern, such as <code>/blog/:slug</code>.</p>
+
+<h2 id="guide">Treat counts as a guide</h2>
+<p>Anyone can send page-view counts, and bots are filtered only roughly, so the numbers are good for trends, not billing or exact audience size.</p>
+
+<h2 id="lambda">Function metrics</h2>
+<p>The <strong>Lambda execution</strong> section shows how the back end ran (invocations, errors and durations) from the hosting service's own metrics. It covers the same period selection, and contains no personal data.</p>

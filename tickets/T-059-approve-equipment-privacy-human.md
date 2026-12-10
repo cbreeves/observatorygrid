@@ -2,7 +2,7 @@
 id: T-059
 title: Approve the Privacy Policy and Terms additions for equipment and requests (human)
 milestone: M8 Observers and equipment
-status: todo
+status: done
 depends: []
 size: S
 human_input: required
@@ -24,7 +24,7 @@ Design: `docs/design/equipment.md` §8 has the proposed text: two Privacy Policy
 - Changing the feature.
 
 ## Acceptance criteria
-- [ ] The §8 wording is approved (as is, or edited).
+- [X] The §8 wording is approved (as is, or edited).
 
 ## Verify
 ```bash

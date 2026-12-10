@@ -103,6 +103,7 @@ cfn_lint() {
 step prerequisites prerequisites
 step secrets tools/scan-secrets.sh
 step "python venv" tools/bootstrap-venv.sh
+step "shared deps" deps shared
 step "api deps" deps api
 step "api typecheck" npm --prefix api run --silent typecheck
 step "api tests" npm --prefix api test --silent

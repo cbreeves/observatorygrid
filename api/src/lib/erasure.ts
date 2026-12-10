@@ -26,6 +26,12 @@ export interface ErasureDeps {
     authz: string;
     /** ApplicationsTable (researcher applications). */
     applications: string;
+    /** EquipmentTable (observers' equipment, trains, sites and observer profile). */
+    equipment: string;
+    /** RequestsTable (science requests and the commitments to them). */
+    requests: string;
+    /** InboxTable (contact messages, docs/design/contact-inbox.md §5). */
+    inbox: string;
   };
   /** Defaults to `deleted-user-<random UUID>`. */
   newPseudonym?: () => string;
@@ -55,6 +61,9 @@ const SESSIONS_BY_SUB = 'by-sub';
 const AUDIT_BY_ACTOR = 'audit-by-actor';
 const AUDIT_BY_TARGET = 'audit-by-target';
 const APPLICATIONS_BY_ID = 'by-id';
+const REQUESTS_BY_OWNER = 'by-owner';
+const REQUESTS_BY_OBSERVER = 'by-observer';
+const INBOX_BY_SENDER = 'by-sender';
 
 const isNamed = (err: unknown, name: string) => err instanceof Error && err.name === name;
 
@@ -347,6 +356,59 @@ const reviewerDecisions: Eraser = {
   },
 };
 
+/**
+ * Contact messages (docs/design/contact-inbox.md §5): every message the user
+ * sent while signed in (found by senderSub through the by-sender index) is
+ * deleted with its replies, the META item last, so a retry after a failure
+ * part-way still finds the message. Messages sent signed out cannot be linked
+ * to the account and follow retention. Replies the user wrote as an admin to
+ * other people's messages stay; their authorSub becomes the pseudonym (found
+ * from the audit entries, target MSG#<ref>). Runs before the audit
+ * pseudonymization, which it relies on.
+ */
+const inbox: Eraser = {
+  name: 'inbox',
+  async erase({ sub }, deps) {
+    const { db, tables } = deps;
+    const sent = await queryAll(db, {
+      TableName: tables.inbox,
+      IndexName: INBOX_BY_SENDER,
+      KeyConditionExpression: '#s = :sub',
+      ExpressionAttributeNames: { '#s': 'senderSub' },
+      ExpressionAttributeValues: { ':sub': sub },
+    });
+    for (const pk of new Set(sent.map((k) => String(k.pk)))) {
+      if (!pk.startsWith('MSG#')) continue;
+      const items = await queryAll(db, {
+        TableName: tables.inbox,
+        KeyConditionExpression: 'pk = :pk',
+        ExpressionAttributeValues: { ':pk': pk },
+        ProjectionExpression: 'pk, sk',
+        ConsistentRead: true,
+      });
+      items.sort((a, b) => Number(a.sk === 'META') - Number(b.sk === 'META'));
+      for (const item of items) {
+        await db.send(new DeleteCommand({ TableName: tables.inbox, Key: { pk: item.pk, sk: item.sk } }));
+      }
+    }
+
+    const pseudonym = lazyPseudonym(sub, deps);
+    for (const target of await targetsActedOnBy(sub, deps)) {
+      if (!target.startsWith('MSG#')) continue;
+      // Gone (sender erased, or retention) means nothing to rewrite.
+      const replies = await queryAll(db, {
+        TableName: tables.inbox,
+        KeyConditionExpression: 'pk = :pk AND begins_with(sk, :r)',
+        ExpressionAttributeValues: { ':pk': target, ':r': 'REPLY#' },
+        ConsistentRead: true,
+      });
+      for (const r of replies) {
+        if (r.authorSub === sub) await rewriteAttribute(db, tables.inbox, r, 'authorSub', sub, await pseudonym());
+      }
+    }
+  },
+};
+
 /** Marketing contact. Runs while the email is still known (the profile goes next). */
 const emailContact: Eraser = {
   name: 'email-contact',
@@ -385,6 +447,77 @@ const researcherApplications: Eraser = {
     });
     for (const item of items) {
       await db.send(new DeleteCommand({ TableName: tables.applications, Key: { pk: item.pk, sk: item.sk } }));
+    }
+  },
+};
+
+/**
+ * Observers' equipment (docs/design/equipment.md §6): the whole USER#<sub>
+ * partition, i.e. inventory items, imaging trains, sites (with their encrypted
+ * locations) and the observer profile.
+ */
+const equipment: Eraser = {
+  name: 'equipment',
+  async erase({ sub }, { db, tables }) {
+    const items = await queryAll(db, {
+      TableName: tables.equipment,
+      KeyConditionExpression: 'pk = :pk',
+      ExpressionAttributeValues: { ':pk': `USER#${sub}` },
+      ProjectionExpression: 'pk, sk',
+      ConsistentRead: true,
+    });
+    for (const item of items) {
+      await db.send(new DeleteCommand({ TableName: tables.equipment, Key: { pk: item.pk, sk: item.sk } }));
+    }
+  },
+};
+
+/**
+ * Science requests the user wrote as a researcher (docs/design/science-requests.md §8): each request, found
+ * through the by-owner index, is deleted with everything under its REQ#<id> key, i.e. the commitments observers
+ * made to it. The META item goes last, so a retry after a failure part-way still finds the request.
+ */
+const researcherRequests: Eraser = {
+  name: 'requests',
+  async erase({ sub }, { db, tables }) {
+    const owned = await queryAll(db, {
+      TableName: tables.requests,
+      IndexName: REQUESTS_BY_OWNER,
+      KeyConditionExpression: '#o = :sub',
+      ExpressionAttributeNames: { '#o': 'ownerSub' },
+      ExpressionAttributeValues: { ':sub': sub },
+    });
+    for (const request of owned) {
+      if (request.ownerSub !== sub || typeof request.pk !== 'string' || !request.pk.startsWith('REQ#')) continue;
+      const items = await queryAll(db, {
+        TableName: tables.requests,
+        KeyConditionExpression: 'pk = :pk',
+        ExpressionAttributeValues: { ':pk': request.pk },
+        ProjectionExpression: 'pk, sk',
+        ConsistentRead: true,
+      });
+      items.sort((a, b) => Number(a.sk === 'META') - Number(b.sk === 'META'));
+      for (const item of items) {
+        await db.send(new DeleteCommand({ TableName: tables.requests, Key: { pk: item.pk, sk: item.sk } }));
+      }
+    }
+  },
+};
+
+/** Commitments the user made as an observer to other people's requests (§8), found through the by-observer index. */
+const observerCommitments: Eraser = {
+  name: 'commitments',
+  async erase({ sub }, { db, tables }) {
+    const commitments = await queryAll(db, {
+      TableName: tables.requests,
+      IndexName: REQUESTS_BY_OBSERVER,
+      KeyConditionExpression: '#o = :sub',
+      ExpressionAttributeNames: { '#o': 'observerSub' },
+      ExpressionAttributeValues: { ':sub': sub },
+    });
+    for (const c of commitments) {
+      if (c.observerSub !== sub || typeof c.sk !== 'string' || !c.sk.startsWith('COMMIT#')) continue;
+      await db.send(new DeleteCommand({ TableName: tables.requests, Key: { pk: c.pk, sk: c.sk } }));
     }
   },
 };
@@ -436,10 +569,14 @@ export const ERASERS: readonly Eraser[] = Object.freeze([
   authzUser,
   authzMetadata,
   reviewerDecisions,
+  inbox,
   auditPseudonyms,
   emailContact,
   profile,
   researcherApplications,
+  equipment,
+  researcherRequests,
+  observerCommitments,
   cognitoUser,
   sessions,
 ]);

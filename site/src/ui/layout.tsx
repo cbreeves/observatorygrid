@@ -40,7 +40,7 @@ export function PageHeader({ title, description, actions }: { title: ReactNode; 
   return (
     <header className="page-header">
       <div className="page-header-text">
-        <h1>{title}</h1>
+        <h1 tabIndex={-1}>{title}</h1>
         {description && <p>{description}</p>}
       </div>
       <div className="cluster gap-2">
@@ -48,5 +48,14 @@ export function PageHeader({ title, description, actions }: { title: ReactNode; 
         <HelpLink />
       </div>
     </header>
+  );
+}
+
+/** The page's main region: the target of the skip link and of route-change focus (it has the id `main`). */
+export function Main({ className, children }: { className?: string; children?: ReactNode }) {
+  return (
+    <main id="main" tabIndex={-1} className={className}>
+      {children}
+    </main>
   );
 }

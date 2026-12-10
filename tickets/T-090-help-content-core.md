@@ -2,7 +2,7 @@
 id: T-090
 title: Help content and tips: getting started, your data and privacy, becoming a researcher
 milestone: M12 Help and keyboard
-status: todo
+status: done
 depends: [T-088]
 size: M
 model: sonnet
@@ -26,9 +26,9 @@ Design: `docs/design/help.md` §3, §4. Facts must match the app and the publish
 - Admin articles (T-091); feature articles (T-093–T-097).
 
 ## Acceptance criteria
-- [ ] Scope 1–4.
-- [ ] `npm --prefix site run lint:css` passes.
-- [ ] `tools/ci.sh` passes.
+- [x] Scope 1–4.
+- [x] `npm --prefix site run lint:css` passes.
+- [x] `tools/ci.sh` passes.
 
 ## Verify
 ```bash
@@ -38,6 +38,11 @@ tools/ci.sh
 ```
 
 ## Follow-ups
--
+- Help content states there is no self-service recovery for a lost authenticator app (email the privacy contact); a recovery feature would need its own ticket and an article update.
+- `/terms` and `/privacy` pages use a plain `h1`, so they have no Help link; moving them to `PageHeader` would give them one.
 
 ## Progress log
+
+- 2026-12-09: Added four articles (`getting-started`, `securing-your-account`, `your-data-and-privacy`, `becoming-a-researcher`, the last behind the `researchers` feature) in `site/src/help/articles/`, registered with routes `/register`, `/signin`, `/profile` (two articles; the first opens) and `/researcher`. Added 17 glossary entries and `tip` props on Register, Sign-in, Profile, MFA, Delete account and the researcher application (`FieldGroup` gained `tip`). Register and Sign-in now use `PageHeader` and Profile shows `HelpLink`, so each page has its Help link. New `site/src/help/content.test.tsx`: routes have articles, glossary definitions ≤ 200 characters with existing articles/anchors, every `tip`/`term` key used in source exists, article links resolve, each article has no axe violations. Tab-order expectations in `pages/keyboard.test.tsx` and `researcher/keyboard.test.tsx` now include the ⓘ buttons (tip before its control).
+- Deviation: `help/index.ts` added to the `ALLOWED` list in `features/access.test.tsx`: the article registry declares each article's `access` feature by name (design `help.md` §4), enforced by `canSee()`; not a visibility check of its own.
+- Verification: `npm --prefix site test` 230 passed; `npm --prefix site run lint:css` clean; `tools/ci.sh` CI OK.

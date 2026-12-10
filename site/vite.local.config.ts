@@ -12,6 +12,7 @@ import { resolve } from 'node:path';
 import { defineConfig, searchForWorkspaceRoot } from 'vite';
 import react from '@vitejs/plugin-react';
 
+const { version } = JSON.parse(readFileSync(resolve(__dirname, 'package.json'), 'utf8')) as { version: string };
 const csp = resolve(__dirname, '../local-infra/.generated/csp.json');
 if (!existsSync(csp)) throw new Error('local-infra/.generated/csp.json is missing: run local-infra/generate.py (up.sh does).');
 const headers: Record<string, string> = JSON.parse(readFileSync(csp, 'utf8')).headers;
@@ -32,6 +33,7 @@ const serve = {
 };
 
 export default defineConfig({
+  define: { __APP_VERSION__: JSON.stringify(version) },
   plugins: [react()],
   build: { outDir: resolve(__dirname, '../build/local-site'), emptyOutDir: true },
   server: serve,

@@ -3,9 +3,10 @@
 // metrics from CloudWatch. Selections live in the URL query so a view can be bookmarked.
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useAuth } from '../auth/AuthContext';
-import { Group, Stack, Toolbar } from '../ui';
+import { Group, Stack, Tip, Toolbar } from '../ui';
 import { ErrorNote, errorText } from './shared';
 import Chart, { type SeriesSpec } from './usage/Chart';
+import SeriesTable from './usage/SeriesTable';
 import { label as periodLabel, PERIODS } from './usage/metricWindow';
 import {
   afterWindowChange, browserZone, COUNTER_BUCKETS, COUNTER_PRESETS, counterRange, fromLocalInput, LAMBDA_PRESETS,
@@ -172,7 +173,10 @@ function CountersSection({ sel, onChange, tick }: { sel: CounterSel; onChange(ne
           {data.series.length === 0 || data.totals.views + data.totals.visits === 0 ? (
             <p className="muted">No page views in this window.</p>
           ) : (
-            <Chart title="Page views and visits" xLabel="Date (UTC)" yLabel="Count per bucket" data={chart} series={COUNTER_SERIES} utc />
+            <>
+              <Chart title="Page views and visits" xLabel="Date (UTC)" yLabel="Count per bucket" data={chart} series={COUNTER_SERIES} utc />
+              <SeriesTable title="Page views and visits" xLabel="Date (UTC)" data={chart} columns={COUNTER_SERIES.map((c) => c.label)} utc />
+            </>
           )}
           <p>
             Window totals: <strong>{data.totals.views.toLocaleString()}</strong> page views, <strong>{data.totals.visits.toLocaleString()}</strong> visits,{' '}
@@ -195,9 +199,9 @@ function CounterTables({ data }: { data: CounterResponse }) {
         <thead>
           <tr>
             <th>Page</th>
-            <th className="num">Views</th>
-            <th className="num">Visits</th>
-            <th className="num">Signed-in views</th>
+            <th className="num">Views <Tip term="usage-views" /></th>
+            <th className="num">Visits <Tip term="usage-visits" /></th>
+            <th className="num">Signed-in views <Tip term="usage-signed-in" /></th>
           </tr>
         </thead>
         <tbody>
@@ -268,7 +272,7 @@ function CounterTables({ data }: { data: CounterResponse }) {
           <tr>
             <th>Route</th>
             <th className="num">Calls</th>
-            <th className="num">4xx</th>
+            <th className="num">4xx <Tip term="usage-4xx" /></th>
             <th className="num">5xx</th>
           </tr>
         </thead>
@@ -461,11 +465,13 @@ function FunctionCharts({ res, f, zone }: { res: LambdaResponse; f: LambdaRespon
   const errors = sum(s.errors);
   return (
     <div className="usage-function">
-      <h4>
+      <h3>
         <code>{f.label}</code>: {calls.toLocaleString()} invocations, {errors.toLocaleString()} errors
-      </h4>
+      </h3>
       <Chart title={`${f.label}: invocations and errors`} xLabel={xLabel} yLabel={`Invocations per ${periodLabel(res.period)}`} data={invocations} series={INVOCATION_SERIES} />
+      <SeriesTable title={`${f.label}: invocations and errors`} xLabel={xLabel} data={invocations} columns={INVOCATION_SERIES.map((c) => c.label)} zone={zone} />
       <Chart title={`${f.label}: execution time`} xLabel={xLabel} yLabel="Execution time (ms)" data={durations} series={DURATION_SERIES} />
+      <SeriesTable title={`${f.label}: execution time`} xLabel={xLabel} data={durations} columns={DURATION_SERIES.map((c) => `${c.label} (ms)`)} zone={zone} />
     </div>
   );
 }

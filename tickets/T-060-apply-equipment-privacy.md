@@ -2,7 +2,7 @@
 id: T-060
 title: Add the equipment and request rows to the Privacy Policy, and the requests section to the Terms
 milestone: M8 Observers and equipment
-status: todo
+status: done
 depends: [T-059]
 size: S
 model: sonnet
@@ -25,8 +25,8 @@ The approved wording is in `docs/design/equipment.md` §8 (T-059). The Privacy p
 - Any other policy text.
 
 ## Acceptance criteria
-- [ ] The row and date are on the Privacy page, with tests.
-- [ ] `tools/ci.sh` passes.
+- [x] The row and date are on the Privacy page, with tests.
+- [x] `tools/ci.sh` passes.
 
 ## Verify
 ```bash
@@ -38,3 +38,5 @@ tools/ci.sh
 -
 
 ## Progress log
+
+- 2026-12-09: Added the "Equipment and observing sites" and "Request commitments" rows (§8 text verbatim) to "What we collect" in `Privacy.tsx`, and the "Science requests and your data" section to `Terms.tsx` as section 11 (Changes and Contact became 12 and 13; no cross-references pointed at them; the survival clause cites 5, 8, 9, 10, unaffected). `LEGAL.effective` (shared by both pages; Terms has no date of its own) is already 2026-12-09, the date this ticket ran, so no value change was needed. No existing test pinned the old date; new `site/src/legal/EquipmentPolicy.test.tsx` checks the rows, the section and that both pages show the date. Verify: `npm --prefix site test` 258 passed; `tools/ci.sh` CI OK. Deviation: none.

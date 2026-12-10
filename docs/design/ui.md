@@ -122,3 +122,18 @@ site/src/styles/
 ## Help and keyboard
 
 Tips (`Tip`, glossary), the help panel and center, and the keyboard and focus rules are designed in `docs/design/help.md` (§3–§5); T-087 copies the keyboard rules into this document.
+
+## Keyboard and focus
+
+1. Tab order follows reading order (DOM order = visual order); **no positive `tabIndex`**; nothing focusable is invisible.
+2. A **skip link** ("Skip to main content") is the first focusable element.
+3. On route change, focus moves to the page's `h1` (`tabIndex={-1}`), and the title updates.
+4. **Dialogs** trap focus, start on the first field (or the safest button for destructive ones), close with Escape, and return focus to their opener. The help panel isn't modal but returns focus the same way.
+5. **Tabs** (Admin, Equipment): one tab stop for the tab list; arrow keys, Home and End move between tabs (roving `tabIndex`); the panel follows in order.
+6. Tables with row actions: actions follow their row; a toolbar comes before the table.
+7. Every interactive element shows a visible focus ring (`:focus-visible`, a token colour, ≥ 2px), never removed.
+8. Forms: Enter submits only from single-line fields; errors on submit move focus to the first invalid field, and an error summary at the top links to each.
+
+**Tests:** a helper `expectTabOrder(container, [names…])` (user-event `tab()`), and `expectNoAxeViolations(container)` run on every screen's main states. Each screen ticket asserts its order.
+
+**Where it lives (T-087):** `SkipLink` and `RouteFocus` (`site/src/components/RouteFocus.tsx`; every page's `<main>` is `Main` from `site/src/ui`, id `main`), `Dialog` and `Tabs` in `site/src/ui` (`ConfirmDialog` and the Admin tabs use them), the ring tokens `--focus-color|width|offset` with one `:focus-visible` rule in `base.css`, and test helpers in `site/src/test/helpers.ts`. Stylelint rejects `outline: none` / `0`.

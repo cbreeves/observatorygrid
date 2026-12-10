@@ -6,7 +6,7 @@ import { ApiError, apiFetch } from '../auth/api';
 import CommsNotice from '../components/CommsNotice';
 import LegalNotice from '../components/LegalNotice';
 import SocialButtons from '../components/SocialButtons';
-import { Field, Group, Stack } from '../ui';
+import { ErrorNote, Field, Group, PageHeader, Stack } from '../ui';
 
 type Step = 'details' | 'confirm';
 
@@ -75,23 +75,23 @@ export default function Register() {
 
   return (
     <div className="page auth-page">
-      <h1>Create your account</h1>
+      <PageHeader title="Create your account" />
 
       {step === 'details' ? (
         <Stack gap={4}>
           <SocialButtons />
           <form onSubmit={submitDetails} noValidate={false}>
             <Group actions={<button className="button" type="submit" disabled={busy}>{busy ? 'Creating account…' : 'Create account'}</button>}>
-              <Field id="register-given-name" label="First name">
+              <Field id="register-given-name" label="First name" tip="your-name">
                 <input required maxLength={100} autoComplete="given-name" value={form.givenName} onChange={update('givenName')} />
               </Field>
               <Field id="register-family-name" label="Last name">
                 <input required maxLength={100} autoComplete="family-name" value={form.familyName} onChange={update('familyName')} />
               </Field>
-              <Field id="register-email" label="Email">
+              <Field id="register-email" label="Email" tip="account-email">
                 <input required type="email" maxLength={254} autoComplete="email" value={form.email} onChange={update('email')} />
               </Field>
-              <Field id="register-password" label="Password" hint="At least 12 characters, with upper- and lowercase letters and a number.">
+              <Field id="register-password" label="Password" tip="password-rules" hint="At least 12 characters, with upper- and lowercase letters and a number.">
                 <input
                   required
                   type="password"
@@ -102,7 +102,7 @@ export default function Register() {
                   onChange={update('password')}
                 />
               </Field>
-              {error && <p className="error" role="alert">{error}</p>}
+              {error && <ErrorNote>{error}</ErrorNote>}
             </Group>
           </form>
         </Stack>
@@ -119,10 +119,10 @@ export default function Register() {
             <p>
               We sent a verification code to {destination ?? form.email}. Enter it below to finish registering.
             </p>
-            <Field id="register-code" label="Verification code">
+            <Field id="register-code" label="Verification code" tip="verification-code">
               <input required inputMode="numeric" autoComplete="one-time-code" maxLength={16} value={code} onChange={(e) => setCode(e.target.value)} />
             </Field>
-            {error && <p className="error" role="alert">{error}</p>}
+            {error && <ErrorNote>{error}</ErrorNote>}
             {info && <p className="info" role="status">{info}</p>}
           </Group>
         </form>

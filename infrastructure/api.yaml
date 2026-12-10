@@ -44,6 +44,29 @@ Parameters:
       Version id of the Researcher Privacy Notice in effect (the version in
       site/src/legal/researcherNotice.ts). Applications that accepted another
       version are refused (docs/design/researcher-applications.md section 9).
+  InboxNotifyAddress:
+    Type: String
+    Default: ''
+    AllowedPattern: '^$|^[^\s@]+@[^\s@]+\.[^\s@]+$'
+    Description: >-
+      Operations address that is emailed (topic and link only, at most every 10
+      minutes) when a contact message arrives (docs/design/contact-inbox.md
+      section 4). Empty: no notifications.
+  InboxReplyTo:
+    Type: String
+    Default: ''
+    AllowedPattern: '^$|^[^\s@]+@[^\s@]+\.[^\s@]+$'
+    Description: >-
+      Reply-To address of contact acknowledgements and of admin replies; senders'
+      answers arrive there (section 2, decision 3). Empty: admin replies are
+      refused.
+  InboxIssueRepository:
+    Type: String
+    Default: cbreeves/observatorygrid
+    AllowedPattern: '^[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9._-]{1,100}$'
+    Description: >-
+      The public GitHub repository (owner/name) whose issue URLs the Inbox
+      accepts on a message (section 2, decision 2).
 
 Resources:
   # ---------------------------------------------------------------- KMS keys
@@ -54,9 +77,11 @@ Resources:
     UpdateReplacePolicy: Retain
     Metadata:
       com.aws.cloudformation.Context:
-        why: Encrypts the profile, auth, authz and applications tables at rest and the refresh tokens stored in sessions.
+        why: >-
+          Encrypts the profile, auth, authz, applications, equipment, inbox and requests tables at rest, the
+          refresh tokens stored in sessions, and observers' site locations (docs/design/equipment.md §6).
         must:
-          - Outlive ProfileTable, AuthzTable and ApplicationsTable, which are retained and unreadable without this key.
+          - Outlive ProfileTable, AuthzTable, ApplicationsTable, EquipmentTable, InboxTable and RequestsTable, which are retained and unreadable without this key.
     Properties:
       Description: ObservatoryGrid API data (DynamoDB tables and stored refresh tokens)
       EnableKeyRotation: true
@@ -339,6 +364,194 @@ Resources:
         RecoveryPeriodInDays: 30
       DeletionProtectionEnabled: true
 
+  InboxTable:
+    Type: AWS::DynamoDB::Table
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: >-
+          Contact messages and the admin Inbox (docs/design/contact-inbox.md §5;
+          layout in api/src/lib/inbox.ts): MSG#<ref> items (the message, admin
+          replies), rate counters per account and per HMAC of the source IP,
+          the daily HMAC salt, and the notification debounce. Private: only
+          InboxFunction reads it; the auth function may delete a user's
+          messages and rewrite a deleted admin's authorSub on replies.
+        must:
+          - Keep the key schema; changing it replaces the table.
+          - Never store an IP address; rate counters and salts expire (ttl) within 48 hours.
+          - Keep senderSub and the by-sender index, through which account erasure finds a user's messages.
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: pk
+          AttributeType: S
+        - AttributeName: sk
+          AttributeType: S
+        - AttributeName: status
+          AttributeType: S
+        - AttributeName: createdAt
+          AttributeType: S
+        - AttributeName: senderSub
+          AttributeType: S
+      KeySchema:
+        - AttributeName: pk
+          KeyType: HASH
+        - AttributeName: sk
+          KeyType: RANGE
+      GlobalSecondaryIndexes:
+        # The Inbox list, newest first per status. Sparse: only messages carry status.
+        - IndexName: by-status
+          KeySchema:
+            - AttributeName: status
+              KeyType: HASH
+            - AttributeName: createdAt
+              KeyType: RANGE
+          Projection:
+            ProjectionType: INCLUDE
+            NonKeyAttributes: [id, topic, subject, senderKind, priority]
+        # Account erasure: the messages a user sent signed in. Sparse.
+        - IndexName: by-sender
+          KeySchema:
+            - AttributeName: senderSub
+              KeyType: HASH
+            - AttributeName: createdAt
+              KeyType: RANGE
+          Projection:
+            ProjectionType: KEYS_ONLY
+      # Retention (§5): closed messages a year after closing, spam after 30
+      # days; rate counters and salts after 48 hours.
+      TimeToLiveSpecification:
+        AttributeName: ttl
+        Enabled: true
+      SSESpecification:
+        SSEEnabled: true
+        SSEType: KMS
+        KMSMasterKeyId: !Ref DataKey
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+        # The privacy policy promises deleted accounts leave backups within 30 days.
+        RecoveryPeriodInDays: 30
+      DeletionProtectionEnabled: true
+
+  EquipmentTable:
+    Type: AWS::DynamoDB::Table
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: >-
+          Observers' equipment (docs/design/equipment.md §7): under pk USER#<sub>,
+          inventory items (ITEM#<id>), imaging trains with their capability
+          summaries (TRAIN#<id>), sites (SITE#<id>, the exact location only as
+          KMS ciphertext) and the observer profile with the partition revision
+          (PROFILE). One Query loads an observer's everything.
+        must:
+          - Keep the key schema; changing it replaces the table.
+          - Hold nothing outside USER#<sub> items, so account erasure (a Query and DeleteItem per item) removes all of a user's data.
+          - Never hold a site location in the clear (EquipmentRole's SiteLocations statement).
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: pk
+          AttributeType: S
+        - AttributeName: sk
+          AttributeType: S
+      KeySchema:
+        - AttributeName: pk
+          KeyType: HASH
+        - AttributeName: sk
+          KeyType: RANGE
+      SSESpecification:
+        SSEEnabled: true
+        SSEType: KMS
+        KMSMasterKeyId: !Ref DataKey
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+        # The privacy policy promises deleted accounts leave backups within 30 days.
+        RecoveryPeriodInDays: 30
+      DeletionProtectionEnabled: true
+
+  RequestsTable:
+    Type: AWS::DynamoDB::Table
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: >-
+          Science requests (docs/design/science-requests.md §9): under pk
+          REQ#<id>, the request (META: owner, status, the request, timestamps,
+          moderation) and the commitments observers made to it
+          (COMMIT#<observerSub>, T-064). by-status lists published requests
+          for search and the expiry sweep; by-owner a researcher's requests;
+          by-observer an observer's commitments.
+        must:
+          - Keep the key schema and indexes; changing the key schema replaces the table.
+          - Hold nothing outside REQ#<id> items, so account erasure (by-owner, by-observer, then a Query and DeleteItem per item) removes all of a user's data.
+          - Never hold an exact site location (commitments keep it rounded to 1°).
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: pk
+          AttributeType: S
+        - AttributeName: sk
+          AttributeType: S
+        - AttributeName: status
+          AttributeType: S
+        - AttributeName: publishedAt
+          AttributeType: S
+        - AttributeName: ownerSub
+          AttributeType: S
+        - AttributeName: updatedAt
+          AttributeType: S
+        - AttributeName: observerSub
+          AttributeType: S
+        - AttributeName: committedAt
+          AttributeType: S
+      KeySchema:
+        - AttributeName: pk
+          KeyType: HASH
+        - AttributeName: sk
+          KeyType: RANGE
+      GlobalSecondaryIndexes:
+        # Requests by status, newest publication last: search (published) and the
+        # expiry sweep. Sparse: only requests that have been published carry publishedAt.
+        - IndexName: by-status
+          KeySchema:
+            - AttributeName: status
+              KeyType: HASH
+            - AttributeName: publishedAt
+              KeyType: RANGE
+          Projection:
+            ProjectionType: ALL
+        # A researcher's requests ("My requests"). Sparse: only META items carry ownerSub.
+        - IndexName: by-owner
+          KeySchema:
+            - AttributeName: ownerSub
+              KeyType: HASH
+            - AttributeName: updatedAt
+              KeyType: RANGE
+          Projection:
+            ProjectionType: ALL
+        # An observer's commitments ("My commitments"). Sparse: only commitments carry observerSub.
+        - IndexName: by-observer
+          KeySchema:
+            - AttributeName: observerSub
+              KeyType: HASH
+            - AttributeName: committedAt
+              KeyType: RANGE
+          Projection:
+            ProjectionType: ALL
+      SSESpecification:
+        SSEEnabled: true
+        SSEType: KMS
+        KMSMasterKeyId: !Ref DataKey
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+        # The privacy policy promises deleted accounts leave backups within 30 days.
+        RecoveryPeriodInDays: 30
+      DeletionProtectionEnabled: true
+
   # ---------------------------------------------------------------- Logs
 
   AuthLogGroup:
@@ -381,6 +594,24 @@ Resources:
     Type: AWS::Logs::LogGroup
     Properties:
       LogGroupName: /observatorygrid/api/researcher
+      RetentionInDays: !Ref LogRetentionDays
+
+  InboxLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: /observatorygrid/api/inbox
+      RetentionInDays: !Ref LogRetentionDays
+
+  EquipmentLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: /observatorygrid/api/equipment
+      RetentionInDays: !Ref LogRetentionDays
+
+  RequestsLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: /observatorygrid/api/requests
       RetentionInDays: !Ref LogRetentionDays
 
   AccessLogGroup:
@@ -539,6 +770,61 @@ Resources:
                   # ForAllValues is true when the key is absent; Null requires it present.
                   'Null':
                     dynamodb:Attributes: 'false'
+              # Contact messages (docs/design/contact-inbox.md §5): the messages
+              # a user sent signed in, found through the by-sender index, are
+              # deleted with their replies...
+              - Sid: ErasureInboxMessages
+                Effect: Allow
+                Action: [dynamodb:Query, dynamodb:DeleteItem]
+                Resource: !GetAtt InboxTable.Arn
+                Condition:
+                  ForAllValues:StringLike:
+                    dynamodb:LeadingKeys: ['MSG#*']
+              - Sid: ErasureInboxBySender
+                Effect: Allow
+                Action: dynamodb:Query
+                Resource: !Sub ${InboxTable.Arn}/index/by-sender
+              # ...and a deleted admin's authorSub on replies to other people's
+              # messages is rewritten (PartiQL UPDATE: never creates an item).
+              - Sid: ErasureInboxReplyRewrite
+                Effect: Allow
+                Action: dynamodb:PartiQLUpdate
+                Resource: !GetAtt InboxTable.Arn
+                Condition:
+                  ForAllValues:StringLike:
+                    dynamodb:LeadingKeys: ['MSG#*']
+                  ForAllValues:StringEquals:
+                    dynamodb:Attributes: [pk, sk, authorSub]
+                  # ForAllValues is true when the key is absent; Null requires it present.
+                  'Null':
+                    dynamodb:Attributes: 'false'
+              # Observers' equipment (docs/design/equipment.md §6): every item of
+              # the user's partition is deleted. No KMS rights for site locations:
+              # deleting the ciphertext needs none.
+              - Sid: ErasureEquipment
+                Effect: Allow
+                Action: [dynamodb:Query, dynamodb:DeleteItem]
+                Resource: !GetAtt EquipmentTable.Arn
+                Condition:
+                  ForAllValues:StringLike:
+                    dynamodb:LeadingKeys: ['USER#*']
+              # Science requests (docs/design/science-requests.md §8): a researcher's
+              # requests (by-owner) and an observer's commitments (by-observer) are
+              # found through the indexes...
+              - Sid: ErasureRequestIndexes
+                Effect: Allow
+                Action: dynamodb:Query
+                Resource:
+                  - !Sub ${RequestsTable.Arn}/index/by-owner
+                  - !Sub ${RequestsTable.Arn}/index/by-observer
+              # ...and deleted, each request with the commitments under it.
+              - Sid: ErasureRequests
+                Effect: Allow
+                Action: [dynamodb:Query, dynamodb:DeleteItem]
+                Resource: !GetAtt RequestsTable.Arn
+                Condition:
+                  ForAllValues:StringLike:
+                    dynamodb:LeadingKeys: ['REQ#*']
               - Sid: UnsubscribeOnDeletion
                 Effect: Allow
                 Action: ses:DeleteContact
@@ -806,6 +1092,264 @@ Resources:
                   StringEquals:
                     kms:ViaService: !Sub dynamodb.${AWS::Region}.amazonaws.com
 
+  InboxRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: { Service: lambda.amazonaws.com }
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals:
+                aws:SourceAccount: !Ref AWS::AccountId
+      Policies:
+        - PolicyName: inbox
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Sid: Logs
+                Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                Resource: !Sub ${InboxLogGroup.Arn}:*
+              # Messages, replies, rate counters, the daily salt and the
+              # notification debounce (docs/design/contact-inbox.md §5). No
+              # DeleteItem: messages leave by retention (TTL) or account erasure.
+              - Sid: Inbox
+                Effect: Allow
+                Action:
+                  - dynamodb:GetItem
+                  - dynamodb:Query
+                  - dynamodb:PutItem
+                  - dynamodb:UpdateItem
+                Resource: !GetAtt InboxTable.Arn
+              - Sid: InboxList
+                Effect: Allow
+                Action: dynamodb:Query
+                Resource: !Sub ${InboxTable.Arn}/index/by-status
+              # Feature flags for the public POST /api/contact (docs/design/feature-flags.md §4):
+              # AuthzStore's cache reads only CONFIG/VERSION and the declared
+              # FLAG#<name> items, by key. No other AuthzTable item, no index.
+              - Sid: ReadFeatureFlags
+                Effect: Allow
+                Action: dynamodb:GetItem
+                Resource: !GetAtt AuthzTable.Arn
+                Condition:
+                  ForAllValues:StringLike:
+                    dynamodb:LeadingKeys: [CONFIG, 'FLAG#*']
+              # The audit entry put with every admin change, in the same
+              # transaction (authorization.md §5). Only AUDIT# items, only these
+              # attributes: this function can never write authorization data.
+              - Sid: AuthzAuditEntries
+                Effect: Allow
+                Action: dynamodb:PutItem
+                Resource: !GetAtt AuthzTable.Arn
+                Condition:
+                  ForAllValues:StringLike:
+                    dynamodb:LeadingKeys: ['AUDIT#*']
+                  ForAllValues:StringEquals:
+                    dynamodb:Attributes: [pk, sk, at, actorSub, action, target, targetSub, before, after]
+                  # ForAllValues is true when the key is absent; Null requires it present.
+                  'Null':
+                    dynamodb:Attributes: 'false'
+              # Acknowledgements, notifications and replies (§2 decision 3):
+              # only the domain identity and the shared configuration set.
+              - Sid: InboxEmail
+                Effect: Allow
+                Action: ses:SendEmail
+                Resource:
+                  - !ImportValue observatorygrid-email-identity-arn
+                  - !Sub
+                    - arn:${AWS::Partition}:ses:${AWS::Region}:${AWS::AccountId}:configuration-set/${Set}
+                    - Set: !ImportValue observatorygrid-email-configuration-set
+              - Sid: UsageCounters
+                Effect: Allow
+                Action: dynamodb:UpdateItem
+                Resource: !GetAtt UsageTable.Arn
+              - Sid: TableEncryptionViaDynamoDB
+                Effect: Allow
+                # The tables use the data key; DynamoDB uses it on the caller's behalf.
+                Action: [kms:Decrypt, kms:Encrypt, kms:GenerateDataKey, kms:DescribeKey]
+                Resource: !GetAtt DataKey.Arn
+                Condition:
+                  StringEquals:
+                    kms:ViaService: !Sub dynamodb.${AWS::Region}.amazonaws.com
+
+  EquipmentRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: { Service: lambda.amazonaws.com }
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals:
+                aws:SourceAccount: !Ref AWS::AccountId
+      Policies:
+        - PolicyName: equipment
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Sid: Logs
+                Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                Resource: !Sub ${EquipmentLogGroup.Arn}:*
+              # Observers' equipment (docs/design/equipment.md §7): USER#<sub>
+              # partitions only; the sub comes from the authorizer, in code. Query
+              # loads a partition; writes are one TransactWriteItems (Put, Update
+              # of the PROFILE revision, Delete). No Scan, no index.
+              - Sid: Equipment
+                Effect: Allow
+                Action:
+                  - dynamodb:Query
+                  - dynamodb:PutItem
+                  - dynamodb:UpdateItem
+                  - dynamodb:DeleteItem
+                Resource: !GetAtt EquipmentTable.Arn
+                Condition:
+                  ForAllValues:StringLike:
+                    dynamodb:LeadingKeys: ['USER#*']
+              - Sid: UsageCounters
+                Effect: Allow
+                Action: dynamodb:UpdateItem
+                Resource: !GetAtt UsageTable.Arn
+              - Sid: TableEncryptionViaDynamoDB
+                Effect: Allow
+                # The tables use the data key; DynamoDB uses it on the caller's behalf.
+                Action: [kms:Decrypt, kms:Encrypt, kms:GenerateDataKey, kms:DescribeKey]
+                Resource: !GetAtt DataKey.Arn
+                Condition:
+                  StringEquals:
+                    kms:ViaService: !Sub dynamodb.${AWS::Region}.amazonaws.com
+              # Exact site locations (§6): encrypted and decrypted with the data key
+              # only under the context { purpose: site-location, sub }, and no other
+              # context keys, so this cannot open refresh tokens.
+              - Sid: SiteLocations
+                Effect: Allow
+                Action: [kms:Encrypt, kms:Decrypt]
+                Resource: !GetAtt DataKey.Arn
+                Condition:
+                  StringEquals:
+                    kms:EncryptionContext:purpose: site-location
+                  ForAllValues:StringEquals:
+                    kms:EncryptionContextKeys: [purpose, sub]
+                  # ForAllValues is true when the key is absent; Null requires it present.
+                  'Null':
+                    kms:EncryptionContextKeys: 'false'
+
+  RequestsRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: { Service: lambda.amazonaws.com }
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals:
+                aws:SourceAccount: !Ref AWS::AccountId
+      Policies:
+        - PolicyName: requests
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Sid: Logs
+                Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                Resource: !Sub ${RequestsLogGroup.Arn}:*
+              # Science requests (docs/design/science-requests.md §9): REQ#<id> items
+              # only (the request and its commitments). The owner is checked in code.
+              # No Scan, no batch writes.
+              - Sid: Requests
+                Effect: Allow
+                Action:
+                  - dynamodb:GetItem
+                  - dynamodb:Query
+                  - dynamodb:PutItem
+                  - dynamodb:UpdateItem
+                  - dynamodb:DeleteItem
+                Resource: !GetAtt RequestsTable.Arn
+                Condition:
+                  ForAllValues:StringLike:
+                    dynamodb:LeadingKeys: ['REQ#*']
+              # Its own indexes, read-only: published requests (search, expiry), a
+              # researcher's requests, an observer's commitments (T-064).
+              - Sid: RequestIndexes
+                Effect: Allow
+                Action: dynamodb:Query
+                Resource:
+                  - !Sub ${RequestsTable.Arn}/index/by-status
+                  - !Sub ${RequestsTable.Arn}/index/by-owner
+                  - !Sub ${RequestsTable.Arn}/index/by-observer
+              # Search and commitments (T-064) evaluate the caller's own trains and
+              # sites: read-only, one USER#<sub> partition at a time (the sub comes
+              # from the authorizer, in code). No index, no writes.
+              - Sid: EquipmentRead
+                Effect: Allow
+                Action: dynamodb:Query
+                Resource: !GetAtt EquipmentTable.Arn
+                Condition:
+                  ForAllValues:StringLike:
+                    dynamodb:LeadingKeys: ['USER#*']
+              # Unpublishing is audited (authorization.md §5): writeWithAudit puts the
+              # entry and bumps CONFIG/VERSION. Only these items and attributes, so
+              # this function can never write a grant.
+              - Sid: AuthzAuditEntries
+                Effect: Allow
+                Action: dynamodb:PutItem
+                Resource: !GetAtt AuthzTable.Arn
+                Condition:
+                  ForAllValues:StringLike:
+                    dynamodb:LeadingKeys: ['AUDIT#*']
+                  ForAllValues:StringEquals:
+                    dynamodb:Attributes: [pk, sk, at, actorSub, action, target, targetSub, before, after]
+                  # ForAllValues is true when the key is absent; Null requires it present.
+                  'Null':
+                    dynamodb:Attributes: 'false'
+              - Sid: AuthzVersion
+                Effect: Allow
+                Action: dynamodb:UpdateItem
+                Resource: !GetAtt AuthzTable.Arn
+                Condition:
+                  ForAllValues:StringEquals:
+                    dynamodb:LeadingKeys: [CONFIG]
+                    dynamodb:Attributes: [pk, sk, version]
+                  # ForAllValues is true when the key is absent; Null requires it present.
+                  'Null':
+                    dynamodb:Attributes: 'false'
+              - Sid: UsageCounters
+                Effect: Allow
+                Action: dynamodb:UpdateItem
+                Resource: !GetAtt UsageTable.Arn
+              - Sid: TableEncryptionViaDynamoDB
+                Effect: Allow
+                # The tables use the data key; DynamoDB uses it on the caller's behalf.
+                Action: [kms:Decrypt, kms:Encrypt, kms:GenerateDataKey, kms:DescribeKey]
+                Resource: !GetAtt DataKey.Arn
+                Condition:
+                  StringEquals:
+                    kms:ViaService: !Sub dynamodb.${AWS::Region}.amazonaws.com
+              # Search (T-064) decrypts the caller's own site locations in memory
+              # (docs/design/science-requests.md §6). Decrypt only (it never seals
+              # one), only under { purpose: site-location, sub } and no other context
+              # keys, so it cannot open refresh tokens.
+              - Sid: SiteLocationsDecrypt
+                Effect: Allow
+                Action: kms:Decrypt
+                Resource: !GetAtt DataKey.Arn
+                Condition:
+                  StringEquals:
+                    kms:EncryptionContext:purpose: site-location
+                  ForAllValues:StringEquals:
+                    kms:EncryptionContextKeys: [purpose, sub]
+                  # ForAllValues is true when the key is absent; Null requires it present.
+                  'Null':
+                    kms:EncryptionContextKeys: 'false'
+
   UsageCollectRole:
     Type: AWS::IAM::Role
     Properties:
@@ -1011,6 +1555,9 @@ Resources:
           # Account erasure only (see AuthRole).
           AUTHZ_TABLE: !Ref AuthzTable
           APPLICATIONS_TABLE: !Ref ApplicationsTable
+          INBOX_TABLE: !Ref InboxTable
+          EQUIPMENT_TABLE: !Ref EquipmentTable
+          REQUESTS_TABLE: !Ref RequestsTable
 
   AuthorizerFunction:
     Type: AWS::Lambda::Function
@@ -1083,6 +1630,90 @@ Resources:
           EMAIL_FROM: !ImportValue observatorygrid-email-from
           EMAIL_CONFIGURATION_SET: !ImportValue observatorygrid-email-configuration-set
 
+  InboxFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      Description: Contact form (public and signed-in submit, rate limits, acknowledgements) and the admin Inbox
+      Runtime: nodejs24.x
+      Architectures: [arm64]
+      Handler: index.handler
+      Code: ../api/dist/inbox
+      MemorySize: 256
+      Timeout: 10
+      Role: !GetAtt InboxRole.Arn
+      LoggingConfig:
+        LogGroup: !Ref InboxLogGroup
+        LogFormat: JSON
+      Environment:
+        Variables:
+          INBOX_TABLE: !Ref InboxTable
+          # Feature flag states and audit entries only (see InboxRole).
+          AUTHZ_TABLE: !Ref AuthzTable
+          USAGE_TABLE: !Ref UsageTable
+          SITE_ORIGIN: !Sub https://${DomainName}
+          EMAIL_FROM: !ImportValue observatorygrid-email-from
+          EMAIL_CONFIGURATION_SET: !ImportValue observatorygrid-email-configuration-set
+          INBOX_NOTIFY_ADDRESS: !Ref InboxNotifyAddress
+          INBOX_REPLY_TO: !Ref InboxReplyTo
+          INBOX_ISSUE_REPOSITORY: !Ref InboxIssueRepository
+
+  EquipmentFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      Description: Observers' equipment, imaging trains, sites (encrypted locations) and observer profile
+      Runtime: nodejs24.x
+      Architectures: [arm64]
+      Handler: index.handler
+      Code: ../api/dist/equipment
+      MemorySize: 256
+      Timeout: 10
+      Role: !GetAtt EquipmentRole.Arn
+      LoggingConfig:
+        LogGroup: !Ref EquipmentLogGroup
+        LogFormat: JSON
+      Environment:
+        Variables:
+          EQUIPMENT_TABLE: !Ref EquipmentTable
+          DATA_KEY_ID: !GetAtt DataKey.Arn
+          USAGE_TABLE: !Ref UsageTable
+
+  RequestsFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      Description: Science requests (researcher lifecycle, moderation) and their daily expiry sweep
+      Runtime: nodejs24.x
+      Architectures: [arm64]
+      Handler: index.handler
+      Code: ../api/dist/requests
+      MemorySize: 256
+      # The daily sweep may update many requests; API calls answer well within the integration's 10 s.
+      Timeout: 30
+      Role: !GetAtt RequestsRole.Arn
+      LoggingConfig:
+        LogGroup: !Ref RequestsLogGroup
+        LogFormat: JSON
+      Environment:
+        Variables:
+          REQUESTS_TABLE: !Ref RequestsTable
+          # Audit entries for unpublishing (see RequestsRole).
+          AUTHZ_TABLE: !Ref AuthzTable
+          USAGE_TABLE: !Ref UsageTable
+          # Search and commitments (T-064): the caller's trains and sites, and their locations.
+          EQUIPMENT_TABLE: !Ref EquipmentTable
+          DATA_KEY_ID: !GetAtt DataKey.Arn
+
+  # Expiry (docs/design/science-requests.md §9): once a day the function marks published
+  # requests whose time has passed as expired (reads do it too, so this only tidies up).
+  RequestsExpirySchedule:
+    Type: AWS::Events::Rule
+    Properties:
+      Description: Daily expiry sweep of published science requests
+      ScheduleExpression: cron(15 0 * * ? *)
+      State: ENABLED
+      Targets:
+        - Id: requests-expiry-sweep
+          Arn: !GetAtt RequestsFunction.Arn
+
   UsageCollectFunction:
     Type: AWS::Lambda::Function
     Properties:
@@ -1150,8 +1781,9 @@ Resources:
           FUNCTION_NAMES: !Sub >-
             {"auth":"${AuthFunction}","authorizer":"${AuthorizerFunction}",
             "profile":"${ProfileFunction}","admin":"${AdminFunction}",
-            "researcher":"${ResearcherFunction}",
-            "usage-collect":"${UsageCollectFunction}"}
+            "researcher":"${ResearcherFunction}","equipment":"${EquipmentFunction}",
+            "inbox":"${InboxFunction}",
+            "requests":"${RequestsFunction}","usage-collect":"${UsageCollectFunction}"}
 
   # ---------------------------------------------------------------- HTTP API
 
@@ -1178,6 +1810,9 @@ Resources:
       - ResearcherSubmitRoute
       - ResearcherResubmitRoute
       - ResearcherWithdrawRoute
+      - ContactRoute
+      - ContactSignedInRoute
+      - InboxReplyRoute
     Properties:
       ApiId: !Ref HttpApi
       StageName: $default
@@ -1199,6 +1834,11 @@ Resources:
         POST /api/researcher/application: { ThrottlingBurstLimit: 5, ThrottlingRateLimit: 1 }
         PUT /api/researcher/application: { ThrottlingBurstLimit: 5, ThrottlingRateLimit: 1 }
         POST /api/researcher/application/withdraw: { ThrottlingBurstLimit: 5, ThrottlingRateLimit: 1 }
+        # Contact form (docs/design/contact-inbox.md §4): sends email; the
+        # per-IP and per-account limits are in the function.
+        POST /api/contact: { ThrottlingBurstLimit: 5, ThrottlingRateLimit: 1 }
+        POST /api/contact/me: { ThrottlingBurstLimit: 5, ThrottlingRateLimit: 1 }
+        POST /api/admin/inbox/{id}/replies: { ThrottlingBurstLimit: 5, ThrottlingRateLimit: 1 }
       AccessLogSettings:
         DestinationArn: !GetAtt AccessLogGroup.Arn
         Format: >-
@@ -1259,6 +1899,33 @@ Resources:
       IntegrationUri: !GetAtt UsageReadFunction.Arn
       PayloadFormatVersion: '2.0'
       TimeoutInMillis: 15000
+
+  InboxIntegration:
+    Type: AWS::ApiGatewayV2::Integration
+    Properties:
+      ApiId: !Ref HttpApi
+      IntegrationType: AWS_PROXY
+      IntegrationUri: !GetAtt InboxFunction.Arn
+      PayloadFormatVersion: '2.0'
+      TimeoutInMillis: 10000
+
+  EquipmentIntegration:
+    Type: AWS::ApiGatewayV2::Integration
+    Properties:
+      ApiId: !Ref HttpApi
+      IntegrationType: AWS_PROXY
+      IntegrationUri: !GetAtt EquipmentFunction.Arn
+      PayloadFormatVersion: '2.0'
+      TimeoutInMillis: 10000
+
+  RequestsIntegration:
+    Type: AWS::ApiGatewayV2::Integration
+    Properties:
+      ApiId: !Ref HttpApi
+      IntegrationType: AWS_PROXY
+      IntegrationUri: !GetAtt RequestsFunction.Arn
+      PayloadFormatVersion: '2.0'
+      TimeoutInMillis: 10000
 
   JweAuthorizer:
     Type: AWS::ApiGatewayV2::Authorizer
@@ -1688,6 +2355,245 @@ Resources:
       AuthorizerId: !Ref JweAuthorizer
       Target: !Sub integrations/${UsageReadIntegration}
 
+  # Contact form (docs/design/contact-inbox.md §4): public (anyone, signed out) and signed in.
+  ContactRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: POST /api/contact
+      Target: !Sub integrations/${InboxIntegration}
+  ContactSignedInRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: POST /api/contact/me
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${InboxIntegration}
+  # Admin Inbox (§4): inbox:manage in the route map and in code; the admin floor adds admin and MFA.
+  InboxListRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: GET /api/admin/inbox
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${InboxIntegration}
+  InboxCountRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: GET /api/admin/inbox/count
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${InboxIntegration}
+  InboxGetRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: GET /api/admin/inbox/{id}
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${InboxIntegration}
+  InboxUpdateRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: PUT /api/admin/inbox/{id}
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${InboxIntegration}
+  InboxReplyRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: POST /api/admin/inbox/{id}/replies
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${InboxIntegration}
+  InboxIssueRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: PUT /api/admin/inbox/{id}/issue
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${InboxIntegration}
+
+  # Observers' equipment (docs/design/equipment.md §7): observer, in the route map and in code.
+  EquipmentGetRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: GET /api/equipment
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${EquipmentIntegration}
+  EquipmentItemCreateRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: POST /api/equipment/items/{id}
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${EquipmentIntegration}
+  EquipmentItemUpdateRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: PUT /api/equipment/items/{id}
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${EquipmentIntegration}
+  EquipmentItemDeleteRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: DELETE /api/equipment/items/{id}
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${EquipmentIntegration}
+  EquipmentTrainCreateRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: POST /api/equipment/trains/{id}
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${EquipmentIntegration}
+  EquipmentTrainUpdateRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: PUT /api/equipment/trains/{id}
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${EquipmentIntegration}
+  EquipmentTrainDeleteRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: DELETE /api/equipment/trains/{id}
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${EquipmentIntegration}
+  EquipmentSiteCreateRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: POST /api/equipment/sites/{id}
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${EquipmentIntegration}
+  EquipmentSiteUpdateRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: PUT /api/equipment/sites/{id}
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${EquipmentIntegration}
+  EquipmentSiteDeleteRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: DELETE /api/equipment/sites/{id}
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${EquipmentIntegration}
+  EquipmentProfileRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: PUT /api/equipment/profile
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${EquipmentIntegration}
+
+  # Science requests, researcher routes (docs/design/science-requests.md §3.6, §9):
+  # requests:create, in the route map and in code; the owner is checked in code.
+  RequestsMineRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: GET /api/requests/mine
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${RequestsIntegration}
+  RequestsCreateRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: POST /api/requests
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${RequestsIntegration}
+  RequestsGetRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: GET /api/requests/{id}
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${RequestsIntegration}
+  RequestsUpdateRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: PUT /api/requests/{id}
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${RequestsIntegration}
+  RequestsDeleteRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: DELETE /api/requests/{id}
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${RequestsIntegration}
+  RequestsPublishRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: POST /api/requests/{id}/publish
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${RequestsIntegration}
+  RequestsCloseRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: POST /api/requests/{id}/close
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${RequestsIntegration}
+  RequestsCancelRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: POST /api/requests/{id}/cancel
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${RequestsIntegration}
+  # Moderation: admin (every /api/admin route) in the route map; requests:moderate and admin in code.
+  RequestsModerationListRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: GET /api/admin/requests
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${RequestsIntegration}
+  RequestsUnpublishRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: POST /api/admin/requests/{id}/unpublish
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${RequestsIntegration}
+
   AdminInvokePermission:
     Type: AWS::Lambda::Permission
     Properties:
@@ -1723,6 +2629,43 @@ Resources:
       Principal: apigateway.amazonaws.com
       SourceAccount: !Ref AWS::AccountId
       SourceArn: !Sub arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${HttpApi}/*
+
+  InboxInvokePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref InboxFunction
+      Action: lambda:InvokeFunction
+      Principal: apigateway.amazonaws.com
+      SourceAccount: !Ref AWS::AccountId
+      SourceArn: !Sub arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${HttpApi}/*
+
+  EquipmentInvokePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref EquipmentFunction
+      Action: lambda:InvokeFunction
+      Principal: apigateway.amazonaws.com
+      SourceAccount: !Ref AWS::AccountId
+      SourceArn: !Sub arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${HttpApi}/*
+
+  RequestsInvokePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref RequestsFunction
+      Action: lambda:InvokeFunction
+      Principal: apigateway.amazonaws.com
+      SourceAccount: !Ref AWS::AccountId
+      SourceArn: !Sub arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${HttpApi}/*
+
+  # The daily expiry schedule, and nothing else on EventBridge.
+  RequestsScheduleInvokePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref RequestsFunction
+      Action: lambda:InvokeFunction
+      Principal: events.amazonaws.com
+      SourceAccount: !Ref AWS::AccountId
+      SourceArn: !GetAtt RequestsExpirySchedule.Arn
 
   AuthInvokePermission:
     Type: AWS::Lambda::Permission
@@ -1765,3 +2708,9 @@ Outputs:
     Value: !Ref AuthzTable
   ApplicationsTableName:
     Value: !Ref ApplicationsTable
+  InboxTableName:
+    Value: !Ref InboxTable
+  EquipmentTableName:
+    Value: !Ref EquipmentTable
+  RequestsTableName:
+    Value: !Ref RequestsTable

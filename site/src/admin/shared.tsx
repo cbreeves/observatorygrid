@@ -2,7 +2,8 @@
 import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { ApiError } from '../auth/api';
 import { useAuth } from '../auth/AuthContext';
-import { CheckField, FieldGroup, Stack } from '../ui';
+import type { GlossaryKey } from '../help/glossary';
+import { CheckField, Dialog, FieldGroup } from '../ui';
 
 /** The message to show for anything thrown by an API call. */
 export function errorText(err: unknown): string {
@@ -68,33 +69,7 @@ export interface Pending {
 export function ConfirmDialog({ pending, onClose, extraError }: { pending: Pending; onClose(): void; extraError?: (err: unknown) => ReactNode }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
-  const titleId = useId();
-  const box = useRef<HTMLDivElement>(null);
   const cancel = useRef<HTMLButtonElement>(null);
-
-  useEffect(() => {
-    const previous = document.activeElement as HTMLElement | null;
-    cancel.current?.focus();
-    return () => previous?.focus?.();
-  }, []);
-
-  const onKeyDown = (e: React.KeyboardEvent) => {
-    if (e.key === 'Escape' && !busy) {
-      e.stopPropagation();
-      onClose();
-    } else if (e.key === 'Tab' && box.current) {
-      const items = [...box.current.querySelectorAll<HTMLElement>('button:not(:disabled)')];
-      const first = items[0];
-      const last = items[items.length - 1];
-      if (e.shiftKey && document.activeElement === first) {
-        e.preventDefault();
-        last?.focus();
-      } else if (!e.shiftKey && document.activeElement === last) {
-        e.preventDefault();
-        first?.focus();
-      }
-    }
-  };
 
   const confirm = async () => {
     setBusy(true);
@@ -109,30 +84,32 @@ export function ConfirmDialog({ pending, onClose, extraError }: { pending: Pendi
   };
 
   return (
-    <div className="dialog-backdrop">
-      <div ref={box} className="dialog" role="dialog" aria-modal="true" aria-labelledby={titleId} onKeyDown={onKeyDown}>
-        <h2 id={titleId} className="dialog-title">
-          {pending.title}
-        </h2>
-        <Stack gap={3} className="dialog-body">
-          <ul className="admin-effects">
-            {pending.effects.map((effect, i) => (
-              <li key={i}>{effect}</li>
-            ))}
-          </ul>
-          {error !== null && <ErrorNote error={errorText(error)} />}
-          {error !== null && extraError?.(error)}
-        </Stack>
-        <div className="dialog-footer">
+    <Dialog
+      title={pending.title}
+      onClose={onClose}
+      initialFocus={cancel}
+      dismissible={!busy}
+      footer={
+        <>
           <button ref={cancel} type="button" className="button button-secondary" onClick={onClose} disabled={busy}>
             Cancel
           </button>
           <button type="button" className="button" onClick={() => void confirm()} disabled={busy}>
             {busy ? 'Working…' : pending.confirmLabel}
           </button>
-        </div>
-      </div>
-    </div>
+        </>
+      }
+    >
+      <>
+        <ul className="admin-effects">
+          {pending.effects.map((effect, i) => (
+            <li key={i}>{effect}</li>
+          ))}
+        </ul>
+        {error !== null && <ErrorNote error={errorText(error)} />}
+        {error !== null && extraError?.(error)}
+      </>
+    </Dialog>
   );
 }
 
@@ -172,8 +149,10 @@ export function CheckList({
   selected,
   onChange,
   locked = {},
+  tip,
 }: {
   legend: string;
+  tip?: GlossaryKey;
   options: { name: string; description?: string }[];
   selected: string[];
   onChange(next: string[]): void;
@@ -181,7 +160,7 @@ export function CheckList({
 }) {
   const id = useId();
   return (
-    <FieldGroup legend={legend} id={id}>
+    <FieldGroup legend={legend} tip={tip} id={id}>
       {options.length === 0 && <p className="muted">Nothing to choose from.</p>}
       {options.map((o) => (
         <CheckField

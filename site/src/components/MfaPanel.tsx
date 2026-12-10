@@ -1,7 +1,7 @@
 import { useState, type FormEvent } from 'react';
 import QRCode from 'qrcode';
 import { ApiError, apiFetch, type Profile } from '../auth/api';
-import { Field, Group } from '../ui';
+import { ErrorNote, Field, Group } from '../ui';
 
 type Step = 'idle' | 'enroll' | 'disable';
 
@@ -104,7 +104,7 @@ export default function MfaPanel({ profile, onChange }: { profile: Profile; onCh
           <p className="field-hint">
             Can&rsquo;t scan it? Enter this key instead: <code className="secret">{grouped(enrollment.secret)}</code>
           </p>
-          <Field id="mfa-enroll-code" label="2. Enter the 6-digit code the app shows">
+          <Field id="mfa-enroll-code" label="2. Enter the 6-digit code the app shows" tip="authenticator-app">
             <input
               required
               autoFocus
@@ -116,7 +116,7 @@ export default function MfaPanel({ profile, onChange }: { profile: Profile; onCh
               onChange={(e) => setCode(e.target.value)}
             />
           </Field>
-          {error && <p className="error" role="alert">{error}</p>}
+          {error && <ErrorNote>{error}</ErrorNote>}
         </Group>
       </form>
     );
@@ -135,10 +135,10 @@ export default function MfaPanel({ profile, onChange }: { profile: Profile; onCh
           }
         >
           <p>To turn off two-factor authentication, confirm your password and a current code.</p>
-          <Field id="mfa-disable-password" label="Password">
+          <Field id="mfa-disable-password" label="Password" tip="mfa">
             <input required type="password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} />
           </Field>
-          <Field id="mfa-disable-code" label="Authentication code">
+          <Field id="mfa-disable-code" label="Authentication code" tip="authenticator-app">
             <input
               required
               inputMode="numeric"
@@ -149,7 +149,7 @@ export default function MfaPanel({ profile, onChange }: { profile: Profile; onCh
               onChange={(e) => setCode(e.target.value)}
             />
           </Field>
-          {error && <p className="error" role="alert">{error}</p>}
+          {error && <ErrorNote>{error}</ErrorNote>}
         </Group>
       </form>
     );
@@ -176,7 +176,7 @@ export default function MfaPanel({ profile, onChange }: { profile: Profile; onCh
           : 'Off. Add a code from an authenticator app (such as 1Password, Google Authenticator, or Authy) to every sign-in.'}
       </p>
       {notice && <p className="info" role="status">{notice}</p>}
-      {error && <p className="error" role="alert">{error}</p>}
+      {error && <ErrorNote>{error}</ErrorNote>}
     </Group>
   );
 }

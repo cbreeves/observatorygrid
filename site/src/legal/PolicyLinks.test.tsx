@@ -5,6 +5,9 @@ import { render, screen } from '@testing-library/react';
 import { MemoryRouter } from 'react-router';
 import { describe, expect, it, vi } from 'vitest';
 
+// The footer's contact link reads the visitor's flags; none are on here.
+vi.mock('../auth/AuthContext', () => ({ useAuth: () => ({ status: 'signedOut', permissions: [], features: [], ready: true }) }));
+
 async function renderWith(version: string) {
   vi.resetModules();
   vi.doMock('./researcherNotice', () => ({

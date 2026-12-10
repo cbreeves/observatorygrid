@@ -4,7 +4,7 @@ import { useCallback, useEffect, useId, useState, type ReactNode } from 'react';
 import { ApiError } from '../auth/api';
 import { useAuth } from '../auth/AuthContext';
 import { INSTITUTION_KINDS, OBSERVATION_KINDS, POSITIONS, RESEARCH_AREAS, type ApplicationForm } from '../../../shared/researcher-application';
-import { CheckField, Field, FieldGroup, Group, Stack, Toolbar } from '../ui';
+import { CheckField, Field, FieldGroup, Group, Stack, Tip, Toolbar } from '../ui';
 import { announceDecision } from '../components/PendingCount';
 import {
   DEFAULT_DAYS,
@@ -273,12 +273,12 @@ function DecisionPanel({ detail, onDone, onConflict, send }: {
         {choice === 'reject' && (
           <>
             <TermsFields resub={resub} setResub={setResub} days={days} setDays={setDays} />
-            <Field label="Message to the applicant (optional, shown on their page and in the email)" id="decision-message">
+            <Field label="Message to the applicant (optional, shown on their page and in the email)" tip="applicant-message" id="decision-message">
               <textarea value={message} maxLength={2000} onChange={(e) => setMessage(e.target.value)} />
             </Field>
           </>
         )}
-        <Field label="Internal note (optional, never shown to the applicant)" id="decision-note">
+        <Field label="Internal note (optional, never shown to the applicant)" tip="internal-note" id="decision-note">
           <textarea value={note} maxLength={2000} onChange={(e) => setNote(e.target.value)} />
         </Field>
         <details className="review-preview">
@@ -302,7 +302,7 @@ function DecisionPanel({ detail, onDone, onConflict, send }: {
 
 function TermsFields({ resub, setResub, days, setDays }: { resub: ResubmissionChoice; setResub(c: ResubmissionChoice): void; days: number; setDays(n: number): void }) {
   return (
-    <FieldGroup legend="What the applicant may do next" id="terms">
+    <FieldGroup legend="What the applicant may do next" tip="resubmission" id="terms">
       <CheckField label="May edit and resubmit">
         <input type="radio" name="resub" checked={resub === 'edit'} onChange={() => setResub('edit')} />
       </CheckField>
@@ -464,7 +464,7 @@ function DetailView({ id, onChanged }: { id: string; onChanged(): void }) {
       </Group>
 
       <Stack gap={3}>
-        <h4>Answers</h4>
+        <h3>Answers</h3>
         {sinceRejection && (
           <p className="info">
             {sinceRejection.fields.length === 0
@@ -603,7 +603,7 @@ export default function ResearchersTab() {
           <table className="table">
             <caption>Researcher applications, oldest first</caption>
             <thead>
-              <tr><th>Name</th><th>Institution</th><th>Position</th><th>Status</th><th>Waiting</th><th><span className="visually-hidden">Open</span></th></tr>
+              <tr><th>Name</th><th>Institution</th><th>Position</th><th>Status</th><th>Waiting <Tip term="review-waiting" /></th><th><span className="visually-hidden">Open</span></th></tr>
             </thead>
             <tbody>
               {items.map((a) => (

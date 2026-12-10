@@ -95,6 +95,10 @@ if [ "${#want[@]}" = 0 ]; then
   exit 0
 fi
 
+# shared/ has its own dependencies (astronomy-engine), resolved from shared/node_modules by both packages.
+if [ -n "${want[api]:-}" ] || [ -n "${want[site]:-}" ]; then
+  run "shared deps" deps shared
+fi
 if [ -n "${want[api]:-}" ]; then
   run "api deps" deps api
   run "api typecheck" npm --prefix api run --silent typecheck
