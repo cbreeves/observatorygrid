@@ -31,6 +31,8 @@ interface RouteBase {
   require?: string;
   /** Set false for routes that never read a body, so a malformed one is not rejected. */
   body?: boolean;
+  /** Largest body accepted, in characters (default DEFAULT_MAX_BODY, 8192); larger is 413 too_large. */
+  maxBodyBytes?: number;
   /**
    * The feature flag the route belongs to. While it is off for the caller the
    * route answers 404 not_found, as if it did not exist, before any permission check.
@@ -121,7 +123,7 @@ export function api(routes: Routes, options: ApiOptions = {}): (event: APIGatewa
 
       if (def.csrf) assertSameSite(ev);
       const method = route.split(' ')[0];
-      const body = def.body !== false && BODY_METHODS.has(method) ? readJson(ev) : {};
+      const body = def.body !== false && BODY_METHODS.has(method) ? readJson(ev, def.maxBodyBytes) : {};
       return def.handle({ event: ev, body, principal: principal as Principal });
     }
   };

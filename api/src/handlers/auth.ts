@@ -289,6 +289,7 @@ function erasureDeps(): ErasureDeps {
       applications: config.applicationsTable,
       equipment: config.equipmentTable,
       inbox: config.inboxTable,
+      requests: config.requestsTable,
     },
   };
 }
