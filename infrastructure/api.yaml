@@ -78,10 +78,10 @@ Resources:
     Metadata:
       com.aws.cloudformation.Context:
         why: >-
-          Encrypts the profile, auth, authz, applications, equipment, inbox and requests tables at rest, the
+          Encrypts the profile, auth, authz, applications, equipment, inbox, requests and responses tables at rest, the
           refresh tokens stored in sessions, and observers' site locations (docs/design/equipment.md §6).
         must:
-          - Outlive ProfileTable, AuthzTable, ApplicationsTable, EquipmentTable, InboxTable and RequestsTable, which are retained and unreadable without this key.
+          - Outlive ProfileTable, AuthzTable, ApplicationsTable, EquipmentTable, InboxTable, RequestsTable and ResponsesTable, which are retained and unreadable without this key.
     Properties:
       Description: ObservatoryGrid API data (DynamoDB tables and stored refresh tokens)
       EnableKeyRotation: true
@@ -133,6 +133,72 @@ Resources:
     Properties:
       AliasName: alias/observatorygrid-jwe
       TargetKeyId: !Ref JweKey
+
+  # Observations (docs/design/request-responses.md §8): the dedicated key of ObservationsBucket.
+  # The bucket's default encryption uses it with an S3 Bucket Key. The key policy names the two
+  # functions that use it, for exactly the actions §8 gives them, only through S3 and only for
+  # this bucket; the retention sweep deletes objects, which needs no key access.
+  ObservationsKey:
+    Type: AWS::KMS::Key
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: >-
+          Encrypts observers' submitted observations in ObservationsBucket (SSE-KMS,
+          bucket key on). Presigned uploads are signed with ResponsesRole, so S3 uses
+          this key on that role's behalf.
+        must:
+          - Outlive ObservationsBucket, which is retained and unreadable without this key.
+          - Stay symmetric (SYMMETRIC_DEFAULT); S3 SSE-KMS needs it.
+    Properties:
+      Description: ObservatoryGrid observations (SSE-KMS of the observations bucket)
+      EnableKeyRotation: true
+      PendingWindowInDays: 30
+      KeyPolicy:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: EnableAccountIAMPermissions
+            Effect: Allow
+            Principal:
+              AWS: !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:root
+            Action: kms:*
+            Resource: '*'
+          # The responses API: presigned and multipart uploads (GenerateDataKey), completing
+          # multipart uploads and HeadObject/GetObject (Decrypt). In a key policy '*' is this key.
+          - Sid: ResponsesFunctionViaS3
+            Effect: Allow
+            Principal:
+              AWS: !GetAtt ResponsesRole.Arn
+            Action: [kms:GenerateDataKey, kms:Decrypt]
+            Resource: '*'
+            Condition:
+              StringEquals:
+                kms:ViaService: !Sub s3.${AWS::Region}.amazonaws.com
+              StringLike:
+                kms:EncryptionContext:aws:s3:arn:
+                  - !Sub arn:${AWS::Partition}:s3:::observatorygrid-observations-${AWS::AccountId}-${AWS::Region}
+                  - !Sub arn:${AWS::Partition}:s3:::observatorygrid-observations-${AWS::AccountId}-${AWS::Region}/responses/*
+          # Inspection: ranged reads only (Decrypt).
+          - Sid: InspectFunctionViaS3
+            Effect: Allow
+            Principal:
+              AWS: !GetAtt ObservationInspectRole.Arn
+            Action: kms:Decrypt
+            Resource: '*'
+            Condition:
+              StringEquals:
+                kms:ViaService: !Sub s3.${AWS::Region}.amazonaws.com
+              StringLike:
+                kms:EncryptionContext:aws:s3:arn:
+                  - !Sub arn:${AWS::Partition}:s3:::observatorygrid-observations-${AWS::AccountId}-${AWS::Region}
+                  - !Sub arn:${AWS::Partition}:s3:::observatorygrid-observations-${AWS::AccountId}-${AWS::Region}/responses/*
+
+  ObservationsKeyAlias:
+    Type: AWS::KMS::Alias
+    Properties:
+      AliasName: alias/observatorygrid-observations
+      TargetKeyId: !Ref ObservationsKey
 
   # ---------------------------------------------------------------- Tables
 
@@ -552,6 +618,160 @@ Resources:
         RecoveryPeriodInDays: 30
       DeletionProtectionEnabled: true
 
+  ResponsesTable:
+    Type: AWS::DynamoDB::Table
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: >-
+          Responses to science requests (docs/design/request-responses.md §8): under
+          pk REQ#<requestId>, the response (RESP#<id>), its files (FILE#<id>#<fileId>),
+          comments (CMT#<id>#<ts>#<cid>) and in-progress upload reservations
+          (UPLOAD#<id>#<uploadId>); under pk OBS#<sub>, the observer's QUOTA item.
+          by-observer lists an observer's responses; by-retention the responses whose
+          files expire in a month (retainBucket), for the sweep.
+        must:
+          - Keep the key schema and indexes; changing the key schema replaces the table.
+          - Hold nothing outside REQ#<id> and OBS#<sub> items, so the erasers can find all of a user's data.
+          - Never store a location or observer name read from a file header, only that one is present (§6).
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: pk
+          AttributeType: S
+        - AttributeName: sk
+          AttributeType: S
+        - AttributeName: observerSub
+          AttributeType: S
+        - AttributeName: createdAt
+          AttributeType: S
+        - AttributeName: retainBucket
+          AttributeType: S
+        - AttributeName: retainUntil
+          AttributeType: S
+      KeySchema:
+        - AttributeName: pk
+          KeyType: HASH
+        - AttributeName: sk
+          KeyType: RANGE
+      GlobalSecondaryIndexes:
+        # An observer's responses ("My responses"). Sparse: only RESP# items carry observerSub.
+        - IndexName: by-observer
+          KeySchema:
+            - AttributeName: observerSub
+              KeyType: HASH
+            - AttributeName: createdAt
+              KeyType: RANGE
+          Projection:
+            ProjectionType: ALL
+        # Retention (§8): responses by the month their files expire, then the date. Sparse:
+        # only responses of requests that left `published` carry retainBucket.
+        - IndexName: by-retention
+          KeySchema:
+            - AttributeName: retainBucket
+              KeyType: HASH
+            - AttributeName: retainUntil
+              KeyType: RANGE
+          Projection:
+            ProjectionType: ALL
+      SSESpecification:
+        SSEEnabled: true
+        SSEType: KMS
+        KMSMasterKeyId: !Ref DataKey
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+        # The privacy policy promises deleted accounts leave backups within 30 days.
+        RecoveryPeriodInDays: 30
+      DeletionProtectionEnabled: true
+
+  # ---------------------------------------------------------------- Observations bucket
+
+  # Submitted observations (docs/design/request-responses.md §4, §8). Browsers upload straight
+  # to it with URLs presigned by ResponsesFunction. Its name is deterministic so the roles, the
+  # invoke permission and the key policy can name it without a reference to the bucket (which
+  # depends on the inspect function through its notification: a reference would be circular).
+  ObservationsBucket:
+    Type: AWS::S3::Bucket
+    # checkov:skip=CKV_AWS_18:Private bucket reached only through presigned URLs and the three response functions; access logs would need a separate log bucket and are not configured (README), as for the other buckets. Follow-up in T-053.
+    # checkov:skip=CKV_AWS_21:Versioning is off by design (docs/design/request-responses.md §8): deleting a response's files (retention, erasure, moderation) must remove them, and submitted files are never overwritten.
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    DependsOn: ObservationInspectInvokePermission
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: >-
+          Holds observers' uploaded and submitted files under
+          responses/<requestId>/<responseId>/..., encrypted with ObservationsKey.
+        must:
+          - Never be public; CORS allows PUT from https://<DomainName> only.
+          - Keep objects in S3 Standard (no Intelligent-Tiering); the archive task (T-083) moves each response to one Glacier IR object.
+    Properties:
+      BucketName: !Sub observatorygrid-observations-${AWS::AccountId}-${AWS::Region}
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      OwnershipControls:
+        Rules:
+          - ObjectOwnership: BucketOwnerEnforced
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - BucketKeyEnabled: true
+            ServerSideEncryptionByDefault:
+              SSEAlgorithm: aws:kms
+              KMSMasterKeyID: !GetAtt ObservationsKey.Arn
+      LifecycleConfiguration:
+        Rules:
+          # Uploads the browser never completed (§4); the sweep releases their reservations.
+          - Id: abort-incomplete-multipart-uploads
+            Status: Enabled
+            Prefix: ''
+            AbortIncompleteMultipartUpload:
+              DaysAfterInitiation: 7
+      CorsConfiguration:
+        CorsRules:
+          # Browser uploads only (§8): PUT from the site's origin, never '*'. ETag is exposed for
+          # completing multipart uploads. Future downloads are top-level navigations (no CORS).
+          - Id: browser-uploads
+            AllowedMethods: [PUT]
+            AllowedOrigins:
+              - !Sub https://${DomainName}
+            AllowedHeaders: [Content-Type, Content-Length]
+            ExposedHeaders: [ETag]
+            MaxAge: 3600
+      NotificationConfiguration:
+        LambdaConfigurations:
+          # Inspection on arrival (§6), for every completed object under responses/.
+          - Event: s3:ObjectCreated:*
+            Function: !GetAtt ObservationInspectFunction.Arn
+            Filter:
+              S3Key:
+                Rules:
+                  - Name: prefix
+                    Value: responses/
+
+  # TLS only. No deny-unencrypted statement: the default SSE-KMS encrypts presigned PUTs, which
+  # would otherwise have to sign the encryption header.
+  ObservationsBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref ObservationsBucket
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: RequireTLS
+            Effect: Deny
+            Principal: '*'
+            Action: s3:*
+            Resource:
+              - !GetAtt ObservationsBucket.Arn
+              - !Sub ${ObservationsBucket.Arn}/*
+            Condition:
+              Bool:
+                aws:SecureTransport: 'false'
+
   # ---------------------------------------------------------------- Logs
 
   AuthLogGroup:
@@ -612,6 +832,24 @@ Resources:
     Type: AWS::Logs::LogGroup
     Properties:
       LogGroupName: /observatorygrid/api/requests
+      RetentionInDays: !Ref LogRetentionDays
+
+  ResponsesLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: /observatorygrid/api/responses
+      RetentionInDays: !Ref LogRetentionDays
+
+  ObservationInspectLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: /observatorygrid/api/observation-inspect
+      RetentionInDays: !Ref LogRetentionDays
+
+  ResponsesSweepLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: /observatorygrid/api/responses-sweep
       RetentionInDays: !Ref LogRetentionDays
 
   AccessLogGroup:
@@ -1350,6 +1588,263 @@ Resources:
                   'Null':
                     kms:EncryptionContextKeys: 'false'
 
+  # The three response functions (docs/design/request-responses.md §8). Their S3 access is
+  # limited to objects under responses/ of the observations bucket (named, not referenced: see
+  # ObservationsBucket). Their use of ObservationsKey is in separate policies (below), because
+  # the key policy names these roles and a role referencing the key would be circular.
+  ResponsesRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: { Service: lambda.amazonaws.com }
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals:
+                aws:SourceAccount: !Ref AWS::AccountId
+      Policies:
+        - PolicyName: responses
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Sid: Logs
+                Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                Resource: !Sub ${ResponsesLogGroup.Arn}:*
+              # Responses, files, comments and upload reservations (REQ#<id>) and observers'
+              # quota items (OBS#<sub>). Ownership is checked in code. No Scan, no batch writes.
+              - Sid: Responses
+                Effect: Allow
+                Action:
+                  - dynamodb:GetItem
+                  - dynamodb:Query
+                  - dynamodb:PutItem
+                  - dynamodb:UpdateItem
+                  - dynamodb:DeleteItem
+                Resource: !GetAtt ResponsesTable.Arn
+                Condition:
+                  ForAllValues:StringLike:
+                    dynamodb:LeadingKeys: ['REQ#*', 'OBS#*']
+              - Sid: ResponseIndexes
+                Effect: Allow
+                Action: dynamodb:Query
+                Resource: !Sub ${ResponsesTable.Arn}/index/by-observer
+              # The request and the caller's commitment (§8: RequestsTable read). Read-only.
+              - Sid: RequestsRead
+                Effect: Allow
+                Action: [dynamodb:GetItem, dynamodb:Query]
+                Resource: !GetAtt RequestsTable.Arn
+                Condition:
+                  ForAllValues:StringLike:
+                    dynamodb:LeadingKeys: ['REQ#*']
+              # Presigning signs with this role, so these are exactly what upload URLs can do (§4):
+              # PutObject covers PUT, CreateMultipartUpload, UploadPart and CompleteMultipartUpload;
+              # GetObject is HeadObject (settling a reservation); DeleteObject removes files.
+              - Sid: ObservationObjects
+                Effect: Allow
+                Action:
+                  - s3:PutObject
+                  - s3:GetObject
+                  - s3:DeleteObject
+                  - s3:AbortMultipartUpload
+                  - s3:ListMultipartUploadParts
+                Resource: !Sub arn:${AWS::Partition}:s3:::observatorygrid-observations-${AWS::AccountId}-${AWS::Region}/responses/*
+              # Submission and comment notifications (§7): the domain identity and configuration set only.
+              - Sid: ResponsesEmail
+                Effect: Allow
+                Action: ses:SendEmail
+                Resource:
+                  - !ImportValue observatorygrid-email-identity-arn
+                  - !Sub
+                    - arn:${AWS::Partition}:ses:${AWS::Region}:${AWS::AccountId}:configuration-set/${Set}
+                    - Set: !ImportValue observatorygrid-email-configuration-set
+              - Sid: UsageCounters
+                Effect: Allow
+                Action: dynamodb:UpdateItem
+                Resource: !GetAtt UsageTable.Arn
+              - Sid: TableEncryptionViaDynamoDB
+                Effect: Allow
+                # The tables use the data key; DynamoDB uses it on the caller's behalf.
+                Action: [kms:Decrypt, kms:Encrypt, kms:GenerateDataKey, kms:DescribeKey]
+                Resource: !GetAtt DataKey.Arn
+                Condition:
+                  StringEquals:
+                    kms:ViaService: !Sub dynamodb.${AWS::Region}.amazonaws.com
+
+  ObservationInspectRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: { Service: lambda.amazonaws.com }
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals:
+                aws:SourceAccount: !Ref AWS::AccountId
+      Policies:
+        - PolicyName: observation-inspect
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Sid: Logs
+                Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                Resource: !Sub ${ObservationInspectLogGroup.Arn}:*
+              # Ranged reads of headers and zip directories (§6); never writes or deletes.
+              - Sid: ObservationRead
+                Effect: Allow
+                Action: s3:GetObject
+                Resource: !Sub arn:${AWS::Partition}:s3:::observatorygrid-observations-${AWS::AccountId}-${AWS::Region}/responses/*
+              # Reads the response and its file item, and stores the inspection on the file item
+              # (§8: UpdateItem on file items; the key prefix is checked in code).
+              - Sid: ResponseFiles
+                Effect: Allow
+                Action: [dynamodb:GetItem, dynamodb:UpdateItem]
+                Resource: !GetAtt ResponsesTable.Arn
+                Condition:
+                  ForAllValues:StringLike:
+                    dynamodb:LeadingKeys: ['REQ#*']
+              # The checks are computed against the request (§6: filters, exposure, windows). Read-only.
+              - Sid: RequestsRead
+                Effect: Allow
+                Action: dynamodb:GetItem
+                Resource: !GetAtt RequestsTable.Arn
+                Condition:
+                  ForAllValues:StringLike:
+                    dynamodb:LeadingKeys: ['REQ#*']
+              - Sid: TableEncryptionViaDynamoDB
+                Effect: Allow
+                # The tables use the data key; DynamoDB uses it on the caller's behalf.
+                Action: [kms:Decrypt, kms:Encrypt, kms:GenerateDataKey, kms:DescribeKey]
+                Resource: !GetAtt DataKey.Arn
+                Condition:
+                  StringEquals:
+                    kms:ViaService: !Sub dynamodb.${AWS::Region}.amazonaws.com
+
+  ResponsesSweepRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: { Service: lambda.amazonaws.com }
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals:
+                aws:SourceAccount: !Ref AWS::AccountId
+      Policies:
+        - PolicyName: responses-sweep
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Sid: Logs
+                Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                Resource: !Sub ${ResponsesSweepLogGroup.Arn}:*
+              # Responses due for a warning or deletion, by month (§8).
+              - Sid: RetentionIndex
+                Effect: Allow
+                Action: dynamodb:Query
+                Resource: !Sub ${ResponsesTable.Arn}/index/by-retention
+              # Marks responses files-expired, deletes their file items, releases stale upload
+              # reservations and settles quota items. No Scan, no batch writes.
+              - Sid: Responses
+                Effect: Allow
+                Action:
+                  - dynamodb:GetItem
+                  - dynamodb:Query
+                  - dynamodb:UpdateItem
+                  - dynamodb:DeleteItem
+                Resource: !GetAtt ResponsesTable.Arn
+                Condition:
+                  ForAllValues:StringLike:
+                    dynamodb:LeadingKeys: ['REQ#*', 'OBS#*']
+              # The request (its owner, to warn) read-only.
+              - Sid: RequestsRead
+                Effect: Allow
+                Action: dynamodb:GetItem
+                Resource: !GetAtt RequestsTable.Arn
+                Condition:
+                  ForAllValues:StringLike:
+                    dynamodb:LeadingKeys: ['REQ#*']
+              # Deleting expired files by prefix: listing is limited to keys under responses/.
+              - Sid: ObservationList
+                Effect: Allow
+                Action: s3:ListBucket
+                Resource: !Sub arn:${AWS::Partition}:s3:::observatorygrid-observations-${AWS::AccountId}-${AWS::Region}
+                Condition:
+                  StringLike:
+                    s3:prefix: ['responses/*']
+              # Deletes and aborts only; it never reads file contents, so it has no key access.
+              - Sid: ObservationDelete
+                Effect: Allow
+                Action: [s3:DeleteObject, s3:AbortMultipartUpload]
+                Resource: !Sub arn:${AWS::Partition}:s3:::observatorygrid-observations-${AWS::AccountId}-${AWS::Region}/responses/*
+              # The researcher's warning 30 days before deletion (§7).
+              - Sid: ResponsesEmail
+                Effect: Allow
+                Action: ses:SendEmail
+                Resource:
+                  - !ImportValue observatorygrid-email-identity-arn
+                  - !Sub
+                    - arn:${AWS::Partition}:ses:${AWS::Region}:${AWS::AccountId}:configuration-set/${Set}
+                    - Set: !ImportValue observatorygrid-email-configuration-set
+              - Sid: TableEncryptionViaDynamoDB
+                Effect: Allow
+                # The tables use the data key; DynamoDB uses it on the caller's behalf.
+                Action: [kms:Decrypt, kms:Encrypt, kms:GenerateDataKey, kms:DescribeKey]
+                Resource: !GetAtt DataKey.Arn
+                Condition:
+                  StringEquals:
+                    kms:ViaService: !Sub dynamodb.${AWS::Region}.amazonaws.com
+
+  # ObservationsKey for the two functions that read or write objects, through S3 and only for
+  # this bucket (the key policy says the same). Separate from the roles: see above.
+  ResponsesKeyAccess:
+    Type: AWS::IAM::Policy
+    Properties:
+      PolicyName: observations-key
+      Roles: [!Ref ResponsesRole]
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: ObservationsKeyViaS3
+            Effect: Allow
+            Action: [kms:GenerateDataKey, kms:Decrypt]
+            Resource: !GetAtt ObservationsKey.Arn
+            Condition:
+              StringEquals:
+                kms:ViaService: !Sub s3.${AWS::Region}.amazonaws.com
+              StringLike:
+                kms:EncryptionContext:aws:s3:arn:
+                  - !Sub arn:${AWS::Partition}:s3:::observatorygrid-observations-${AWS::AccountId}-${AWS::Region}
+                  - !Sub arn:${AWS::Partition}:s3:::observatorygrid-observations-${AWS::AccountId}-${AWS::Region}/responses/*
+
+  ObservationInspectKeyAccess:
+    Type: AWS::IAM::Policy
+    Properties:
+      PolicyName: observations-key
+      Roles: [!Ref ObservationInspectRole]
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: ObservationsKeyViaS3
+            Effect: Allow
+            Action: kms:Decrypt
+            Resource: !GetAtt ObservationsKey.Arn
+            Condition:
+              StringEquals:
+                kms:ViaService: !Sub s3.${AWS::Region}.amazonaws.com
+              StringLike:
+                kms:EncryptionContext:aws:s3:arn:
+                  - !Sub arn:${AWS::Partition}:s3:::observatorygrid-observations-${AWS::AccountId}-${AWS::Region}
+                  - !Sub arn:${AWS::Partition}:s3:::observatorygrid-observations-${AWS::AccountId}-${AWS::Region}/responses/*
+
   UsageCollectRole:
     Type: AWS::IAM::Role
     Properties:
@@ -1714,6 +2209,89 @@ Resources:
         - Id: requests-expiry-sweep
           Arn: !GetAtt RequestsFunction.Arn
 
+  # Responses (docs/design/request-responses.md). T-071 deploys placeholders: the API function serves
+  # no route, inspection only counts records, the sweep does nothing (T-072, T-074 fill them in).
+  ResponsesFunction:
+    Type: AWS::Lambda::Function
+    # Its key access is a separate policy; wait for it, or the first uploads could be refused.
+    DependsOn: ResponsesKeyAccess
+    Properties:
+      Description: Responses to science requests (uploads, submission, comments); no routes until T-072
+      Runtime: nodejs24.x
+      Architectures: [arm64]
+      Handler: index.handler
+      Code: ../api/dist/responses
+      MemorySize: 256
+      Timeout: 15
+      Role: !GetAtt ResponsesRole.Arn
+      LoggingConfig:
+        LogGroup: !Ref ResponsesLogGroup
+        LogFormat: JSON
+      Environment:
+        Variables:
+          RESPONSES_TABLE: !Ref ResponsesTable
+          REQUESTS_TABLE: !Ref RequestsTable
+          OBSERVATIONS_BUCKET: !Sub observatorygrid-observations-${AWS::AccountId}-${AWS::Region}
+          USAGE_TABLE: !Ref UsageTable
+          SITE_ORIGIN: !Sub https://${DomainName}
+          EMAIL_FROM: !ImportValue observatorygrid-email-from
+          EMAIL_CONFIGURATION_SET: !ImportValue observatorygrid-email-configuration-set
+
+  ObservationInspectFunction:
+    Type: AWS::Lambda::Function
+    DependsOn: ObservationInspectKeyAccess
+    Properties:
+      Description: Inspects each uploaded observation on arrival (S3 event); placeholder until T-074
+      Runtime: nodejs24.x
+      Architectures: [arm64]
+      Handler: index.handler
+      Code: ../api/dist/observation-inspect
+      MemorySize: 256
+      Timeout: 60
+      Role: !GetAtt ObservationInspectRole.Arn
+      LoggingConfig:
+        LogGroup: !Ref ObservationInspectLogGroup
+        LogFormat: JSON
+      Environment:
+        Variables:
+          RESPONSES_TABLE: !Ref ResponsesTable
+          REQUESTS_TABLE: !Ref RequestsTable
+          OBSERVATIONS_BUCKET: !Sub observatorygrid-observations-${AWS::AccountId}-${AWS::Region}
+
+  ResponsesSweepFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      Description: Daily retention sweep of responses (warnings, expired files, stale reservations); placeholder until T-074
+      Runtime: nodejs24.x
+      Architectures: [arm64]
+      Handler: index.handler
+      Code: ../api/dist/responses-sweep
+      MemorySize: 256
+      Timeout: 300
+      Role: !GetAtt ResponsesSweepRole.Arn
+      LoggingConfig:
+        LogGroup: !Ref ResponsesSweepLogGroup
+        LogFormat: JSON
+      Environment:
+        Variables:
+          RESPONSES_TABLE: !Ref ResponsesTable
+          REQUESTS_TABLE: !Ref RequestsTable
+          OBSERVATIONS_BUCKET: !Sub observatorygrid-observations-${AWS::AccountId}-${AWS::Region}
+          SITE_ORIGIN: !Sub https://${DomainName}
+          EMAIL_FROM: !ImportValue observatorygrid-email-from
+          EMAIL_CONFIGURATION_SET: !ImportValue observatorygrid-email-configuration-set
+
+  # Retention (§8): once a day, after the requests expiry sweep (00:15) has set requests' end.
+  ResponsesSweepSchedule:
+    Type: AWS::Events::Rule
+    Properties:
+      Description: Daily retention sweep of responses to science requests
+      ScheduleExpression: cron(45 0 * * ? *)
+      State: ENABLED
+      Targets:
+        - Id: responses-retention-sweep
+          Arn: !GetAtt ResponsesSweepFunction.Arn
+
   UsageCollectFunction:
     Type: AWS::Lambda::Function
     Properties:
@@ -1783,7 +2361,9 @@ Resources:
             "profile":"${ProfileFunction}","admin":"${AdminFunction}",
             "researcher":"${ResearcherFunction}","equipment":"${EquipmentFunction}",
             "inbox":"${InboxFunction}",
-            "requests":"${RequestsFunction}","usage-collect":"${UsageCollectFunction}"}
+            "requests":"${RequestsFunction}","responses":"${ResponsesFunction}",
+            "observation-inspect":"${ObservationInspectFunction}",
+            "responses-sweep":"${ResponsesSweepFunction}","usage-collect":"${UsageCollectFunction}"}
 
   # ---------------------------------------------------------------- HTTP API
 
@@ -2667,6 +3247,26 @@ Resources:
       SourceAccount: !Ref AWS::AccountId
       SourceArn: !GetAtt RequestsExpirySchedule.Arn
 
+  # The daily retention sweep, and nothing else on EventBridge.
+  ResponsesSweepInvokePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref ResponsesSweepFunction
+      Action: lambda:InvokeFunction
+      Principal: events.amazonaws.com
+      SourceAccount: !Ref AWS::AccountId
+      SourceArn: !GetAtt ResponsesSweepSchedule.Arn
+
+  # The observations bucket's event notification (inspection on arrival), and nothing else on S3.
+  ObservationInspectInvokePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref ObservationInspectFunction
+      Action: lambda:InvokeFunction
+      Principal: s3.amazonaws.com
+      SourceAccount: !Ref AWS::AccountId
+      SourceArn: !Sub arn:${AWS::Partition}:s3:::observatorygrid-observations-${AWS::AccountId}-${AWS::Region}
+
   AuthInvokePermission:
     Type: AWS::Lambda::Permission
     Properties:
@@ -2714,3 +3314,7 @@ Outputs:
     Value: !Ref EquipmentTable
   RequestsTableName:
     Value: !Ref RequestsTable
+  ResponsesTableName:
+    Value: !Ref ResponsesTable
+  ObservationsBucketName:
+    Value: !Ref ObservationsBucket
