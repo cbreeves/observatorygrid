@@ -18,7 +18,8 @@ from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from frame_analysis import schema, task  # noqa: E402
+from frame_analysis import quality, schema, task  # noqa: E402
+import test_quality  # noqa: E402
 from synth import frames  # noqa: E402
 
 H, W = 256, 384
@@ -72,6 +73,11 @@ class FakeStore:
 
     def rows(self):
         return [r for k in sorted(self.units) for r in self.units[k]]
+
+    def replace_rows(self, rows):
+        it = iter(rows)
+        for k in sorted(self.units):
+            self.units[k] = [next(it) for _ in self.units[k]]
 
     def begin(self):
         if self.item["status"] not in ("submitted", "analyzing"):
@@ -218,6 +224,42 @@ class FramesMode(Base):
         self.assertEqual((row["status"], row["reason"]["code"]), ("skipped", "unsupported-format"))
 
 
+class Quality(Base):
+    """The analyze path applies quality.apply before the summary (T-122)."""
+
+    def setUp(self):
+        super().setUp()
+        self.files, objects = [], {}
+        for i in range(4):
+            data = fits_bytes(test_quality.light(i, trail=(i == 3)), {"EXPTIME": 30.0})
+            f = file_item(f"f{i}", "science", f"light{i}.fits", data, group="M 57/R")
+            self.files.append(f)
+            objects[f["s3Key"]] = data
+        self.s3 = FakeS3(objects)
+
+    def flags(self, store):
+        return {fid: store.units[(fid, 0)][0]["flags"] for fid, _ in sorted(store.units)}
+
+    def test_rows_carry_quality_and_the_summary_counts_the_flags(self):
+        store = FakeStore(response(), self.files)
+        self.assertEqual(self.run_task(store, self.s3), 0)
+        rows = [store.units[(f["id"], 0)][0] for f in self.files]
+        self.assertTrue(all(r["quality"] is not None for r in rows))
+        self.assertIn("trail", rows[3]["flags"])
+        self.assertNotIn("trail", rows[0]["flags"])
+        self.assertEqual(store.finished["flagged"]["trail"], 1)
+        schema.validate(store.finished, "summary")
+
+    def test_a_rerun_gives_the_same_rows_and_summary(self):
+        store = FakeStore(response(), self.files)
+        self.run_task(store, self.s3)
+        first, summary_first = self.flags(store), dict(store.finished)
+        store.item["status"] = "analyzing"
+        self.run_task(store, self.s3)
+        self.assertEqual(self.flags(store), first)
+        self.assertEqual(store.finished["flagged"], summary_first["flagged"])
+
+
 class ZipMode(Base):
     def setUp(self):
         super().setUp()
@@ -245,7 +287,8 @@ class ZipMode(Base):
         self.assertEqual(sorted(store.units), [("z9", 1)])
         first = store.units[("z9", 1)]
         self.run_task(store, self.s3)
-        self.assertIs(store.units[("z9", 1)], first)  # not written again
+        # Not written again by the unit loop (only rewritten with its flags), so the same row, now with quality.
+        self.assertEqual(store.units[("z9", 1)], [dict(first[0], quality=quality.empty_quality())])
         self.assertEqual(sorted(store.units), [("z9", 1), ("z9", 2), ("z9", 3)])
 
     def test_a_zip_that_cannot_be_opened_is_unit_zero(self):
@@ -335,6 +378,21 @@ class Dynamo(unittest.TestCase):
         self.assertEqual(items[0]["frameType"], {"S": "bias"})
         self.assertNotIn("frameType", items[1])
         self.assertEqual(json.loads(items[0]["row"]["S"]), rows[0])
+
+    def test_replace_rows_rewrites_only_changed_rows_in_the_partition(self):
+        rows = [dict(task.analyze.base_row("f", "a.fits")), dict(task.analyze.base_row("f", "b.fits"))]
+        text = [json.dumps(r, ensure_ascii=False, allow_nan=False, separators=(",", ":")) for r in rows]
+        sks = [task.row_sk(KEY, "f", 0, n) for n in range(2)]
+        client = FakeDynamo(pages=[{"Items": [{"sk": {"S": sks[0]}, "row": {"S": text[0]}},
+                                              {"sk": {"S": sks[1]}, "row": {"S": text[1]}}]}])
+        changed = [rows[0], dict(rows[1], flags=["trail"])]
+        self.store(client).replace_rows(changed)
+        updates = [kw for op, kw in client.calls if op == "update_item"]
+        self.assertEqual(len(updates), 1)
+        self.assertEqual(updates[0]["Key"], {"pk": {"S": f"REQ#{REQ}"}, "sk": {"S": sks[1]}})
+        self.assertEqual(json.loads(updates[0]["ExpressionAttributeValues"][":r"]["S"]), changed[1])
+        with self.assertRaises(ValueError):
+            self.store(FakeDynamo()).replace_rows(changed)
 
     def test_status_updates_are_conditional(self):
         client = FakeDynamo()

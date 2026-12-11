@@ -1019,6 +1019,60 @@ export const GLOSSARY = {
     article: 'reading-the-analysis',
     anchor: 'checks',
   },
+  'light-curve': {
+    term: 'Light curve',
+    definition: 'How bright the target was in each frame over time, measured against comparison stars. Excluded frames are grey.',
+    article: 'reading-a-light-curve',
+    anchor: 'differential',
+  },
+  'differential-photometry': {
+    term: 'Differential photometry',
+    definition: 'Measuring the target against nearby comparison stars in the same frame, so clouds and airmass cancel and only real changes remain.',
+    article: 'reading-a-light-curve',
+    anchor: 'differential',
+  },
+  'comparison-star': {
+    term: 'Comparison star',
+    definition: 'A steady star near the target, used as a yardstick. A group of them, the ensemble, is chosen automatically.',
+    article: 'reading-a-light-curve',
+    anchor: 'ensemble',
+  },
+  'check-star': {
+    term: 'Check star',
+    definition: 'A steady star kept out of the ensemble and measured like the target. Its curve should be flat; if not, the target’s wobble may not be real.',
+    article: 'reading-a-light-curve',
+    anchor: 'ensemble',
+  },
+  'photometry-aperture': {
+    term: 'Aperture',
+    definition: 'The circle in which a star’s light is added up. Its size follows the measured star size (FWHM) of your frames.',
+    article: 'reading-a-light-curve',
+    anchor: 'apertures',
+  },
+  'annulus': {
+    term: 'Annulus',
+    definition: 'The ring around a star that is used to estimate the sky’s light, which is then subtracted from the aperture.',
+    article: 'reading-a-light-curve',
+    anchor: 'apertures',
+  },
+  'bjd-tdb': {
+    term: 'BJD_TDB',
+    definition: 'Barycentric Julian Date in dynamical time: the time corrected to the Sun’s centre, so observations from anywhere line up. Taken from the header’s mid-exposure.',
+    article: 'reading-a-light-curve',
+    anchor: 'time',
+  },
+  'relative-flux': {
+    term: 'Relative flux',
+    definition: 'The target’s brightness divided by the comparison stars’, scaled so the average is 1. A transit shows as a dip below 1.',
+    article: 'reading-a-light-curve',
+    anchor: 'differential',
+  },
+  'frame-airmass': {
+    term: 'Airmass',
+    definition: 'How much air the light crossed in that frame: 1 at the zenith, about 2 at 30° altitude. A curve that follows airmass is suspect.',
+    article: 'reading-a-light-curve',
+    anchor: 'airmass',
+  },
 } as const satisfies Record<string, GlossaryEntry>;
 
 export type GlossaryKey = keyof typeof GLOSSARY;
