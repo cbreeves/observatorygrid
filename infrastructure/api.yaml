@@ -1626,8 +1626,10 @@ Resources:
                 Action: [logs:CreateLogStream, logs:PutLogEvents]
                 Resource: !Sub ${RequestsLogGroup.Arn}:*
               # Science requests (docs/design/science-requests.md §9): REQ#<id> items
-              # only (the request and its commitments). The owner is checked in code.
-              # No Scan, no batch writes.
+              # only (the request, its commitments, and its COMP# comparison stars,
+              # docs/design/photometry.md §2 decision 3). The owner is checked in code.
+              # No Scan, no batch writes. The comparison stars come from AAVSO VSP over
+              # the internet: the function runs outside a VPC and needs no IAM for it.
               - Sid: Requests
                 Effect: Allow
                 Action:
