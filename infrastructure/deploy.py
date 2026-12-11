@@ -22,8 +22,10 @@ Steps (run in the order given):
     costs-fetch   invoke the platform costs fetch now (normally daily at 07:00 UTC)
     analysis      frame-analysis stack: private VPC, endpoints, ECR, ECS, state machine
     analysis-image  build the analysis image (analysis/) and push it to ECR, tagged with the git SHA
+    origin-secret write a new random origin secret (SSM parameter) that CloudFront sends to the API
     foundation    certificate hosting site
     app           email identity artifacts api hosting site
+    origin-rotate origin-secret api hosting api (rotate the origin secret without downtime)
 
 Only the Python standard library is used; the AWS CLI must be on PATH (and Docker
 for analysis-image).
@@ -34,10 +36,12 @@ import argparse
 import json
 import os
 import re
+import secrets
 import shlex
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 import uuid
 from datetime import datetime, timezone
@@ -71,7 +75,14 @@ PROVIDER_SECRETS = {
 GROUPS = {
     "foundation": ["certificate", "hosting", "site"],
     "app": ["email", "identity", "artifacts", "api", "hosting", "site"],
+    # README "Origin secret": the API accepts the new and the old secret, CloudFront switches to the
+    # new one, then the API stops accepting the old one.
+    "origin-rotate": ["origin-secret", "api", "hosting", "api"],
 }
+
+# The secret CloudFront adds to API requests as x-og-origin-verify (docs/design/authorization.md §13).
+# A standard-tier String parameter (free); both templates resolve it by version at deploy time.
+ORIGIN_PARAMETER = "/observatorygrid/origin-verify"
 
 
 # What the human checks in the api step's change set before executing it (README "5. API").
@@ -111,6 +122,11 @@ API_REVIEW_CHECKS = [
     "the exports observatorygrid-requests-table-arn and observatorygrid-requests-table-name are Adds (the "
     "RequestsTableName output gains an export); the route GET /api/responses/{id}/photometry is an Add (run "
     "authz-bootstrap afterwards)",
+    # Origin verification (T-126, docs/design/authorization.md section 13).
+    "every function behind the HTTP API (Auth, Profile, UsageCollect, Admin, Researcher, UsageRead, Inbox, "
+    "Equipment, Requests, Responses, Costs) is a Modify that adds only ORIGIN_VERIFY and "
+    "ORIGIN_VERIFY_PREVIOUS; no IAM change; OriginVerifyVersion is the version the hosting stack sends, or "
+    "the new one with OriginVerifyPreviousVersion set to the one it sends",
 ]
 
 # What the human checks in the analysis step's change set (README "9. Frame analysis").
@@ -369,6 +385,33 @@ class DeployError(Exception):
     pass
 
 
+def api_origin_versions(latest: str, sent: str | None, hosting_routes_api: bool) -> tuple[str, str]:
+    """(OriginVerifyVersion, OriginVerifyPreviousVersion) for the api stack.
+
+    The API accepts the latest secret and, while a rotation is under way, the one CloudFront still
+    sends (`sent`, the hosting stack's OriginVerifyVersion). Refuses while CloudFront routes /api/*
+    but sends no header yet: the API would then refuse every request until hosting is deployed.
+    """
+    if not sent:
+        if hosting_routes_api:
+            raise DeployError(
+                "CloudFront does not send the origin header yet, so this API would refuse every request: "
+                "run the hosting step before api (README, Origin secret: origin-secret hosting api)")
+        return latest, ""
+    return latest, "" if sent == latest else sent
+
+
+def hosting_origin_version(latest: str, accepted: set[str] | None) -> str:
+    """The OriginVerifyVersion CloudFront sends. `accepted` is the set of versions the api stack
+    accepts, or None while it predates origin verification (it then ignores the header)."""
+    if accepted is not None and latest not in accepted:
+        raise DeployError(
+            f"the API does not accept origin secret version {latest} yet (it accepts "
+            f"{', '.join(sorted(accepted)) or 'none'}): run the api step first "
+            "(README, Origin secret: origin-rotate runs origin-secret api hosting api)")
+    return latest
+
+
 class Deployer:
     def __init__(self, args: argparse.Namespace):
         self.args = args
@@ -392,7 +435,10 @@ class Deployer:
 
     def query(self, cmd: list[str]) -> str | None:
         """Run a read-only AWS CLI command quietly; None if it fails."""
-        result = subprocess.run(cmd, cwd=ROOT, env=self.env, capture_output=True, text=True)
+        try:
+            result = subprocess.run(cmd, cwd=ROOT, env=self.env, capture_output=True, text=True)
+        except OSError:
+            return None
         if result.returncode != 0:
             return None
         value = result.stdout.strip()
@@ -410,6 +456,30 @@ class Deployer:
                 return f"<{STACKS[step]}.{key}>"
             raise DeployError(f"{STACKS[step]} has no {key} output; deploy the {step} step first")
         return value
+
+    def stack_parameter(self, step: str, key: str, region: str = REGION) -> str | None:
+        """A stack's current parameter value (read-only); None if the stack or parameter is absent or empty."""
+        return self.query([
+            "aws", "cloudformation", "describe-stacks", "--region", region,
+            "--stack-name", STACKS[step],
+            "--query", f"Stacks[0].Parameters[?ParameterKey=='{key}'].ParameterValue",
+            "--output", "text",
+        ])
+
+    def origin_verify_version(self) -> str | None:
+        """The origin secret's latest version (the value itself is never read or printed)."""
+        value = self.query(["aws", "ssm", "describe-parameters", "--region", REGION,
+                            "--parameter-filters", f"Key=Name,Values={ORIGIN_PARAMETER}",
+                            "--query", "Parameters[0].Version", "--output", "text"])
+        return value if value and value.isdigit() else None
+
+    def require_origin_version(self) -> str:
+        latest = self.origin_verify_version()
+        if latest:
+            return latest
+        if self.args.dry_run:
+            return "<origin-secret version>"
+        raise DeployError(f"the SSM parameter {ORIGIN_PARAMETER} does not exist: run the origin-secret step first")
 
     def zone_id(self) -> str:
         if not hasattr(self, "_zone_id"):
@@ -476,8 +546,14 @@ class Deployer:
         api_origin = self.output("api", "ApiOriginDomainName", required=False)
         if api_origin:
             params.append(f"ApiOriginDomainName={api_origin}")
+            # The origin header (docs/design/authorization.md §13): only a version the API accepts.
+            current = self.stack_parameter("api", "OriginVerifyVersion")
+            accepted = {v for v in (current, self.stack_parameter("api", "OriginVerifyPreviousVersion")) if v}
+            version = hosting_origin_version(self.require_origin_version(), accepted if current else None)
+            params.append(f"OriginVerifyVersion={version}")
+            print(f"CloudFront sends origin secret version {version}.")
         else:
-            print("API stack not found: /api/* routing is left unchanged.")
+            print("API stack not found: /api/* routing and the origin header are left unchanged.")
         self.deploy("hosting", INFRA / "hosting.yaml", params)
 
     def step_site(self) -> None:
@@ -601,6 +677,14 @@ class Deployer:
         # Always pass the notice version: 'cloudformation deploy' otherwise keeps the
         # stack's previous value, and the API refuses applications made under any other version.
         params = [f"ResearcherNoticeVersion={researcher_notice_version()}"]
+        # Origin header (docs/design/authorization.md §13): the latest secret, plus the one CloudFront
+        # still sends while a rotation is under way. Always passed, so a finished rotation clears it.
+        hosting_routes_api = bool(self.stack_parameter("hosting", "ApiOriginDomainName"))
+        current, previous = api_origin_versions(self.require_origin_version(),
+                                                self.stack_parameter("hosting", "OriginVerifyVersion"),
+                                                hosting_routes_api)
+        params += [f"OriginVerifyVersion={current}", f"OriginVerifyPreviousVersion={previous}"]
+        print(f"The API accepts origin secret version {current}" + (f" and {previous}." if previous else "."))
         if self.args.authorizer_cache_seconds is not None:
             params.append(f"AuthorizerCacheSeconds={self.args.authorizer_cache_seconds}")
         # Contact Inbox addresses (docs/design/contact-inbox.md §4): passed when given; otherwise the
@@ -620,6 +704,26 @@ class Deployer:
                     capabilities=["CAPABILITY_IAM"], s3_bucket=bucket)
         if self.preview:
             self.print_checks("api", API_REVIEW_CHECKS)
+
+    def step_origin_secret(self) -> None:
+        """Write a new random origin secret as the next version of the SSM parameter. Stacks keep
+        using the version they were deployed with until the api and hosting steps run (origin-rotate)."""
+        self.heading("Origin secret (SSM parameter)")
+        if self.args.review:
+            raise DeployError("origin-secret has no change set; run it without --review")
+        # 64 URL-safe characters. Written from a private temporary file, so the value is never on a
+        # command line or printed; put-parameter prints only the new version.
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "origin-verify.json"
+            if not self.args.dry_run:
+                fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+                with os.fdopen(fd, "w") as f:
+                    json.dump({"Name": ORIGIN_PARAMETER, "Type": "String", "Tier": "Standard", "Overwrite": True,
+                               "Description": "Header CloudFront adds to API requests (docs/design/authorization.md section 13)",
+                               "Value": secrets.token_urlsafe(48)}, f)
+            self.run(["aws", "ssm", "put-parameter", "--region", REGION, "--cli-input-json", f"file://{path}",
+                      "--query", "Version", "--output", "text"])
+        print("New origin secret written. Run api hosting api (or the origin-rotate group) to start using it.")
 
     # -- frame analysis ------------------------------------------------
 
@@ -950,7 +1054,8 @@ def git_sha(value: str) -> str:
 
 
 STEP_NAMES = ["lint", "certificate", "hosting", "site", "email", "email-status",
-              "identity", "artifacts", "api", "authz-bootstrap", "authz-uses", "costs-fetch", "analysis", "analysis-image"]
+              "identity", "artifacts", "api", "authz-bootstrap", "authz-uses", "costs-fetch", "analysis", "analysis-image",
+              "origin-secret"]
 
 
 def parse_args(argv: list[str]) -> argparse.Namespace:
