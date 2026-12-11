@@ -2,7 +2,7 @@
 id: T-127
 title: Usage counting: missing functions and pages
 milestone: M17 Follow-ups and hardening
-status: todo
+status: done
 depends: []
 size: S
 model: sonnet
@@ -26,7 +26,7 @@ Sources: T-115 #1, T-086 #1, T-110 #1, T-065 #1, T-076 #3. Read the full text of
 - Anything not listed above: put it under Follow-ups.
 
 ## Acceptance criteria
-- [ ] Functions and pages counted; tests updated; `tools/ci.sh` passes.
+- [x] Functions and pages counted; tests updated; `tools/ci.sh` passes.
 
 ## Verify
 ```bash
@@ -38,3 +38,5 @@ tools/ci.sh
 -
 
 ## Progress log
+
+- 2026-12-10: Added `costs` and `costs-fetch` to `UsageReadFunction`'s `FUNCTION_NAMES` (`infrastructure/api.yaml`). Added `/help`, `/help/:id`, `/contact`, `/requests/mine`, `/requests/new`, `/requests/:id/edit`, `/requests/:id/commitments` and `/requests/:id/responses` to `USAGE_PAGES` and `BEACON_ROUTES` (pattern only, no slug). `NOT_COUNTED` in `beacon.test.tsx` is now `/admin` and `/dev/ui`; `api/test/usage.test.ts` covers the new patterns. Verify: `npm --prefix api test`, `npm --prefix site test -- --run` (both run inside `tools/ci.sh`) and `tools/ci.sh` all pass (CI OK). No deviations.
