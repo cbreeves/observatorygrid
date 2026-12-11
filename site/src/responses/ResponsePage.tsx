@@ -78,6 +78,8 @@ export default function ResponsePage() {
   const deleteFile = (f: FileView) => {
     call(`${api}/files/${encodeURIComponent(f.id)}`, { method: 'DELETE' }).then(load, (e) => setError(e instanceof ApiError ? e.message : 'Could not delete the file.'));
   };
+  const recheckFile = (f: FileView): Promise<void> =>
+    call(`${api}/files/${encodeURIComponent(f.id)}/inspect`, { method: 'POST' }).then(load, (e) => setError(e instanceof ApiError ? e.message : 'Could not check the file again.'));
   const cancelUnfinished = (u: UploadView) => {
     call(`${api}/uploads/${encodeURIComponent(u.id)}`, { method: 'DELETE' }).then(load, (e) => setError(e instanceof ApiError ? e.message : 'Could not cancel the upload.'));
   };
@@ -122,7 +124,7 @@ export default function ResponsePage() {
   };
 
   const busyUploads = items.length > 0 || unfinished.length > 0 || (response.uploadsInProgress ?? 0) > 0;
-  const uploaderProps = { mode: response.mode, files, unfinished, items, controller, onDeleteFile: deleteFile, onCancelUnfinished: cancelUnfinished };
+  const uploaderProps = { mode: response.mode, files, unfinished, items, controller, onDeleteFile: deleteFile, onRecheckFile: recheckFile, onCancelUnfinished: cancelUnfinished };
 
   return (
     <Stack gap={4}>

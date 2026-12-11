@@ -210,3 +210,23 @@ export function canSubmit(files: readonly Pick<ResponseFile, 'name' | 'inspectio
   }
   return { ok: reasons.length === 0, reasons };
 }
+
+/**
+ * How long after its upload a file without an inspection counts as failed (§6): inspection runs within seconds of
+ * the object's arrival, and Lambda's two asynchronous retries are over within about three minutes.
+ */
+export const RECHECK_AFTER_MS = 10 * 60 * 1000;
+/** The fewest milliseconds between two "Check again" calls for one file, and how many one file gets in all. */
+export const RECHECK_INTERVAL_MS = 60 * 1000;
+export const MAX_RECHECKS = 10;
+
+/**
+ * Whether the observer may ask for a file to be checked again (§6): its inspection failed. Either none was stored
+ * RECHECK_AFTER_MS after the upload (an AWS error outlasted the retries), or the file couldn't be read (a reader
+ * that has improved since, such as zips with prepended data, may read it now).
+ */
+export function canRecheck(f: Pick<ResponseFile, 'inspection' | 'uploadedAt'>, nowMs: number): boolean {
+  if (f.inspection) return f.inspection.status === 'error';
+  const uploaded = Date.parse(f.uploadedAt);
+  return Number.isFinite(uploaded) && nowMs - uploaded >= RECHECK_AFTER_MS;
+}

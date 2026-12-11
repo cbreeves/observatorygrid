@@ -118,3 +118,29 @@ test('reads only the tail through the range reader', async () => {
   assert.deepEqual(reads, [[0, bytes.length]]);
   assert.deepEqual(zipTailRange(20 * 1024 * 1024), { offset: 12 * 1024 * 1024, length: 8 * 1024 * 1024 });
 });
+
+test('self-extracting zips: data prepended before the zip is skipped by re-basing the directory offsets', async () => {
+  // A stub program before an ordinary zip, as self-extractors write it: the zip's offsets count from its own start.
+  const stub = concat(new TextEncoder().encode('MZ'), zeros(5000));
+  const entries = [{ name: 'lights/a.fits', compressed: 1000, uncompressed: 2000 }, { name: 'notes.txt', compressed: 10, uncompressed: 10, method: 0 }];
+  for (const options of [{}, { comment: 'self-extracting' }, { zip64: true }]) {
+    const sfx = concat(stub, zip(entries, options));
+    const r = list(sfx);
+    assert.ok(r.ok, `${JSON.stringify(options)}: ${JSON.stringify(r)}`);
+    assert.equal(r.zip64, 'zip64' in options);
+    assert.deepEqual(r.entries.map((e) => [e.name, e.compressedBytes, e.uncompressedBytes]), [['lights/a.fits', 1000, 2000], ['notes.txt', 10, 10]]);
+  }
+  // A stub larger than the tail that is read: the directory is still found from the end.
+  const big = concat(zeros(9 * 1024 * 1024), zip(entries));
+  const r = await inspectZip(bytesReader(big), big.length);
+  assert.ok(r.ok, JSON.stringify(r));
+  assert.equal(r.declaredEntries, 2);
+  // An executable inside is still flagged.
+  const evil = list(concat(stub, zip([{ name: 'run.exe', compressed: 1, uncompressed: 1 }])));
+  assert.ok(evil.ok && evil.flags.includes('executable'));
+  // A damaged directory after a stub is still corrupt, not mistaken for another place.
+  const damaged = concat(stub, zip(entries));
+  damaged[damaged.length - 22 - (46 + 13) - (46 + 9)] = 0;
+  const bad = list(damaged);
+  assert.ok(!bad.ok && bad.code === 'corrupt', JSON.stringify(bad));
+});

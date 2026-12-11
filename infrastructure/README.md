@@ -466,14 +466,15 @@ and says what to do. It reads the table name from the API stack's
    → `inbox:manage` instead of `admin` (the authorizer adds `admin` and MFA to
    every `/api/admin/*` route; `docs/design/contact-inbox.md` §4); and
    `GET /api/costs` → `authenticated` (`docs/design/platform-costs.md` §5); and
-   the responses routes (`docs/design/request-responses.md` §10): the twelve
+   the responses routes (`docs/design/request-responses.md` §10): the thirteen
    observer routes `POST /api/requests/{id}/responses`,
    `GET /api/responses/mine`, `PUT` and `DELETE /api/responses/{id}`,
    `POST /api/responses/{id}/license`, `/uploads` and `/submit`,
    `POST` and `GET /api/responses/{id}/uploads/{uid}/parts`,
    `POST /api/responses/{id}/uploads/{uid}/complete`,
-   `DELETE /api/responses/{id}/uploads/{uid}` and
-   `DELETE /api/responses/{id}/files/{fid}` → `observer`;
+   `DELETE /api/responses/{id}/uploads/{uid}`,
+   `DELETE /api/responses/{id}/files/{fid}` and its "Check again"
+   `POST /api/responses/{id}/files/{fid}/inspect` (T-125) → `observer`;
    `GET /api/requests/{id}/responses` and `POST /api/responses/{id}/received`
    → `requests:create`; `GET /api/responses/{id}`, its analysis rows
    (`GET /api/responses/{id}/analysis`) and the three comment routes
