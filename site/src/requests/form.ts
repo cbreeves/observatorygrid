@@ -16,6 +16,8 @@ export interface TargetForm {
 export interface ReqForm { key: RequirementKey; strength: Strength; v: Record<string, string>; kinds: string[] }
 export interface Form {
   scienceCase: ScienceCase;
+  /** Custom requests only: measure a light curve (photometry.md decision 1). Ignored for every other case. */
+  photometry: boolean;
   title: string; summary: string; programName: string; programUrl: string;
   creditKind: string; creditDetail: string; extKind: string; extUrl: string; formatNotes: string;
   reportBy: string; observersWanted: string; priority: string;
@@ -103,6 +105,7 @@ export function newForm(scienceCase: ScienceCase): Form {
   const c = t.constraints;
   return {
     scienceCase,
+    photometry: false,
     title: '', summary: '', programName: '', programUrl: '', creditKind: 'acknowledgement', creditDetail: '', extKind: '', extUrl: '',
     formatNotes: '', reportBy: '', observersWanted: s(t.observersWanted), priority: 'normal',
     targets: [emptyTarget()],
@@ -124,6 +127,7 @@ export function toForm(r: RequestInput): Form {
   const region = r.location?.region;
   return {
     ...f,
+    photometry: r.photometry === true,
     title: r.title, summary: r.summary, programName: r.program?.name ?? '', programUrl: r.program?.url ?? '',
     creditKind: r.credit.kind, creditDetail: r.credit.detail ?? '', extKind: r.delivery.externalReport?.kind ?? '', extUrl: r.delivery.externalReport?.url ?? '',
     formatNotes: r.delivery.formatNotes ?? '', reportBy: r.reportBy ?? '', observersWanted: s(r.observersWanted), priority: r.priority,
@@ -241,6 +245,7 @@ export function buildInput(f: Form): Built {
 
   const input = {
     title: f.title, scienceCase: f.scienceCase, summary: f.summary,
+    photometry: f.scienceCase === 'custom' && f.photometry ? true : undefined,
     program: f.programName.trim() || f.programUrl.trim() ? { name: f.programName, url: str(f.programUrl) } : undefined,
     credit: { kind: f.creditKind, detail: str(f.creditDetail) },
     delivery: { externalReport: f.extKind ? { kind: f.extKind, url: str(f.extUrl) } : undefined, formatNotes: str(f.formatNotes) },
@@ -279,7 +284,7 @@ export function checkForm(f: Form, now: number = Date.now()): Checked {
 
 /** The wizard step (index into STEPS) that holds a field. */
 export function stepOf(path: string): number {
-  if (path === 'scienceCase') return 0;
+  if (path === 'scienceCase' || path === 'photometry') return 0;
   if (path.startsWith('targets')) return 2;
   if (path.startsWith('time') || path.startsWith('constraints') || path.startsWith('location')) return 3;
   if (path.startsWith('requirements')) return 4;
@@ -289,7 +294,7 @@ export function stepOf(path: string): number {
 export const fieldId = (path: string): string => `f-${path.replace(/\./g, '-')}`;
 
 const SEGMENTS: Record<string, string> = {
-  title: 'Title', summary: 'Summary', name: 'Name', url: 'Link', detail: 'Detail', kind: 'Kind',
+  title: 'Title', summary: 'Summary', photometry: 'Photometry', name: 'Name', url: 'Link', detail: 'Detail', kind: 'Kind',
   formatNotes: 'Format notes', reportBy: 'Report by', observersWanted: 'Observers wanted', priority: 'Priority',
   raDeg: 'Right ascension', decDeg: 'Declination', magMin: 'Brightest magnitude', magMax: 'Faintest magnitude', band: 'Band', motionArcsecPerMin: 'Motion',
   notes: 'Notes', startUtc: 'Start', endUtc: 'End', untilUtc: 'Until', withinHours: 'Start within', minContinuousMin: 'Continuous coverage',

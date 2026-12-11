@@ -101,7 +101,10 @@ function setup(clockMs = NOW) {
 }
 
 const target = (raDeg: number, decDeg: number, extra: Partial<Target> = {}): Target => ({ name: 'T', raDeg, decDeg, ...extra });
-const request = (targets: Target[], scienceCase: 'variable-stars' | 'deep-imaging' = 'variable-stars') => ({ id: ID, data: { scienceCase, targets } });
+const request = (targets: Target[], scienceCase: 'variable-stars' | 'deep-imaging' | 'custom' = 'variable-stars', photometry?: true) => ({
+  id: ID,
+  data: { scienceCase, targets, ...(photometry ? { photometry } : {}) },
+});
 
 function quiet<T>(fn: () => Promise<T>): Promise<T> {
   const original = console.error;
@@ -130,11 +133,15 @@ test('credit lines: one per source used, no repeats, none for nothing', () => {
   );
 });
 
-test('only time-series science cases need comparison stars', () => {
-  assert.equal(needsComparisonStars('exoplanet-transit'), true);
-  assert.equal(needsComparisonStars('variable-stars'), true);
-  assert.equal(needsComparisonStars('deep-imaging'), false);
-  assert.equal(needsComparisonStars('custom'), false);
+test('transit, variable-star and Custom photometry requests need comparison stars', () => {
+  assert.equal(needsComparisonStars({ scienceCase: 'exoplanet-transit' }), true);
+  assert.equal(needsComparisonStars({ scienceCase: 'variable-stars' }), true);
+  assert.equal(needsComparisonStars({ scienceCase: 'deep-imaging' }), false);
+  assert.equal(needsComparisonStars({ scienceCase: 'custom' }), false);
+  assert.equal(needsComparisonStars({ scienceCase: 'custom', photometry: false }), false);
+  assert.equal(needsComparisonStars({ scienceCase: 'custom', photometry: true }), true);
+  // The flag only means something on a Custom request (the validator rejects it elsewhere).
+  assert.equal(needsComparisonStars({ scienceCase: 'deep-imaging', photometry: true }), false);
 });
 
 // ------------------------------------------------------------ the query
@@ -281,6 +288,18 @@ test('a science case without photometry keeps no comparison stars', async () => 
   await refreshComparisons(deps, request([target(1, 1), target(2, 2)]), now() + 5000);
   const r = await refreshComparisons(deps, request([target(1, 1), target(2, 2)], 'deep-imaging'), now() + 5000);
   assert.deepEqual(r, { fetched: 0, failed: 0, removed: 2, deferred: 0 });
+  assert.equal(db.rows.length, 0);
+  assert.equal(http.calls.length, 2);
+});
+
+test('a Custom request gets comparison stars with photometry on and loses them when it is turned off', async () => {
+  const { db, http, deps, now } = setup();
+  const r1 = await refreshComparisons(deps, request([target(1, 1), target(2, 2)], 'custom', true), now() + 5000);
+  assert.deepEqual(r1, { fetched: 2, failed: 0, removed: 0, deferred: 0 });
+  assert.equal(db.rows.length, 2);
+  assert.equal(http.calls.length, 2);
+  const r2 = await refreshComparisons(deps, request([target(1, 1), target(2, 2)], 'custom'), now() + 5000);
+  assert.deepEqual(r2, { fetched: 0, failed: 0, removed: 2, deferred: 0 });
   assert.equal(db.rows.length, 0);
   assert.equal(http.calls.length, 2);
 });
