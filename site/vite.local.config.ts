@@ -11,6 +11,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { defineConfig, searchForWorkspaceRoot } from 'vite';
 import react from '@vitejs/plugin-react';
+import { viteNotices } from '../tools/third-party-notices.mjs';
 
 const { version } = JSON.parse(readFileSync(resolve(__dirname, 'package.json'), 'utf8')) as { version: string };
 const csp = resolve(__dirname, '../local-infra/.generated/csp.json');
@@ -34,7 +35,7 @@ const serve = {
 
 export default defineConfig({
   define: { __APP_VERSION__: JSON.stringify(version) },
-  plugins: [react()],
+  plugins: [react(), viteNotices({ id: 'local-site', title: 'ObservatoryGrid website (local run)' })],
   build: { outDir: resolve(__dirname, '../build/local-site'), emptyOutDir: true },
   server: serve,
   preview: serve,

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: Apache-2.0
-# Single CI gate: prerequisites, dependencies, API typecheck/tests/bundle, site build, site CSS lint,
+# Single CI gate: prerequisites, dependencies, API typecheck/tests/bundle, site build, the bundles' third-party
+# notices (tools/check_notices.py, T-123), site CSS lint,
 # CloudFormation lint, the Python tests of the repo's tooling and of analysis/, and the blocking security and license
 # checks: secrets (Gitleaks), iac-security (Checkov), python-security (Bandit), licenses. It ends with one
 # informational line about the last tools/security.sh vulnerability report (T-054), which never affects it.
@@ -54,7 +55,7 @@ summary() {
   case "$1" in
     "api tests") sed -n -E 's/^# (pass|fail|skipped|todo) ([0-9]+)$/\1 \2/p' "$STEP_OUT" | paste -sd ' ' ;;
     "python tests" | "analysis tests") grep -E '^Ran [0-9]+ tests' "$STEP_OUT" | tail -n 1 ;;
-    secrets | python-security | licenses) tail -n 1 "$STEP_OUT" ;;
+    secrets | python-security | licenses | notices) tail -n 1 "$STEP_OUT" ;;
     iac-security) grep -E '^Passed checks' "$STEP_OUT" | paste -sd ' ' ;;
     prerequisites) head -n 1 "$STEP_OUT" ;;
   esac
@@ -110,6 +111,8 @@ step "api tests" npm --prefix api test --silent
 step "api bundle" npm --prefix api run --silent build
 step "site deps" deps site
 step "site build" npm --prefix site run --silent build
+# Every package bundled into api/dist/* and site/dist has its licence text in the shipped notices (T-123).
+step notices tools/.venv/bin/python -I -B tools/check_notices.py
 step "site tests" npm --prefix site test --silent
 step "site lint" npm --prefix site run --silent lint:css
 step "cfn-lint" cfn_lint
