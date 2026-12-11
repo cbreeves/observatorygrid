@@ -10,6 +10,8 @@ export interface Access {
   feature?: FlagName;
   /** One permission or several; all must hold. `authenticated` means signed in. */
   permission?: string | string[];
+  /** Alternatives: when set, holding at least one of these also satisfies the permission rule (an OR; combines with `permission` by AND). */
+  anyPermission?: string[];
 }
 
 /** What the rule needs to know about the visitor. */
@@ -24,7 +26,9 @@ export function canSee(access: Access | undefined, state: AccessState): boolean 
   if (!access) return true;
   if (access.feature && !state.features.includes(access.feature)) return false;
   const needs = access.permission === undefined ? [] : Array.isArray(access.permission) ? access.permission : [access.permission];
-  return needs.every((p) => (p === 'authenticated' ? state.signedIn : state.signedIn && state.permissions.includes(p)));
+  const holds = (p: string) => (p === 'authenticated' ? state.signedIn : state.signedIn && state.permissions.includes(p));
+  if (access.anyPermission && !access.anyPermission.some(holds)) return false;
+  return needs.every(holds);
 }
 
 /** The visitor's state, and whether it is known yet. Until it is, nothing gated is visible. */

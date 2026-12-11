@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 import { useMemo, useState } from 'react';
 import { ApiError } from '../auth/api';
-import { Cluster, CheckField, ErrorNote, Field, Group, Stack, Toolbar } from '../ui';
+import { Cluster, CheckField, Tip, ErrorNote, Field, Group, Stack, Toolbar } from '../ui';
 import {
   UNKNOWN, computeCapabilities, displayName, validateTrain,
   type CapabilitySummary, type FieldErrors, type Item, type ItemKind, type Train,
 } from '../../../shared/equipment';
+import type { GlossaryKey } from '../help/glossary';
 import { KIND_LABELS, errorText, newId } from './fields';
 import type { Call, EquipmentData, Nav, SiteView, Target, TrainWithSummary } from './types';
 
@@ -76,27 +77,27 @@ export function CapabilityPanel({ summary, train, items, sites, nav }: {
   const a = summary.automation;
   const flags = ([['autofocus', a.autofocus], ['rotator', a.rotator], ['guided', a.guided], ['go-to', a.goto], ['non-sidereal', a.nonSidereal], ['unattended', a.unattended], ['portable', a.portable]] as const)
     .filter(([, v]) => v === true).map(([k]) => k);
-  const rows: [string, string][] = [
-    ['Effective focal length', `${summary.effectiveFocalLengthMm.toFixed(0)} mm`],
-    ['Focal ratio', `f/${summary.focalRatio.toFixed(1)}`],
-    ['Image scale', `${summary.imageScaleArcsecPerPx.toFixed(2)} ″/px`],
+  const rows: [string, string, TipKey?][] = [
+    ['Effective focal length', `${summary.effectiveFocalLengthMm.toFixed(0)} mm`, 'focal-length'],
+    ['Focal ratio', `f/${summary.focalRatio.toFixed(1)}`, 'f-ratio'],
+    ['Image scale', `${summary.imageScaleArcsecPerPx.toFixed(2)} ″/px`, 'image-scale'],
     ['Sensor size', `${summary.sensorMm.width.toFixed(1)} × ${summary.sensorMm.height.toFixed(1)} mm`],
-    ['Field of view', `${summary.fovArcmin.width.toFixed(1)} × ${summary.fovArcmin.height.toFixed(1)} ′`],
-    ['Resolving power (Dawes)', `${summary.dawesArcsec.toFixed(2)} ″`],
-    ['Sampling', summary.sampling.state === UNKNOWN ? 'unknown: needs a site with seeing' : `${summary.sampling.state} (${summary.sampling.pixelsPerFwhm} px per FWHM)${summary.sampling.note ? `. ${summary.sampling.note}` : ''}`],
+    ['Field of view', `${summary.fovArcmin.width.toFixed(1)} × ${summary.fovArcmin.height.toFixed(1)} ′`, 'fov'],
+    ['Resolving power (Dawes)', `${summary.dawesArcsec.toFixed(2)} ″`, 'resolving-power'],
+    ['Sampling', summary.sampling.state === UNKNOWN ? 'unknown: needs a site with seeing' : `${summary.sampling.state} (${summary.sampling.pixelsPerFwhm} px per FWHM)${summary.sampling.note ? `. ${summary.sampling.note}` : ''}`, 'sampling'],
     ['Filters', summary.filters.length ? summary.filters.join(', ') : 'none'],
     ['Colour', summary.colour],
-    ['Payload', summary.payload.state === UNKNOWN ? 'unknown: some weights not entered' : `${summary.payload.state}: ${summary.payload.totalKg} of ${summary.payload.mountPayloadKg} kg`],
+    ['Payload', summary.payload.state === UNKNOWN ? 'unknown: some weights not entered' : `${summary.payload.state}: ${summary.payload.totalKg} of ${summary.payload.mountPayloadKg} kg`, 'payload'],
     ['Automation', flags.length ? flags.join(', ') : 'none'],
-    ['Timing', t.class === UNKNOWN ? 'not entered' : `${t.class}${t.accuracyMs === UNKNOWN ? '' : `, ${t.accuracyMs} ms`}`],
+    ['Timing', t.class === UNKNOWN ? 'not entered' : `${t.class}${t.accuracyMs === UNKNOWN ? '' : `, ${t.accuracyMs} ms`}`, 'timing-class'],
     ['Speed', `shortest exposure ${fmt(summary.speed.minExposureS, 3)} s, ${fmt(summary.speed.maxFps)} fps (${fmt(summary.speed.maxFpsRoi)} cropped), ${summary.speed.shutter === UNKNOWN ? 'shutter not entered' : `${summary.speed.shutter} shutter`}`],
     ['Spectroscopy', summary.spectroscopy === 'none' ? 'none' : `R ${summary.spectroscopy.resolvingPower}, ${summary.spectroscopy.minNm}–${summary.spectroscopy.maxNm} nm`],
-    ['Limiting magnitude (estimate)', lim.value === UNKNOWN ? 'unknown: needs QE, read noise, sky brightness and seeing' : `V ${lim.value} (SNR ${lim.snr} in ${lim.exposureS} s)`],
+    ['Limiting magnitude (estimate)', lim.value === UNKNOWN ? 'unknown: needs QE, read noise, sky brightness and seeing' : `V ${lim.value} (SNR ${lim.snr} in ${lim.exposureS} s)`, 'limiting-magnitude'],
   ];
   return (
     <Stack gap={3}>
       <dl className="capability" aria-label="Capability summary">
-        {rows.map(([k, v]) => (<div key={k}><dt>{k}</dt><dd>{v}</dd></div>))}
+        {rows.map(([k, v, tip]) => (<div key={k}><dt>{k}{tip && <> <Tip term={tip} /></>}</dt><dd>{v}</dd></div>))}
       </dl>
       <UnknownList entries={unknownEntries(summary, train, items, sites)} nav={nav} />
     </Stack>
@@ -106,17 +107,18 @@ export function CapabilityPanel({ summary, train, items, sites, nav }: {
 // ------------------------------------------------------------ builder
 
 type Slots = Record<string, string>;
-interface SlotDef { key: string; label: string; kind: ItemKind; required?: boolean }
+type TipKey = GlossaryKey;
+interface SlotDef { key: string; label: string; kind: ItemKind; required?: boolean; tip?: TipKey }
 const SLOTS: SlotDef[] = [
-  { key: 'mountId', label: 'Mount', kind: 'mount', required: true },
-  { key: 'opticsId', label: 'Optics', kind: 'optics', required: true },
-  { key: 'correctorId', label: 'Corrector', kind: 'corrector' },
-  { key: 'cameraId', label: 'Camera', kind: 'camera', required: true },
-  { key: 'wheelId', label: 'Filter wheel', kind: 'filter-wheel' },
-  { key: 'guiderId', label: 'Guider', kind: 'guider' },
-  { key: 'focuserId', label: 'Focuser', kind: 'focuser' },
-  { key: 'timingId', label: 'Timing device', kind: 'timing-device' },
-  { key: 'spectrographId', label: 'Spectrograph', kind: 'spectrograph' },
+  { key: 'mountId', label: 'Mount', kind: 'mount', tip: 'train-mount', required: true },
+  { key: 'opticsId', label: 'Optics', kind: 'optics', tip: 'train-optics', required: true },
+  { key: 'correctorId', label: 'Corrector', kind: 'corrector', tip: 'train-corrector' },
+  { key: 'cameraId', label: 'Camera', kind: 'camera', tip: 'train-camera', required: true },
+  { key: 'wheelId', label: 'Filter wheel', kind: 'filter-wheel', tip: 'train-wheel' },
+  { key: 'guiderId', label: 'Guider', kind: 'guider', tip: 'train-guider' },
+  { key: 'focuserId', label: 'Focuser', kind: 'focuser', tip: 'train-focuser' },
+  { key: 'timingId', label: 'Timing device', kind: 'timing-device', tip: 'train-timing' },
+  { key: 'spectrographId', label: 'Spectrograph', kind: 'spectrograph', tip: 'train-spectrograph' },
 ];
 
 function trainToSlots(t?: Train): Slots {
@@ -187,8 +189,8 @@ function Builder({ data, call, train, nav, onDone }: { data: EquipmentData; call
     }
   };
 
-  const select = (def: { key: string; label: string; required?: boolean }, options: Item[]) => (
-    <Field key={def.key} id={`train-${def.key}`} label={def.label} error={errorText(errors[def.key])}>
+  const select = (def: { key: string; label: string; required?: boolean; tip?: TipKey }, options: Item[]) => (
+    <Field key={def.key} id={`train-${def.key}`} tip={def.tip} label={def.label} error={errorText(errors[def.key])}>
       <select value={slots[def.key] ?? ''} onChange={(e) => set(def.key, e.target.value)}>
         <option value="">{def.required ? 'Choose…' : 'None'}</option>
         {options.map((i) => <option key={i.id} value={i.id}>{displayName(i)}</option>)}
@@ -213,13 +215,13 @@ function Builder({ data, call, train, nav, onDone }: { data: EquipmentData; call
         {SLOTS.slice(0, 5).map((s) => select(s, ofKind(s.kind)))}
         {wheelSlots
           ? Array.from({ length: wheelSlots.slots }, (_, i) => i + 1).map((n) =>
-              select({ key: `slot${n}`, label: `Wheel slot ${n}` }, ofKind('filter').filter((f) => f.kind === 'filter' && f.size === wheelSlots.size)))
-          : select({ key: 'filterId', label: 'Fixed filter' }, ofKind('filter'))}
+              select({ key: `slot${n}`, label: `Wheel slot ${n}`, tip: 'train-wheel-slot' }, ofKind('filter').filter((f) => f.kind === 'filter' && f.size === wheelSlots.size)))
+          : select({ key: 'filterId', label: 'Fixed filter', tip: 'train-fixed-filter' }, ofKind('filter'))}
         {errors.wheelSlots && <p className="error">{errorText(errors.wheelSlots)}</p>}
         {SLOTS.slice(5, 6).map((s) => select(s, ofKind(s.kind)))}
-        {slots.guiderId && select({ key: 'guideCameraId', label: 'Guide camera', required: true }, ofKind('camera'))}
+        {slots.guiderId && select({ key: 'guideCameraId', label: 'Guide camera', required: true, tip: 'train-guider' }, ofKind('camera'))}
         {SLOTS.slice(6).map((s) => select(s, ofKind(s.kind)))}
-        <Field id="train-siteId" label="Default site" error={errorText(errors.siteId)}>
+        <Field id="train-siteId" tip="train-site" label="Default site" error={errorText(errors.siteId)}>
           <select value={slots.siteId ?? ''} onChange={(e) => set('siteId', e.target.value)}>
             <option value="">None</option>
             {data.sites.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}

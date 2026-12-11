@@ -81,8 +81,8 @@ const RESEARCHER_REQUESTS_ACCESS: Access = { feature: 'requests', permission: 'r
 
 /** The observer's response screens: the same rule as the My responses navigation item (responses flag, observer permission). */
 const RESPONSES_ACCESS: Access = { feature: 'responses', permission: 'observer' };
-/** The analysis on the response page, which both parties see: the responses flag and a signed-in user (the page itself is gated by the parties' own permissions). */
-const ANALYSIS_ACCESS: Access = { feature: 'responses', permission: 'authenticated' };
+/** The analysis on the response page, which both parties see: the responses flag and an observer or a researcher (requests:create). */
+const ANALYSIS_ACCESS: Access = { feature: 'responses', anyPermission: ['observer', 'requests:create'] };
 /** The researcher's response screens: the same rule as the Responses to my requests item (responses flag, requests:create). */
 const RESEARCHER_RESPONSES_ACCESS: Access = { feature: 'responses', permission: 'requests:create' };
 
