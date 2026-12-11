@@ -134,11 +134,7 @@ test('a failed fetch does not throw', async () => {
 
 // /admin is the private admin area: deliberately not a counted page (like the not-found route), and not in the API's allow-list (T-008 log).
 // /dev/ui is the UI gallery, registered in development builds only (T-036): never a counted page.
-// /help and /help/:id are behind the `help` flag and not counted yet (T-086 follow-up: add them to the API allow-list when help is released).
-// /contact is behind the `contact` flag and not counted yet (T-110 follow-up: add it to the API allow-list when the form is released).
-// /requests/mine, /requests/new, /requests/:id/edit and /requests/:id/commitments are behind the `requests` flag and not counted yet (T-065 follow-up: decide with T-068 whether to count them; the ids make the :id ones unfit as they are).
-// /requests/:id/responses is behind the `responses` flag, and carries an id: not counted either (T-076).
-const NOT_COUNTED = ['/requests/:id/responses', '/admin', '/dev/ui', '/help', '/help/:id', '/contact', '/requests/mine', '/requests/new', '/requests/:id/edit', '/requests/:id/commitments'];
+const NOT_COUNTED = ['/admin', '/dev/ui'];
 
 test('/researcher views are counted by pattern', () => {
   mount('/researcher?x=secret');

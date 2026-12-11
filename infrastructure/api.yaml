@@ -2806,7 +2806,8 @@ Resources:
             "requests":"${RequestsFunction}","responses":"${ResponsesFunction}",
             "observation-inspect":"${ObservationInspectFunction}",
             "responses-sweep":"${ResponsesSweepFunction}","analysis-ready":"${AnalysisReadyFunction}",
-            "usage-collect":"${UsageCollectFunction}"}
+            "usage-collect":"${UsageCollectFunction}",
+            "costs":"${CostsFunction}","costs-fetch":"${CostsFetchFunction}"}
 
   CostsFunction:
     Type: AWS::Lambda::Function
