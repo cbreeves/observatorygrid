@@ -42,14 +42,15 @@ import { sendEmail, type Mailer } from '../lib/researcher-email.ts';
 import { commentEmail, submittedEmail } from '../lib/response-email.ts';
 import { DetailedError, detailed, ID as REQUEST_ID, invalid, type StoredRequest } from '../lib/requests-store.ts';
 import { endedAt, quotaCheckOf, retentionOf, setRetention, uploadRetentionOf } from '../lib/response-retention.ts';
+import { inspectObject, type Outcome } from '../lib/inspection.ts';
 import { ddb } from '../lib/sessions.ts';
 import { count } from '../lib/usage.ts';
 import { SESv2Client } from '@aws-sdk/client-sesv2';
 import { SFNClient } from '@aws-sdk/client-sfn';
 import { executionName, stepFunctionsRunner, type AnalysisRunner } from '../lib/analysis-runner.ts';
 import {
-  FRAME_TYPES, canSubmit, canTransition, checkFile, cleanText, isEditable, MAX_FILES_PER_RESPONSE, MAX_NOTE, MAX_PART_URLS_PER_CALL,
-  MAX_RESPONSES_PER_COMMITMENT, OBSERVER_QUOTA_BYTES,
+  FRAME_TYPES, MAX_RECHECKS, RECHECK_INTERVAL_MS, canRecheck, canSubmit, canTransition, checkFile, cleanText, isEditable, MAX_FILES_PER_RESPONSE, MAX_NOTE,
+  MAX_PART_URLS_PER_CALL, MAX_RESPONSES_PER_COMMITMENT, OBSERVER_QUOTA_BYTES,
   PRESIGN_SECONDS, RESPONSE_MODES, RESPONSE_QUOTA_BYTES, responseKey, uploadPlan, validateLinks, validateUpload,
   type FileCategory, type Inspection, type ResponseMode, type ResponseNight, type ResponseStatus,
 } from '../../../shared/responses/index.ts';
@@ -173,6 +174,9 @@ interface StoredFile {
   /** The warnings computed at inspection (observation-inspect.ts); the views compute them again, live. */
   warnings?: unknown[];
   inspectedAt?: string;
+  /** "Check again" (§6): the last call and how many there have been, for the per-file rate limit. */
+  recheckedAt?: string;
+  rechecks?: number;
 }
 
 interface StoredUpload {
@@ -1067,6 +1071,64 @@ async function deleteOneFile(deps: ResponsesDeps, principal: Principal, id: stri
   return json(200, { deleted: true });
 }
 
+/**
+ * POST /api/responses/{id}/files/{fid}/inspect (the observer's "Check again", §6): a file whose inspection failed
+ * (canRecheck: none stored 10 minutes after the upload, or unreadable) is inspected again, here, by the same code
+ * as on arrival (lib/inspection.ts), and the file comes back with its result. Owner only, before submit (when a
+ * failed zip blocks submitting). Rate-limited per file: one call a minute and MAX_RECHECKS in all, claimed with a
+ * conditional write before anything is read. Logs the response id and the outcome only.
+ */
+async function recheckFile(deps: ResponsesDeps, principal: Principal, id: string | undefined, fileId: string | undefined): Promise<Result> {
+  const r = await loadOwn(deps, principal, id);
+  assertEditable(r);
+  if (!fileId || !UUID.test(fileId)) throw new HttpError(404, 'not_found', 'No such file.');
+  const f = (await getItem(deps, deps.tables.responses, { pk: r.pk, sk: fileSk(r.id, fileId) })) as StoredFile | undefined;
+  if (!f) throw new HttpError(404, 'not_found', 'No such file.');
+  if (!canRecheck(f, deps.clock())) {
+    throw new HttpError(409, 'not_failed', f.inspection ? 'This file has been checked already.' : 'This file is still being checked. Try again in a few minutes.');
+  }
+  try {
+    await deps.db.send(
+      new UpdateCommand({
+        TableName: deps.tables.responses,
+        Key: { pk: f.pk, sk: f.sk },
+        UpdateExpression: 'SET recheckedAt = :now, rechecks = if_not_exists(rechecks, :zero) + :one',
+        ConditionExpression:
+          'attribute_exists(pk) AND (attribute_not_exists(recheckedAt) OR recheckedAt <= :cutoff) AND (attribute_not_exists(rechecks) OR rechecks < :max)',
+        ExpressionAttributeValues: {
+          ':now': now(deps), ':zero': 0, ':one': 1, ':max': MAX_RECHECKS,
+          ':cutoff': new Date(deps.clock() - RECHECK_INTERVAL_MS).toISOString(),
+        },
+      }),
+    );
+  } catch (err) {
+    if (!isCancelled(err)) throw err;
+    const fresh = (await getItem(deps, deps.tables.responses, { pk: f.pk, sk: f.sk })) as StoredFile | undefined;
+    if (!fresh) throw new HttpError(404, 'not_found', 'No such file.');
+    if ((fresh.rechecks ?? 0) >= MAX_RECHECKS) {
+      throw new HttpError(429, 'rate_limited', 'This file has been checked again too many times. Delete it and upload it again.');
+    }
+    throw new HttpError(429, 'rate_limited', 'This file was checked a moment ago. Wait a minute and try again.');
+  }
+  const inspectDeps = { db: deps.db, s3: deps.s3, tables: { responses: deps.tables.responses, requests: deps.tables.requests }, bucket: deps.bucket, clock: deps.clock };
+  const key = { requestId: r.requestId, responseKey: r.id, fileId: f.id, s3Key: f.s3Key };
+  let outcome: Outcome;
+  try {
+    ({ outcome } = await inspectObject(inspectDeps, key, f.bytes));
+  } catch (err) {
+    console.error('responses: check again failed', { responseId: `${r.requestId}.${r.id}`, error: err instanceof Error ? err.name : 'Error' });
+    throw new HttpError(503, 'inspection_failed', 'The file could not be checked. Try again later.');
+  }
+  console.log(JSON.stringify({ event: 'responses.recheck', outcome, responseId: `${r.requestId}.${r.id}` }));
+  count('event', 'responses.file-rechecked');
+  const [file, request] = await Promise.all([
+    getItem(deps, deps.tables.responses, { pk: f.pk, sk: f.sk }) as Promise<StoredFile | undefined>,
+    getRequest(deps, r.requestId),
+  ]);
+  if (!file || outcome === 'gone' || outcome === 'orphan') throw new HttpError(404, 'not_found', 'No such file.');
+  return json(200, { file: fileView(file, request, r) });
+}
+
 // ------------------------------------------------------------ submit (§4)
 
 function canSubmitNow(r: StoredResponse, files: StoredFile[]): { ok: boolean; reasons: string[] } {
@@ -1730,6 +1792,7 @@ export function responsesRoutes(deps: () => ResponsesDeps): Routes {
     }),
     'DELETE /api/responses/{id}/uploads/{uid}': observer({ body: false, handle: ({ principal, event }) => abortUpload(d(), principal, pathParam(event, 'id'), pathParam(event, 'uid')) }),
     'DELETE /api/responses/{id}/files/{fid}': observer({ body: false, handle: ({ principal, event }) => deleteOneFile(d(), principal, pathParam(event, 'id'), pathParam(event, 'fid')) }),
+    'POST /api/responses/{id}/files/{fid}/inspect': observer({ body: false, handle: ({ principal, event }) => recheckFile(d(), principal, pathParam(event, 'id'), pathParam(event, 'fid')) }),
     'POST /api/responses/{id}/submit': observer({ body: false, handle: ({ principal, event }) => detailed(() => submit(d(), principal, pathParam(event, 'id'))) }),
     'POST /api/responses/{id}/received': researcher({ body: false, handle: ({ principal, event }) => markReceived(d(), principal, pathParam(event, 'id')) }),
     // Both parties (and admins deleting): who may do what is decided in code.

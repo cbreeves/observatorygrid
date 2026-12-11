@@ -2,7 +2,9 @@
 // Inspection on arrival (docs/design/request-responses.md §6; T-074): every format from byte ranges only, a corrupt
 // file, a zip with an executable (which then blocks submit), the location and observer warnings (stored as presence
 // only), an object that arrives before its upload is completed, the completion racing inspection, deleted and
-// unknown objects, idempotence, and logs without keys or header values. In-memory tables and bucket; no AWS.
+// unknown objects, idempotence, and logs without keys or header values; the archive's copy events and responses past
+// inspection are ignored (T-125); "Check again" re-runs a failed inspection for the observer, rate-limited, and refuses
+// everyone else. In-memory tables and bucket; no AWS.
 import { test, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import type { APIGatewayProxyEventV2 } from 'aws-lambda';
@@ -29,6 +31,8 @@ let db: FakeDb;
 let s3: FakeS3;
 let logs: string[];
 let ids: number;
+/** The clock of both functions; tests move it forward. */
+let clock: number;
 const original = { log: console.log, error: console.error };
 
 beforeEach(() => {
@@ -36,6 +40,7 @@ beforeEach(() => {
   s3 = new FakeS3();
   logs = [];
   ids = 0;
+  clock = NOW;
   process.env.USAGE_TABLE = 'usage';
   setUsageWriter(async () => {});
   console.log = (...args: unknown[]) => void logs.push(args.map(String).join(' '));
@@ -64,7 +69,7 @@ afterEach(() => {
   delete process.env.USAGE_TABLE;
 });
 
-const inspectDeps = (): InspectDeps => ({ db: db.client, s3, tables: { responses: 'responses', requests: 'requests' }, bucket: BUCKET, clock: () => NOW });
+const inspectDeps = (): InspectDeps => ({ db: db.client, s3, tables: { responses: 'responses', requests: 'requests' }, bucket: BUCKET, clock: () => clock });
 
 /** A response item and one completed file item for `name` in `category`/`group`, with its object. */
 function seedFile(name: string, bytes: Uint8Array, category = 'science', group = 'WASP-12/R', fileId = 'cccccccc-0000-4000-8000-000000000001'): string {
@@ -85,9 +90,9 @@ function seedFile(name: string, bytes: Uint8Array, category = 'science', group =
 }
 
 /** The S3 notification for `key`, encoded as S3 encodes keys (spaces as `+`). */
-function event(key: string, size = s3.objects.get(key) ?? 0, bucket = BUCKET) {
+function event(key: string, size = s3.objects.get(key) ?? 0, bucket = BUCKET, eventName = 'ObjectCreated:Put') {
   const encoded = encodeURIComponent(key).replace(/%2F/g, '/').replace(/%20/g, '+');
-  return { Records: [{ eventName: 'ObjectCreated:Put', s3: { bucket: { name: bucket }, object: { key: encoded, size } } }] };
+  return { Records: [{ eventName, s3: { bucket: { name: bucket }, object: { key: encoded, size } } }] };
 }
 
 const fileItem = (fileId = 'cccccccc-0000-4000-8000-000000000001') => db.find('responses', { pk: `REQ#${REQ}`, sk: `FILE#${RESP}#${fileId}` })!;
@@ -199,16 +204,25 @@ function apiDeps(): ResponsesDeps {
     bucket: BUCKET,
     mailer: { client: { send: async () => ({}) }, from: 'ObservatoryGrid <no-reply@example.test>', configurationSet: 'cfg', siteOrigin: 'https://example.test' }, // email isn't under test here (T-073)
     analysis: { configured: false, start: async () => 'unconfigured', stop: async () => {} }, // analysis isn't under test here (T-082)
-    clock: () => NOW,
+    clock: () => clock,
     newId: () => `00000000-0000-4000-8000-${String(++ids).padStart(12, '0')}`,
   };
 }
 const handler = api(responsesRoutes(apiDeps));
 
-async function call(routeKey: string, params: Record<string, string>, body?: unknown) {
+interface Caller {
+  sub: string;
+  permissions: string;
+  features?: string;
+}
+const asObs: Caller = { sub: OBS, permissions: 'authenticated observer' };
+
+async function call(routeKey: string, params: Record<string, string>, body?: unknown, who: Caller | null = asObs) {
   const result = await handler({
     routeKey, headers: {}, pathParameters: params, body: body === undefined ? undefined : JSON.stringify(body), isBase64Encoded: false,
-    requestContext: { authorizer: { lambda: { sub: OBS, username: 'u', permissions: 'authenticated observer', features: 'responses requests' } } },
+    requestContext: who
+      ? { authorizer: { lambda: { sub: who.sub, username: 'u', permissions: who.permissions, features: who.features ?? 'responses requests' } } }
+      : {},
   } as unknown as APIGatewayProxyEventV2);
   return { status: result.statusCode, body: JSON.parse(String(result.body)) as Item };
 }
@@ -345,4 +359,160 @@ test('idempotent: a duplicated or retried event stores the same result', async (
   // An AWS failure is thrown, for Lambda to retry the event.
   const failing = { ...inspectDeps(), s3: { send: async (cmd: unknown) => { if (cmd instanceof GetObjectCommand) throw Object.assign(new Error('x'), { name: 'SlowDown' }); return s3.send(cmd); } } };
   await assert.rejects(inspect(failing, event(key)), /x/);
+});
+
+// ------------------------------------------------------------ archive copies and responses past inspection (T-125)
+
+test('the archive\'s in-place copy (ObjectCreated:Copy) does not trigger inspection: nothing read, nothing written', async () => {
+  const key = seedFile('night.zip', zip([{ name: 'a.fits', compressed: 10, uncompressed: 10 }]), 'archive', '');
+  for (const name of ['ObjectCreated:Copy', 's3:ObjectCreated:Copy']) {
+    assert.deepEqual((await inspect(inspectDeps(), event(key, undefined, BUCKET, name))).outcomes, { copy: 1 });
+  }
+  assert.equal(reads().length, 0);
+  assert.equal(fileItem().inspection, undefined);
+  assert.equal(db.calls.filter((c) => c.name === 'UpdateCommand').length, 0);
+  // Uploads (PUT, multipart completion) are inspected.
+  for (const name of ['ObjectCreated:Put', 'ObjectCreated:CompleteMultipartUpload']) {
+    assert.deepEqual((await inspect(inspectDeps(), event(key, undefined, BUCKET, name))).outcomes, { inspected: 1 });
+  }
+  assert.match(logs.join('\n'), /"outcome":"copy"/);
+  assert.doesNotMatch(logs.join('\n'), /night\.zip|responses\//);
+});
+
+test('objects of a response that is archived, removed or whose files expired are not inspected', async () => {
+  const key = seedFile('f.fits', simpleFits([['IMAGETYP', 'Light']]));
+  const response = db.find('responses', { pk: `REQ#${REQ}`, sk: `RESP#${RESP}` })!;
+  for (const status of ['archived', 'removed', 'files-expired']) {
+    response.status = status;
+    assert.deepEqual((await inspect(inspectDeps(), event(key))).outcomes, { 'past-inspection': 1 }, status);
+  }
+  assert.equal(reads().length, 0);
+  assert.equal(fileItem().inspection, undefined);
+  // Every earlier status is still inspected (a file can arrive late, before or after submit).
+  for (const status of ['draft', 'licensed', 'submitted', 'analyzing', 'analyzed', 'analysis-failed']) {
+    response.status = status;
+    assert.deepEqual((await inspect(inspectDeps(), event(key))).outcomes, { inspected: 1 }, status);
+  }
+});
+
+// ------------------------------------------------------------ "Check again" (T-125)
+
+const RECHECK = 'POST /api/responses/{id}/files/{fid}/inspect';
+const MINUTE = 60 * 1000;
+
+/** A licensed zip response with one completed, uninspected zip (as when inspection failed); its API id and file id. */
+async function uninspectedZip(bytes = zip([{ name: 'frames/a.fits', compressed: 1000, uncompressed: 2000 }])): Promise<{ id: string; fid: string; key: string }> {
+  const id = await licensed('zip');
+  const { uid, key, parts } = await upload(id, { category: 'archive', group: '', name: 'night.zip' }, bytes);
+  const done = await call('POST /api/responses/{id}/uploads/{uid}/complete', { id, uid }, { parts });
+  assert.equal(done.status, 201, JSON.stringify(done.body));
+  s3.bodies.set(key, bytes);
+  const file = db.tables.responses.find((r) => String(r.sk).startsWith('FILE#'))!;
+  return { id, fid: String(file.id), key };
+}
+
+test('Check again: a zip whose inspection never finished is inspected on request, and submit is then allowed', async () => {
+  const { id, fid } = await uninspectedZip();
+  // Too early: inspection may still be running (or retrying).
+  const early = await call(RECHECK, { id, fid });
+  assert.equal(early.status, 409);
+  assert.equal(early.body.error, 'not_failed');
+  assert.equal(reads().length, 0);
+  assert.equal((await call('POST /api/responses/{id}/submit', { id })).status, 409);
+
+  clock += 10 * MINUTE;
+  const r = await call(RECHECK, { id, fid });
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  const file = r.body.file as Item;
+  assert.equal(file.id, fid);
+  assert.equal((file.inspection as Item).format, 'zip');
+  assert.equal((file.inspection as Item).status, 'ok');
+  assert.deepEqual(file.warnings, []);
+  assert.equal(file.s3Key, undefined, 'no key in the view');
+  const stored = db.tables.responses.find((x) => x.id === fid)!;
+  assert.equal(stored.inspectedAt, new Date(clock).toISOString());
+  assert.equal(stored.rechecks, 1);
+  assert.equal((await call('POST /api/responses/{id}/submit', { id })).status, 200);
+  // Logged: the response id and the outcome only.
+  assert.match(logs.join('\n'), /"event":"responses.recheck","outcome":"inspected"/);
+  assert.doesNotMatch(logs.join('\n'), /night\.zip|frames\/a\.fits|responses\/aaaa/);
+});
+
+test('Check again: a file that could not be read is read again (a self-extracting zip, read since T-125)', async () => {
+  const { id, fid } = await uninspectedZip(concat(new TextEncoder().encode('MZ'), zeros(3000), zip([{ name: 'a.fits', compressed: 5, uncompressed: 9 }])));
+  const stored = db.tables.responses.find((x) => x.id === fid)!;
+  // What the earlier reader stored.
+  Object.assign(stored, { inspection: { status: 'error', format: 'zip', code: 'corrupt', message: 'The zip directory lies outside the file.' }, warnings: [], inspectedAt: 'then' });
+  const r = await call(RECHECK, { id, fid });
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  assert.equal(((r.body.file as Item).inspection as Item).status, 'ok');
+  // A file that was read is not checked again.
+  clock += 2 * MINUTE;
+  const again = await call(RECHECK, { id, fid });
+  assert.equal(again.status, 409);
+  assert.equal(again.body.error, 'not_failed');
+});
+
+test('Check again is rate-limited per file: once a minute, ten times in all, claimed before anything is read', async () => {
+  const { id, fid } = await uninspectedZip();
+  clock += 10 * MINUTE;
+  // S3 fails (an AWS error): the call says so, the file stays uninspected, and the attempt counts.
+  const failing = s3.send.bind(s3);
+  s3.send = async (cmd: unknown) => {
+    if (cmd instanceof GetObjectCommand) throw Object.assign(new Error('slow'), { name: 'SlowDown' });
+    return failing(cmd);
+  };
+  const failed = await call(RECHECK, { id, fid });
+  assert.equal(failed.status, 503);
+  assert.equal(failed.body.error, 'inspection_failed');
+  assert.match(logs.join('\n'), /check again failed/);
+  assert.doesNotMatch(logs.join('\n'), /night\.zip|responses\/aaaa/);
+  s3.send = failing;
+  const before = reads().length;
+  const soon = await call(RECHECK, { id, fid });
+  assert.equal(soon.status, 429);
+  assert.equal(soon.body.error, 'rate_limited');
+  assert.equal(reads().length, before, 'nothing read when refused');
+  clock += MINUTE;
+  assert.equal((await call(RECHECK, { id, fid })).status, 200);
+
+  // The tenth call is the last one.
+  const stored = db.tables.responses.find((x) => x.id === fid)!;
+  delete stored.inspection;
+  stored.rechecks = 9;
+  clock += MINUTE;
+  assert.equal((await call(RECHECK, { id, fid })).status, 200);
+  delete stored.inspection;
+  clock += MINUTE;
+  const tooMany = await call(RECHECK, { id, fid });
+  assert.equal(tooMany.status, 429);
+  assert.match(String(tooMany.body.message), /too many times/);
+});
+
+test('Check again: only the owner, before submit, for a file of that response; everyone else is refused and nothing changes', async () => {
+  const { id, fid } = await uninspectedZip();
+  clock += 10 * MINUTE;
+  const snapshot = JSON.stringify(db.tables);
+  const OTHER = '7d7d7d7d-cccc-4ccc-8ddd-555555555555';
+  // Another observer: 404, as for a missing response. The request's owner (no observer permission) and a plain user: 403.
+  assert.equal((await call(RECHECK, { id, fid }, undefined, { sub: OTHER, permissions: 'authenticated observer' })).status, 404);
+  assert.equal((await call(RECHECK, { id, fid }, undefined, { sub: OWNER, permissions: 'authenticated requests:create' })).status, 403);
+  assert.equal((await call(RECHECK, { id, fid }, undefined, { sub: OTHER, permissions: 'authenticated' })).status, 403);
+  // Signed out, and with the flag off.
+  assert.ok(((await call(RECHECK, { id, fid }, undefined, null)).status ?? 0) >= 400);
+  assert.equal((await call(RECHECK, { id, fid }, undefined, { ...asObs, features: 'requests' })).status, 404);
+  // Unknown, malformed or another response's file id, and a malformed response id.
+  assert.equal((await call(RECHECK, { id, fid: 'cccccccc-0000-4000-8000-00000000ffff' })).status, 404);
+  assert.equal((await call(RECHECK, { id, fid: '../x' })).status, 404);
+  assert.equal((await call(RECHECK, { id: `${REQ}.${REQ}`, fid })).status, 404);
+  assert.equal((await call(RECHECK, { id: 'x', fid })).status, 404);
+  assert.equal(JSON.stringify(db.tables), snapshot);
+  assert.equal(reads().length, 0);
+  // After submit the files are frozen (the stored result is shown as it is).
+  const response = db.tables.responses.find((r) => String(r.sk).startsWith('RESP#'))!;
+  response.status = 'submitted';
+  const frozen = await call(RECHECK, { id, fid });
+  assert.equal(frozen.status, 409);
+  assert.equal(frozen.body.error, 'frozen');
+  assert.equal(reads().length, 0);
 });

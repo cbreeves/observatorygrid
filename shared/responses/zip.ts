@@ -3,6 +3,9 @@
 // Zip64 one) in the last bytes of the file and lists the central directory's entries (name, sizes, method), without
 // reading or decompressing any entry. Flags executable entries, compression ratios over 100, absolute or `..`
 // paths and archives with more than 100 000 entries. Never throws on bad bytes.
+// Zips with data prepended (self-extracting archives) keep offsets relative to the zip's own start: when no
+// directory lies at the declared offset, the directory is looked for where it must end (right before the Zip64
+// record or the end record) and the offsets are re-based by the difference.
 import { readError, type ReadError } from './header.ts';
 import type { RangeReader } from './fits.ts';
 
@@ -86,6 +89,10 @@ export function listZip(tail: Uint8Array, fileSize: number): ZipResult {
   let cdSize: number | bigint = view.getUint32(eocd + 12, true);
   let cdOffset: number | bigint = view.getUint32(eocd + 16, true);
   let zip64 = false;
+  /** File offset where the directory must end: the Zip64 record, else the end record. */
+  let directoryEnd = base + eocd;
+  /** How far the offsets are shifted by prepended data, once the Zip64 record has shown it. */
+  let shift = 0;
 
   if (total === 0xffff || cdSize === 0xffffffff || cdOffset === 0xffffffff) {
     const loc = eocd - ZIP64_LOCATOR_LEN;
@@ -94,20 +101,40 @@ export function listZip(tail: Uint8Array, fileSize: number): ZipResult {
         // Exactly 65 535 entries in a classic zip: no Zip64 record, and none needed.
       } else return readError('corrupt', 'The zip directory points to a Zip64 record that is missing.');
     } else {
-      const rec = Number(view.getBigUint64(loc + 8, true)) - base;
-      if (!Number.isSafeInteger(rec) || rec < 0 || rec + ZIP64_EOCD_LEN > tail.length || view.getUint32(rec, true) !== ZIP64_EOCD_SIG) {
-        return readError('corrupt', 'The Zip64 directory record is missing or out of range.');
+      const declaredRec = Number(view.getBigUint64(loc + 8, true));
+      const isRecord = (at: number) => Number.isSafeInteger(at) && at >= 0 && at + ZIP64_EOCD_LEN <= tail.length && view.getUint32(at, true) === ZIP64_EOCD_SIG;
+      let rec = declaredRec - base;
+      if (!isRecord(rec)) {
+        // Prepended data: the record (without extensible data) sits right before its locator.
+        const rebased = loc - ZIP64_EOCD_LEN;
+        if (!isRecord(rebased) || base + rebased <= declaredRec) {
+          return readError('corrupt', 'The Zip64 directory record is missing or out of range.');
+        }
+        shift = base + rebased - declaredRec;
+        rec = rebased;
       }
       zip64 = true;
+      directoryEnd = base + rec;
       total = view.getBigUint64(rec + 32, true);
       cdSize = view.getBigUint64(rec + 40, true);
       cdOffset = view.getBigUint64(rec + 48, true);
     }
   }
   const declared = Number(total);
-  const start = Number(cdOffset) - base;
   const size = Number(cdSize);
-  if (!Number.isSafeInteger(start) || !Number.isSafeInteger(size) || Number(cdOffset) + size > fileSize) {
+  let cdStart = Number(cdOffset) + shift;
+  /** Whether a directory of `size` bytes can start at file offset `at` inside the tail, with an entry's signature. */
+  const directoryAt = (at: number) => {
+    const p = at - base;
+    return Number.isSafeInteger(p) && Number.isSafeInteger(size) && p >= 0 && p + size <= tail.length &&
+      (size === 0 || (p + 4 <= tail.length && view.getUint32(p, true) === CENTRAL_SIG));
+  };
+  if (shift === 0 && !directoryAt(cdStart)) {
+    const rebased = directoryEnd - size;
+    if (rebased > cdStart && directoryAt(rebased)) cdStart = rebased;
+  }
+  const start = cdStart - base;
+  if (!Number.isSafeInteger(start) || !Number.isSafeInteger(size) || cdStart + size > fileSize) {
     return readError('corrupt', 'The zip directory lies outside the file.');
   }
   if (start < 0) return readError('directory-too-large', 'The zip directory is larger than 8 MB.');
