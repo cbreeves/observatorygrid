@@ -40,8 +40,10 @@ export function Warnings({ files, recheck = false }: { files: FileView[]; rechec
   );
 }
 
-export default function Review({ response, files, blockers, busyUploads, onSubmit }: {
+export default function Review({ response, observerUsedBytes, files, blockers, busyUploads, onSubmit }: {
   response: ResponseView;
+  /** What the observer has stored or reserved in all their responses (undefined: not known). */
+  observerUsedBytes?: number;
   files: FileView[];
   /** Why submitting is refused now (from the API), without the "uploads in progress" case. */
   blockers: string[];
@@ -67,7 +69,7 @@ export default function Review({ response, files, blockers, busyUploads, onSubmi
       <Stack gap={3}>
         <p>
           {response.fileCount} of {MAX_FILES_PER_RESPONSE.toLocaleString('en-US')} files, {formatBytes(response.bytes)} of {formatBytes(RESPONSE_QUOTA_BYTES)} for this response
-          (and {formatBytes(OBSERVER_QUOTA_BYTES)} in all your responses). <Tip term="quota" />
+          (and {observerUsedBytes === undefined ? '' : `${formatBytes(observerUsedBytes)} of `}{formatBytes(OBSERVER_QUOTA_BYTES)} in all your responses). <Tip term="quota" />
         </p>
         <Warnings files={files} recheck />
         {blocked && (

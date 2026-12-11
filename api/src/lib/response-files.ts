@@ -134,7 +134,7 @@ export async function addCounters(deps: Pick<PurgeDeps, 'db' | 'table'>, key: { 
 }
 
 /** Deletes one item and returns what it held, or undefined when it was already gone. */
-async function take(deps: Pick<PurgeDeps, 'db' | 'table'>, item: Raw): Promise<Raw | undefined> {
+export async function take(deps: Pick<PurgeDeps, 'db' | 'table'>, item: Raw): Promise<Raw | undefined> {
   const out = (await deps.db.send(
     new DeleteCommand({ TableName: deps.table, Key: { pk: item.pk, sk: item.sk }, ReturnValues: 'ALL_OLD' }),
   )) as { Attributes?: Raw };

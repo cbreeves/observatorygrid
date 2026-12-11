@@ -1450,6 +1450,41 @@ test('re-run: requests:moderate, from analysis-failed (or never started) only, a
   assert.equal(executions.at(-1)!.name, `${id}.r3`);
 });
 
+test('re-run with reanalyzeAll deletes the response\'s analysis rows first, and the audit entry says so', async () => {
+  const id = await submitted();
+  const other = await submitted();
+  const fa = '00000000-0000-4000-8000-0000000000a1';
+  analysisRow(id, fa, 0, 0, rowOf(fa, 0, 'science'));
+  analysisRow(id, fa, 1, 0, rowOf(fa, 1, null));
+  analysisRow(other, fa, 0, 0, rowOf(fa, 0, 'science'));
+  const rows = (k: string) => db.tables.responses.filter((i) => String(i.sk).startsWith(`ANALYSIS#${keyPart(k)}#`)).length;
+  responseItem(id)!.status = 'analysis-failed';
+  assert.equal((await call(RERUN, { id }, { reason: 'Redo', reanalyzeAll: 'yes' }, asAdmin)).status, 400);
+  assert.equal(rows(id), 2);
+  assert.equal((await call(RERUN, { id }, { reason: 'Redo', reanalyzeAll: true }, asObs)).status, 403);
+  assert.equal(rows(id), 2);
+  const r = await call(RERUN, { id }, { reason: 'Redo', reanalyzeAll: true }, asAdmin);
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  assert.equal(rows(id), 0);
+  assert.equal(rows(other), 1);
+  assert.deepEqual(db.tables.authz.at(-1)!.after, { status: 'analyzing', runs: 2, reason: 'Redo', reanalyzeAll: true });
+  // Without the option the rows stay.
+  analysisRow(id, fa, 0, 0, rowOf(fa, 0, 'science'));
+  responseItem(id)!.status = 'analysis-failed';
+  assert.equal((await call(RERUN, { id }, { reason: 'Again' }, asAdmin)).status, 200);
+  assert.equal(rows(id), 1);
+});
+
+test('the observer\'s own response view carries their stored and reserved bytes over all responses', async () => {
+  const id = await licensed();
+  assert.equal((await call('GET /api/responses/{id}', { id }, undefined, asObs)).body.observerUsedBytes, 0);
+  db.tables.responses.push({ pk: `OBS#${OBS}`, sk: 'QUOTA', usedBytes: 123_456, reservedBytes: 0, storedBytes: 123_456 });
+  const r = await call('GET /api/responses/{id}', { id }, undefined, asObs);
+  assert.equal(r.body.observerUsedBytes, 123_456);
+  const res = await call('GET /api/responses/{id}', { id }, undefined, asOwner);
+  assert.ok(!('observerUsedBytes' in res.body));
+});
+
 test('re-run: an execution that cannot start puts the status back and fails; without a state machine it is refused', async () => {
   const id = await submitted();
   responseItem(id)!.status = 'analysis-failed';
