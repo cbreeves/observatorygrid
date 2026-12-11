@@ -10,9 +10,9 @@ export interface AdminRequest {
   publishedAt?: string;
   updatedAt: string;
   ownerSub: string;
-  /** Not sent by the API yet (follow-up on T-063): the table shows a dash until it is. */
+  /** The owner's display name (absent when their profile has none) and the commitments held. */
   ownerName?: string;
-  commitments?: number;
+  commitments: number;
   moderation?: { reason: string; at: string };
 }
 export interface AdminRequestList {

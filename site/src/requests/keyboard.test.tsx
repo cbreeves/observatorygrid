@@ -21,7 +21,7 @@ import RequestCommitmentsPage from './RequestCommitmentsPage';
 import RequestWizard from './RequestWizard';
 
 const STORED: OwnerRequest = {
-  id: 'r1', status: 'published', version: 3, createdAt: '2026-12-01T00:00:00.000Z', updatedAt: '2026-12-02T00:00:00.000Z', publishedAt: '2026-12-02T00:00:00.000Z',
+  id: 'r1', commitments: 0, status: 'published', version: 3, createdAt: '2026-12-01T00:00:00.000Z', updatedAt: '2026-12-02T00:00:00.000Z', publishedAt: '2026-12-02T00:00:00.000Z',
   title: 'WASP-12b transit', scienceCase: 'exoplanet-transit', summary: 'Time the transit.', credit: { kind: 'acknowledgement' }, delivery: {},
   observersWanted: 5, priority: 'normal',
   targets: [{ name: 'WASP-12', raDeg: 97.6, decDeg: 29.67 }],

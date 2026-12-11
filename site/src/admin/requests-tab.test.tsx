@@ -22,7 +22,7 @@ import AdminPage from './AdminPage';
 
 const REQ = (o: object = {}) => ({
   id: '11111111-1111-4111-8111-111111111111', title: 'Transit of WASP-12b', scienceCase: 'exoplanet-transit', status: 'published',
-  publishedAt: '2026-12-01T10:00:00.000Z', updatedAt: '2026-12-01T10:00:00.000Z', ownerSub: 'sub-r', ...o,
+  publishedAt: '2026-12-01T10:00:00.000Z', updatedAt: '2026-12-01T10:00:00.000Z', ownerSub: 'sub-r', commitments: 0, ...o,
 });
 const CLOSED = REQ({ id: '22222222-2222-4222-8222-222222222222', title: 'Old campaign', status: 'closed' });
 

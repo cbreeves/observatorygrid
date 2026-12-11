@@ -661,3 +661,36 @@ test('a request changed between the read and the audited write is not unpublishe
   assert.equal(r.status, 409);
   assert.equal(meta(id).status, 'published');
 });
+
+// ------------------------------------------------------------ names and counts (T-131)
+
+test('the admin list gives each owner\'s display name (one profile read per owner) and the commitments held', async () => {
+  db.other.profiles!.push({ sub: ME, givenName: 'Ada', familyName: 'Lovelace' });
+  const a = await published();
+  const b = await published(request(), { sub: OTHER });
+  commit(a, OBSERVER);
+  commit(a, ADMIN, 'needs-recheck');
+  commit(a, OTHER, 'withdrawn');
+  const r = await call('GET /api/admin/requests', undefined, undefined, asAdmin);
+  assert.equal(r.status, 200);
+  const byId = new Map((r.body.requests as Item[]).map((x) => [x.id, x]));
+  assert.equal(byId.get(a)!.ownerName, 'Ada Lovelace');
+  assert.equal(byId.get(a)!.commitments, 2, 'withdrawn ones do not count');
+  assert.equal(byId.get(b)!.ownerName, undefined, 'no profile name: omitted');
+  assert.equal(byId.get(b)!.commitments, 0);
+  assert.deepEqual(db.calls.filter((c) => c.input.TableName === 'profiles').map((c) => (c.input.Key as Item).sub).sort(), [ME, OTHER].sort());
+});
+
+test('GET /api/requests/mine carries the commitment count of each request, drafts 0, and only the caller\'s', async () => {
+  const pub = await published();
+  const draft = await created();
+  const theirs = await published(request(), { sub: OTHER });
+  commit(pub, OBSERVER);
+  commit(pub, ADMIN);
+  commit(pub, OTHER, 'withdrawn');
+  commit(theirs, OBSERVER);
+  const list = (await call('GET /api/requests/mine')).body.requests as Item[];
+  assert.equal(list.find((x) => x.id === pub)!.commitments, 2);
+  assert.equal(list.find((x) => x.id === draft)!.commitments, 0);
+  assert.ok(!list.some((x) => x.id === theirs));
+});

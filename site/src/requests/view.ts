@@ -15,6 +15,8 @@ export interface OwnerRequest extends RequestInput {
   publishedAt?: string;
   changedAt?: string;
   moderation?: { reason: string; at: string };
+  /** Observers holding a commitment (counted by the API). */
+  commitments: number;
 }
 
 /** One commitment as its request's owner sees it (api/src/lib/request-observers.ts sharedView). */

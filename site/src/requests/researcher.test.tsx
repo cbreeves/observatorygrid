@@ -28,6 +28,7 @@ import MyRequestsPage from './MyRequestsPage';
 import RequestWizard from './RequestWizard';
 
 const STORED: OwnerRequest = {
+  commitments: 0,
   id: 'r1', status: 'published', version: 3, createdAt: '2026-12-01T00:00:00.000Z', updatedAt: '2026-12-02T00:00:00.000Z', publishedAt: '2026-12-02T00:00:00.000Z',
   title: 'WASP-12b transit', scienceCase: 'exoplanet-transit', summary: 'Time the transit.', credit: { kind: 'acknowledgement' }, delivery: {},
   observersWanted: 5, priority: 'normal',
@@ -355,11 +356,11 @@ describe('My requests', () => {
           active: 2, limits: { active: 20 },
           requests: [
             req('d', 'draft', { moderation: { reason: 'Please name the program.', at: '2026-12-05T00:00:00Z' } }),
-            req('p', 'published'), req('c', 'closed'), req('x', 'cancelled'), req('e', 'expired'),
+            req('p', 'published', { commitments: 2 }), req('c', 'closed'), req('x', 'cancelled'), req('e', 'expired'),
           ],
         };
       }
-      return { commitments: [{}, {}] };
+      return {};
     };
     mount('/requests/mine', <MyRequestsPage />, '/requests/mine');
     await screen.findByText('Request d');
@@ -374,7 +375,9 @@ describe('My requests', () => {
       expect(links(id)).toEqual([`Commitments to Request ${id}`]);
     }
     expect(screen.getByText(/Please name the program/)).toBeTruthy();
-    await waitFor(() => expect(within(screen.getByText('Request p').closest('tr')!).getByText('2 / 5')).toBeTruthy());
+    expect(within(screen.getByText('Request p').closest('tr')!).getByText('2 / 5')).toBeTruthy();
+    // One list call: no call per request.
+    expect(calls.filter((c) => c.path.endsWith('/commitments'))).toEqual([]);
     expect(within(screen.getByText('Request d').closest('tr')!).getByText('—')).toBeTruthy();
   });
 

@@ -28,7 +28,6 @@ export default function MyRequestsPage() {
   usePageTitle('My requests');
   const { call } = useAuth();
   const [data, setData] = useState<Mine | null>(null);
-  const [counts, setCounts] = useState<Record<string, number>>({});
   const [error, setError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [pending, setPending] = useState<{ request: OwnerRequest; action: Exclude<Action, 'publish'> } | null>(null);
@@ -39,19 +38,6 @@ export default function MyRequestsPage() {
       const mine = await call<Mine>('/requests/mine');
       setData(mine);
       setError(null);
-      // How many observers committed, for the requests that have been open.
-      const open = mine.requests.filter((r) => r.status !== 'draft');
-      const out = await Promise.all(
-        open.map(async (r) => {
-          try {
-            const c = await call<{ commitments: unknown[] }>(`/requests/${encodeURIComponent(r.id)}/commitments`);
-            return [r.id, c.commitments.length] as const;
-          } catch {
-            return undefined;
-          }
-        }),
-      );
-      setCounts(Object.fromEntries(out.filter((x): x is readonly [string, number] => x !== undefined)));
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Could not load your requests.');
     }
@@ -114,7 +100,7 @@ export default function MyRequestsPage() {
                       {r.moderation && r.status === 'draft' && <p className="error" role="note">Unpublished by an administrator: {r.moderation.reason}</p>}
                     </td>
                     <td>{timeText(r)}</td>
-                    <td>{r.status === 'draft' ? '—' : `${counts[r.id] ?? '…'} / ${r.observersWanted}`}</td>
+                    <td>{r.status === 'draft' ? '—' : `${r.commitments} / ${r.observersWanted}`}</td>
                     <td>
                       <div className="cluster gap-1">
                         {(r.status === 'draft' || r.status === 'published') && (
