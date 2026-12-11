@@ -42,6 +42,11 @@ class Harness:
             return "pl-0123abcd"
         if cmd[1:3] == ["ecr", "describe-images"]:
             return "sha256:abc" if self.pushed else None
+        # The api step's origin secret lookups (T-126): version 1, and no hosting stack parameters.
+        if cmd[1:3] == ["ssm", "describe-parameters"]:
+            return "1"
+        if cmd[1:3] == ["cloudformation", "describe-stacks"] and "Parameters" in cmd[cmd.index("--query") + 1]:
+            return None
         raise AssertionError(f"unexpected query {cmd}")
 
     def step(self, name: str, dirty: str = "") -> str:

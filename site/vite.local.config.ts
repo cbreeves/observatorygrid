@@ -3,7 +3,8 @@
 // The site is built (watching) and served by `vite preview`, not the dev server, because the production
 // Content-Security-Policy (script-src 'self', connect-src 'self') would block the dev server's inline
 // refresh preamble and its websocket. So CSP violations that happen in production show up here too.
-//   - `/api` is proxied to SAM local on 127.0.0.1:3000;
+//   - `/api` is proxied to SAM local on 127.0.0.1:3000, adding the origin header CloudFront adds in AWS
+//     (local-infra/.generated/proxy.json; docs/design/authorization.md §13);
 //   - every response carries the headers in local-infra/.generated/csp.json (from hosting.yaml);
 //   - unknown paths fall back to index.html (single-page app).
 // HTTPS (up.sh --https): OG_LOCAL_HTTPS_CERT and OG_LOCAL_HTTPS_KEY name the mkcert files.
@@ -17,6 +18,9 @@ const { version } = JSON.parse(readFileSync(resolve(__dirname, 'package.json'), 
 const csp = resolve(__dirname, '../local-infra/.generated/csp.json');
 if (!existsSync(csp)) throw new Error('local-infra/.generated/csp.json is missing: run local-infra/generate.py (up.sh does).');
 const headers: Record<string, string> = JSON.parse(readFileSync(csp, 'utf8')).headers;
+const proxyFile = resolve(__dirname, '../local-infra/.generated/proxy.json');
+if (!existsSync(proxyFile)) throw new Error('local-infra/.generated/proxy.json is missing: run local-infra/generate.py (up.sh does).');
+const originHeaders: Record<string, string> = JSON.parse(readFileSync(proxyFile, 'utf8')).headers;
 
 const cert = process.env.OG_LOCAL_HTTPS_CERT;
 const key = process.env.OG_LOCAL_HTTPS_KEY;
@@ -28,7 +32,7 @@ const serve = {
   strictPort: true,
   https,
   headers,
-  proxy: { '/api': { target: 'http://127.0.0.1:3000', changeOrigin: false } },
+  proxy: { '/api': { target: 'http://127.0.0.1:3000', changeOrigin: false, headers: originHeaders } },
   // ../shared: plain TypeScript shared with the API (imported by relative path).
   fs: { allow: [searchForWorkspaceRoot(process.cwd()), resolve(__dirname, '../shared')] },
 };

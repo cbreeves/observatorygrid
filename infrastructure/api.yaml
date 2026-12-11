@@ -76,9 +76,25 @@ Parameters:
       docs/design/frame-analysis.md section 6). ResponsesFunction may start
       executions of it and nothing else. Empty until the analysis stack exists;
       deploy.py api passes it once it does.
+  OriginVerifyVersion:
+    Type: String
+    AllowedPattern: '^[1-9][0-9]*$'
+    Description: >-
+      Version of the SSM parameter /observatorygrid/origin-verify (the secret
+      CloudFront adds as x-og-origin-verify) that every API function accepts
+      (docs/design/authorization.md section 13). deploy.py api passes the
+      parameter's latest version; the value never appears in the template.
+  OriginVerifyPreviousVersion:
+    Type: String
+    Default: ''
+    AllowedPattern: '^$|^[1-9][0-9]*$'
+    Description: >-
+      A second accepted version while a rotation is under way (the one the
+      hosting stack still sends). Empty otherwise; deploy.py api sets it.
 
 Conditions:
   HasAnalysisStateMachine: !Not [!Equals [!Ref AnalysisStateMachineArn, '']]
+  HasPreviousOriginVerify: !Not [!Equals [!Ref OriginVerifyPreviousVersion, '']]
 
 Resources:
   # ---------------------------------------------------------------- KMS keys
@@ -2441,6 +2457,9 @@ Resources:
         LogFormat: JSON
       Environment:
         Variables:
+          # CloudFront's origin header (lib/origin.ts, docs/design/authorization.md section 13).
+          ORIGIN_VERIFY: !Sub '{{resolve:ssm:/observatorygrid/origin-verify:${OriginVerifyVersion}}}'
+          ORIGIN_VERIFY_PREVIOUS: !If [HasPreviousOriginVerify, !Sub '{{resolve:ssm:/observatorygrid/origin-verify:${OriginVerifyPreviousVersion}}}', '']
           SITE_ORIGIN: !Sub https://${DomainName}
           USER_POOL_ID: !ImportValue observatorygrid-user-pool-id
           USER_POOL_CLIENT_ID: !ImportValue observatorygrid-user-pool-client-id
@@ -2500,6 +2519,9 @@ Resources:
         LogFormat: JSON
       Environment:
         Variables:
+          # CloudFront's origin header (lib/origin.ts, docs/design/authorization.md section 13).
+          ORIGIN_VERIFY: !Sub '{{resolve:ssm:/observatorygrid/origin-verify:${OriginVerifyVersion}}}'
+          ORIGIN_VERIFY_PREVIOUS: !If [HasPreviousOriginVerify, !Sub '{{resolve:ssm:/observatorygrid/origin-verify:${OriginVerifyPreviousVersion}}}', '']
           PROFILE_TABLE: !Ref ProfileTable
           CONTACT_LIST: !ImportValue observatorygrid-email-contact-list
           CONTACT_TOPIC: !ImportValue observatorygrid-email-updates-topic
@@ -2523,6 +2545,9 @@ Resources:
         LogFormat: JSON
       Environment:
         Variables:
+          # CloudFront's origin header (lib/origin.ts, docs/design/authorization.md section 13).
+          ORIGIN_VERIFY: !Sub '{{resolve:ssm:/observatorygrid/origin-verify:${OriginVerifyVersion}}}'
+          ORIGIN_VERIFY_PREVIOUS: !If [HasPreviousOriginVerify, !Sub '{{resolve:ssm:/observatorygrid/origin-verify:${OriginVerifyPreviousVersion}}}', '']
           APPLICATIONS_TABLE: !Ref ApplicationsTable
           PROFILE_TABLE: !Ref ProfileTable
           USAGE_TABLE: !Ref UsageTable
@@ -2549,6 +2574,9 @@ Resources:
         LogFormat: JSON
       Environment:
         Variables:
+          # CloudFront's origin header (lib/origin.ts, docs/design/authorization.md section 13).
+          ORIGIN_VERIFY: !Sub '{{resolve:ssm:/observatorygrid/origin-verify:${OriginVerifyVersion}}}'
+          ORIGIN_VERIFY_PREVIOUS: !If [HasPreviousOriginVerify, !Sub '{{resolve:ssm:/observatorygrid/origin-verify:${OriginVerifyPreviousVersion}}}', '']
           INBOX_TABLE: !Ref InboxTable
           # Feature flag states and audit entries only (see InboxRole).
           AUTHZ_TABLE: !Ref AuthzTable
@@ -2576,6 +2604,9 @@ Resources:
         LogFormat: JSON
       Environment:
         Variables:
+          # CloudFront's origin header (lib/origin.ts, docs/design/authorization.md section 13).
+          ORIGIN_VERIFY: !Sub '{{resolve:ssm:/observatorygrid/origin-verify:${OriginVerifyVersion}}}'
+          ORIGIN_VERIFY_PREVIOUS: !If [HasPreviousOriginVerify, !Sub '{{resolve:ssm:/observatorygrid/origin-verify:${OriginVerifyPreviousVersion}}}', '']
           EQUIPMENT_TABLE: !Ref EquipmentTable
           DATA_KEY_ID: !GetAtt DataKey.Arn
           USAGE_TABLE: !Ref UsageTable
@@ -2597,6 +2628,9 @@ Resources:
         LogFormat: JSON
       Environment:
         Variables:
+          # CloudFront's origin header (lib/origin.ts, docs/design/authorization.md section 13).
+          ORIGIN_VERIFY: !Sub '{{resolve:ssm:/observatorygrid/origin-verify:${OriginVerifyVersion}}}'
+          ORIGIN_VERIFY_PREVIOUS: !If [HasPreviousOriginVerify, !Sub '{{resolve:ssm:/observatorygrid/origin-verify:${OriginVerifyPreviousVersion}}}', '']
           REQUESTS_TABLE: !Ref RequestsTable
           # Audit entries for unpublishing (see RequestsRole).
           AUTHZ_TABLE: !Ref AuthzTable
@@ -2642,6 +2676,9 @@ Resources:
         LogFormat: JSON
       Environment:
         Variables:
+          # CloudFront's origin header (lib/origin.ts, docs/design/authorization.md section 13).
+          ORIGIN_VERIFY: !Sub '{{resolve:ssm:/observatorygrid/origin-verify:${OriginVerifyVersion}}}'
+          ORIGIN_VERIFY_PREVIOUS: !If [HasPreviousOriginVerify, !Sub '{{resolve:ssm:/observatorygrid/origin-verify:${OriginVerifyPreviousVersion}}}', '']
           RESPONSES_TABLE: !Ref ResponsesTable
           REQUESTS_TABLE: !Ref RequestsTable
           PROFILE_TABLE: !Ref ProfileTable
@@ -2752,6 +2789,9 @@ Resources:
         LogFormat: JSON
       Environment:
         Variables:
+          # CloudFront's origin header (lib/origin.ts, docs/design/authorization.md section 13).
+          ORIGIN_VERIFY: !Sub '{{resolve:ssm:/observatorygrid/origin-verify:${OriginVerifyVersion}}}'
+          ORIGIN_VERIFY_PREVIOUS: !If [HasPreviousOriginVerify, !Sub '{{resolve:ssm:/observatorygrid/origin-verify:${OriginVerifyPreviousVersion}}}', '']
           SITE_ORIGIN: !Sub https://${DomainName}
           USAGE_TABLE: !Ref UsageTable
           # Feature flag states only (see UsageCollectRole).
@@ -2773,6 +2813,9 @@ Resources:
         LogFormat: JSON
       Environment:
         Variables:
+          # CloudFront's origin header (lib/origin.ts, docs/design/authorization.md section 13).
+          ORIGIN_VERIFY: !Sub '{{resolve:ssm:/observatorygrid/origin-verify:${OriginVerifyVersion}}}'
+          ORIGIN_VERIFY_PREVIOUS: !If [HasPreviousOriginVerify, !Sub '{{resolve:ssm:/observatorygrid/origin-verify:${OriginVerifyPreviousVersion}}}', '']
           AUTHZ_TABLE: !Ref AuthzTable
           AUTH_TABLE: !Ref AuthTable
           USER_POOL_ID: !ImportValue observatorygrid-user-pool-id
@@ -2797,6 +2840,9 @@ Resources:
         LogFormat: JSON
       Environment:
         Variables:
+          # CloudFront's origin header (lib/origin.ts, docs/design/authorization.md section 13).
+          ORIGIN_VERIFY: !Sub '{{resolve:ssm:/observatorygrid/origin-verify:${OriginVerifyVersion}}}'
+          ORIGIN_VERIFY_PREVIOUS: !If [HasPreviousOriginVerify, !Sub '{{resolve:ssm:/observatorygrid/origin-verify:${OriginVerifyPreviousVersion}}}', '']
           USAGE_TABLE: !Ref UsageTable
           # Label -> function name of the functions whose metrics may be read. Its own
           # name comes from AWS_LAMBDA_FUNCTION_NAME at run time (no self-reference).
@@ -2827,6 +2873,9 @@ Resources:
         LogFormat: JSON
       Environment:
         Variables:
+          # CloudFront's origin header (lib/origin.ts, docs/design/authorization.md section 13).
+          ORIGIN_VERIFY: !Sub '{{resolve:ssm:/observatorygrid/origin-verify:${OriginVerifyVersion}}}'
+          ORIGIN_VERIFY_PREVIOUS: !If [HasPreviousOriginVerify, !Sub '{{resolve:ssm:/observatorygrid/origin-verify:${OriginVerifyPreviousVersion}}}', '']
           COSTS_TABLE: !Ref CostsTable
           USAGE_TABLE: !Ref UsageTable
 
