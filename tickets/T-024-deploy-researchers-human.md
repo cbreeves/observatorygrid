@@ -31,6 +31,7 @@ Researcher applications are live, and every path works as designed.
    - [ ] Approve: the applicant's next action succeeds without a reload, `/researcher` shows approved, and the Users tab shows the `researcher` role.
    - [ ] The Audit tab shows every decision.
    - [ ] Deleting the test account removes its applications.
+   - [ ] Deleting a test account that has acted as an admin or reviewer works against real DynamoDB: its audit entries and decisions show the pseudonym, not its sub (the erasure's PartiQL UPDATE, T-045).
    - [ ] With the flag off, the Researcher link and the Researchers tab are absent, and the routes return 404.
 4. Record the results below, then `tools/tickets/tickets.py set T-024 done`.
 
