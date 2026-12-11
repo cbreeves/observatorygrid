@@ -25,9 +25,20 @@ Parameters:
     Description: >-
       The api stack's ApiOriginDomainName output (<id>.execute-api.<region>.amazonaws.com).
       Leave empty to serve the static site only.
+  OriginVerifyVersion:
+    Type: String
+    Default: ''
+    AllowedPattern: '^$|^[1-9][0-9]*$'
+    Description: >-
+      Version of the SSM parameter /observatorygrid/origin-verify whose value
+      CloudFront adds to every API request as x-og-origin-verify; the API
+      refuses requests without it (docs/design/authorization.md section 13).
+      deploy.py hosting passes the latest version. Empty: no header (only
+      before the first origin-secret step).
 
 Conditions:
   HasApi: !Not [!Equals [!Ref ApiOriginDomainName, '']]
+  HasOriginVerify: !Not [!Equals [!Ref OriginVerifyVersion, '']]
 
 Mappings:
   # AWS-managed CloudFront policies and the fixed CloudFront alias hosted zone.
@@ -232,6 +243,14 @@ Resources:
                 OriginProtocolPolicy: https-only
                 HTTPSPort: 443
                 OriginSSLProtocols: [TLSv1.2]
+              # Proves to the API that the request came through this distribution, so the
+              # X-Forwarded-For entry CloudFront appends can be trusted. The value is resolved
+              # from SSM at deploy time and is never in the template.
+              OriginCustomHeaders: !If
+                - HasOriginVerify
+                - - HeaderName: x-og-origin-verify
+                    HeaderValue: !Sub '{{resolve:ssm:/observatorygrid/origin-verify:${OriginVerifyVersion}}}'
+                - !Ref AWS::NoValue
             - !Ref AWS::NoValue
         DefaultCacheBehavior:
           TargetOriginId: site-s3
