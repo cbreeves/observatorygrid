@@ -12,6 +12,8 @@ export default function Footer() {
       <ContactLink />
       {/* Linked only once the notice is approved (T-023); the draft page stays reachable by URL for review. */}
       {!isDraftVersion(RESEARCHER_NOTICE.version) && <Link to="/privacy/researchers">Researcher privacy</Link>}
+      {/* A static file from the build (tools/third-party-notices.mjs, T-123), not a route. */}
+      <a href="/third-party-notices.txt">Third-party notices</a>
     </Cluster>
   );
 }

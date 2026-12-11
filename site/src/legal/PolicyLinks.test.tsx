@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // A draft Researcher Privacy Notice is not in effect: the general policy and the footer must not
 // point to it until it is approved (T-023).
-import { render, screen } from '@testing-library/react';
+import { cleanup, render, screen } from '@testing-library/react';
 import { MemoryRouter } from 'react-router';
 import { describe, expect, it, vi } from 'vitest';
 
@@ -35,5 +35,14 @@ describe('links to the Researcher Privacy Notice', () => {
     await renderWith('2026-12-01');
     expect(screen.getByText(/Researcher application/)).toBeTruthy();
     expect(screen.getAllByRole('link', { name: /Researcher privacy|Researcher Privacy Notice/ })).toHaveLength(2);
+  });
+});
+
+describe('third-party notices (T-123)', () => {
+  it('are linked from the footer as the static file the build emits', async () => {
+    cleanup();
+    await renderWith('2026-12-draft');
+    const link = screen.getByRole('link', { name: 'Third-party notices' });
+    expect(link.getAttribute('href')).toBe('/third-party-notices.txt');
   });
 });

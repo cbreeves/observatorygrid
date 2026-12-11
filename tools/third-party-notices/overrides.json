@@ -1,0 +1,23 @@
+{
+  "_comment": "License texts for bundled npm packages that ship none (T-123). Key: package name; file: a text in this directory; reason: where the text comes from, checked by a person. Read by tools/third-party-notices.mjs.",
+  "@aws-sdk/credential-provider-http": {
+    "file": "aws-sdk-js-v3.LICENSE.txt",
+    "reason": "Declares Apache-2.0; published from https://github.com/aws/aws-sdk-js-v3 (packages-internal/credential-provider-http) without a LICENSE file. The text is the LICENSE that @aws-sdk/core, from the same repository, ships (checked 2026-12-10)."
+  },
+  "@aws-sdk/credential-provider-login": {
+    "file": "aws-sdk-js-v3.LICENSE.txt",
+    "reason": "Declares Apache-2.0; published from https://github.com/aws/aws-sdk-js-v3 (packages-internal/credential-provider-login) without a LICENSE file. Same text as @aws-sdk/core (checked 2026-12-10)."
+  },
+  "@aws-sdk/nested-clients": {
+    "file": "aws-sdk-js-v3.LICENSE.txt",
+    "reason": "Declares Apache-2.0; published from https://github.com/aws/aws-sdk-js-v3 (packages/nested-clients) without a LICENSE file. Same text as @aws-sdk/core (checked 2026-12-10)."
+  },
+  "mime-match": {
+    "file": "mime-match.LICENSE.txt",
+    "reason": "Declares ISC; ships no LICENSE file. The text is the \"License(s)\" section of its README.md at 1.0.2 (https://github.com/DamonOehlman/mime-match), checked 2026-12-10."
+  },
+  "wildcard": {
+    "file": "wildcard.LICENSE.txt",
+    "reason": "Declares MIT; ships no LICENSE file. The text is the \"License(s)\" section of its README.md at 1.1.2 (https://github.com/DamonOehlman/wildcard), checked 2026-12-10."
+  }
+}
