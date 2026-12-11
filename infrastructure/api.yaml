@@ -3830,6 +3830,16 @@ Resources:
       AuthorizationType: CUSTOM
       AuthorizerId: !Ref JweAuthorizer
       Target: !Sub integrations/${ResponsesIntegration}
+  # "Check again" (request-responses.md section 6, T-125): inspection runs again in
+  # ResponsesFunction, with the S3 read and table access it already has.
+  ResponsesFileInspectRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: POST /api/responses/{id}/files/{fid}/inspect
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref JweAuthorizer
+      Target: !Sub integrations/${ResponsesIntegration}
   ResponsesSubmitRoute:
     Type: AWS::ApiGatewayV2::Route
     Properties:

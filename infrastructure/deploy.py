@@ -204,6 +204,7 @@ BOOTSTRAP_RESPONSES_OBSERVER_ROUTES = ["POST /api/requests/{id}/responses", "GET
                                        "POST /api/responses/{id}/uploads/{uid}/complete",
                                        "DELETE /api/responses/{id}/uploads/{uid}",
                                        "DELETE /api/responses/{id}/files/{fid}",
+                                       "POST /api/responses/{id}/files/{fid}/inspect",
                                        "POST /api/responses/{id}/submit"]
 # The request owner's routes: requests:create (ownership of the request is checked in code).
 BOOTSTRAP_RESPONSES_RESEARCHER_ROUTES = ["GET /api/requests/{id}/responses", "POST /api/responses/{id}/received"]

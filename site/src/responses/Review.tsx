@@ -2,18 +2,24 @@
 // Review before submitting (docs/design/request-responses.md §1, §4, §6): totals against the quotas, the inspection
 // warnings per file, the blocking items, and Submit with its irrevocability confirmation.
 import { useRef, useState } from 'react';
-import { OBSERVER_QUOTA_BYTES, RESPONSE_QUOTA_BYTES } from '../../../shared/responses';
+import { OBSERVER_QUOTA_BYTES, RESPONSE_QUOTA_BYTES, canRecheck } from '../../../shared/responses';
 import { Dialog, ErrorNote, Group, Stack, Tip } from '../ui';
 import { formatBytes } from './format';
 import type { FileView, ResponseView } from './types';
 
-export function Warnings({ files }: { files: FileView[] }) {
+/** `recheck`: the files can still be checked again (before submit), so the note points to the action. */
+export function Warnings({ files, recheck = false }: { files: FileView[]; recheck?: boolean }) {
   const flagged = files.filter((f) => f.warnings.length > 0);
-  const checking = files.filter((f) => !f.inspection);
+  const now = Date.now();
+  const unchecked = files.filter((f) => !f.inspection);
+  // A check that didn't finish (§6): the observer's file list offers "Check again".
+  const stuck = unchecked.filter((f) => canRecheck(f, now));
+  const checking = unchecked.length - stuck.length;
   return (
     <Stack gap={2}>
-      {checking.length > 0 && <p className="muted">{checking.length} file{checking.length === 1 ? ' is' : 's are'} still being checked. Warnings appear here when that finishes.</p>}
-      {flagged.length === 0 && checking.length === 0 && <p>No warnings: every file matches what you said it is.</p>}
+      {checking > 0 && <p className="muted">{checking} file{checking === 1 ? ' is' : 's are'} still being checked. Warnings appear here when that finishes.</p>}
+      {stuck.length > 0 && <p className="muted">{stuck.length} file{stuck.length === 1 ? '' : 's'} couldn’t be checked.{recheck ? ` Use Check again beside ${stuck.length === 1 ? 'it' : 'them'} in your files.` : ''}</p>}
+      {flagged.length === 0 && unchecked.length === 0 && <p>No warnings: every file matches what you said it is.</p>}
       {flagged.length > 0 && (
         <ul className="plain-list" aria-label="Warnings by file">
           {flagged.map((f) => (
@@ -63,7 +69,7 @@ export default function Review({ response, files, blockers, busyUploads, onSubmi
           {response.fileCount} file{response.fileCount === 1 ? '' : 's'}, {formatBytes(response.bytes)} of {formatBytes(RESPONSE_QUOTA_BYTES)} for this response
           (and {formatBytes(OBSERVER_QUOTA_BYTES)} in all your responses). <Tip term="quota" />
         </p>
-        <Warnings files={files} />
+        <Warnings files={files} recheck />
         {blocked && (
           <div role="group" aria-label="Why you can't submit yet">
             <p><strong>You can’t submit yet:</strong></p>

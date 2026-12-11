@@ -153,10 +153,11 @@ export class FakeDb {
       if ((m = /^attribute_not_exists\((#?\w+)\)$/.exec(part))) return attr(m[1]) === undefined;
       if ((m = /^attribute_exists\((#?\w+)\)$/.exec(part))) return attr(m[1]) !== undefined;
       if ((m = /^(#?\w+) = (:\w+)$/.exec(part))) return row !== undefined && attr(m[1]) === values[m[2]];
-      if ((m = /^(#?\w+) <= (:\w+)$/.exec(part))) {
-        const [a, b] = [attr(m[1]), values[m[2]]];
+      if ((m = /^(#?\w+) (<=?) (:\w+)$/.exec(part))) {
+        const [a, b] = [attr(m[1]), values[m[3]]];
         if (a === undefined) return false;
-        return typeof b === 'string' ? String(a) <= b : Number(a) <= Number(b);
+        const [x, y] = typeof b === 'string' ? [String(a), b] : [Number(a), Number(b)];
+        return m[2] === '<' ? x < y : x <= y;
       }
       if ((m = /^(#?\w+) IN \((:\w+(?:, :\w+)*)\)$/.exec(part))) return row !== undefined && m[2].split(', ').some((v) => attr(m![1]) === values[v]);
       throw new Error(`unexpected condition ${part}`);

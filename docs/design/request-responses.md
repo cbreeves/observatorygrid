@@ -76,13 +76,14 @@ The institution has license rights, not platform access: only the researcher's a
 
 ## 6. Inspection (on arrival)
 
-An S3 event starts **`ObservationInspectFunction`** for each completed object. It never downloads a whole file and never decompresses anything:
+An S3 event starts **`ObservationInspectFunction`** for each completed object. It never downloads a whole file and never decompresses anything. It ignores `ObjectCreated:Copy` events (the archive task's in-place copy to Glacier IR, T-083, is not an upload) and the objects of a response that is `archived`, `removed` or `files-expired`, without reading them (T-125):
 
 - **FITS** (incl. `.fz`): ranged reads of 2880-byte header blocks (≤ 20 blocks per HDU, first two HDUs) for `DATE-OBS`, `EXPTIME`, `FILTER`, `IMAGETYP`, `XBINNING`, `CCD-TEMP`, `NAXIS1/2`, `OBJECT`, and the **presence** of `SITELAT`, `SITELONG`, `OBSGEO-B/L/X/Y`, `OBSERVER`.
 - **XISF:** the XML header (≤ 1 MB), same properties. **SER:** the 178-byte header (frame count, size, timestamps present).
-- **Zip:** the end-of-central-directory record and the central directory (≤ 8 MB read from the end): entry names, sizes, compression ratios. Flags: executable entries (`.exe .bat .cmd .com .ps1 .sh .js .vbs .lnk .scr .msi .jar .app .dll`), compression ratio > 100 (refused at submit like executables), absolute or `..` paths.
+- **Zip:** the end-of-central-directory record and the central directory (≤ 8 MB read from the end): entry names, sizes, compression ratios. A zip with data prepended (a self-extracting archive) keeps its offsets relative to the zip's own start: when no directory lies at the declared offset, it is looked for where it must end (right before the Zip64 record or the end record) and the offsets are shifted by the difference (T-125). Flags: executable entries (`.exe .bat .cmd .com .ps1 .sh .js .vbs .lnk .scr .msi .jar .app .dll`), compression ratio > 100 (refused at submit like executables), absolute or `..` paths.
 - **Checks** (warnings shown to both parties; computed against the request): header type doesn't match the category (a "dark" with `IMAGETYP=Light`); filter not among the request's; exposure longer than the request's maximum; `DATE-OBS` outside the response's night or windows; **location or observer name present in the header** (decision 3).
 - Results are stored on the file item. Values that could identify the observer (coordinates, names) are recorded only as "present", **never stored or logged**.
+- **Check again** (T-125). Inspection that fails with an AWS error after Lambda's two retries leaves a file uninspected, which for a zip blocks submit. Before submit, the observer can ask for a file to be checked again when its inspection failed: none is stored 10 minutes after the upload, or the file couldn't be read (a reader improved since may read it now). `POST /api/responses/{id}/files/{fid}/inspect` (owner only; another observer's response answers 404) runs the same inspection in `ResponsesFunction`, which already has the ranged S3 reads and table access it needs, and returns the file with its result. It is rate-limited per file (one call a minute, 10 in all), claimed with a conditional write (`recheckedAt`, `rechecks`) before anything is read; an AWS error answers 503 and the attempt counts. The observer's file list shows a "Check again" button beside such a file.
 
 ## 7. Comments and notifications
 
@@ -152,6 +153,7 @@ All under `/api/responses`, flag `responses`.
 | `GET /api/responses/{id}/uploads/{uid}/parts` | owner | parts S3 has (resume) |
 | `POST /api/responses/{id}/uploads/{uid}/complete` / `DELETE …/{uid}` | owner | complete (ETags) / abort |
 | `DELETE /api/responses/{id}/files/{fid}`, `DELETE /api/responses/{id}` | owner, before submit | |
+| `POST /api/responses/{id}/files/{fid}/inspect` | owner, before submit | "Check again" a failed inspection (§6; rate-limited per file) |
 | `POST /api/responses/{id}/submit` | owner | |
 | `GET /api/requests/{rid}/responses` | request owner | submitted responses |
 | `POST /api/responses/{id}/received` | request owner | |

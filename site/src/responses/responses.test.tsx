@@ -335,3 +335,48 @@ describe('accessibility', () => {
     await expectNoAxeViolations(container);
   });
 });
+
+describe('Check again (T-125)', () => {
+  const zipFile = (extra: Partial<FileView> = {}) =>
+    file({ id: 'z1', category: 'archive', group: '', name: 'night.zip', inspection: undefined, uploadedAt: '2020-01-01T00:00:00.000Z', ...extra });
+
+  test('a file whose check never finished offers Check again; the result replaces it', async () => {
+    current = detail({ status: 'licensed', mode: 'zip', fileCount: 1, bytes: 2048 }, [zipFile()], { submit: { ok: false, reasons: ['"night.zip" is still being checked.'] } });
+    routes[`POST /responses/${RID}/files/z1/inspect`] = () => {
+      const checked = zipFile({ inspection: { status: 'ok', format: 'zip', zip: { entries: 3, compressedBytes: 90, uncompressedBytes: 900, flags: [], flagged: [] } } as FileView['inspection'] });
+      current = detail({ status: 'licensed', mode: 'zip', fileCount: 1, bytes: 2048 }, [checked]);
+      return { file: checked };
+    };
+    const user = userEvent.setup();
+    renderPage();
+    await screen.findByText('Check didn’t finish');
+    expect(screen.getByText(/1 file couldn’t be checked\. Use Check again/)).toBeTruthy();
+    await user.click(screen.getByRole('button', { name: 'Check night.zip again' }));
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Check night.zip again' })).toBeNull());
+    expect(calls.some((c) => c.method === 'POST' && c.path === `/responses/${RID}/files/z1/inspect`)).toBe(true);
+    expect(screen.getByText('No warnings: every file matches what you said it is.')).toBeTruthy();
+  });
+
+  test('a file that could not be read offers it too; files still being checked or read do not', async () => {
+    current = detail({ status: 'licensed', mode: 'frames', fileCount: 3, bytes: 6144 }, [
+      file({ id: 'a', name: 'bad.fits', inspection: { status: 'error', format: 'fits', code: 'corrupt', message: 'Not FITS.' } as FileView['inspection'] }),
+      file({ id: 'b', name: 'new.fits', inspection: undefined, uploadedAt: new Date().toISOString() }),
+      file({ id: 'c', name: 'good.fits' }),
+    ]);
+    renderPage();
+    await screen.findByText('Couldn’t be read');
+    expect(screen.getByRole('button', { name: 'Check bad.fits again' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Check new.fits again' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Check good.fits again' })).toBeNull();
+    expect(screen.getByText(/1 file is still being checked/)).toBeTruthy();
+  });
+
+  test('a refusal (rate limit) is shown', async () => {
+    current = detail({ status: 'licensed', mode: 'zip', fileCount: 1, bytes: 2048 }, [zipFile()]);
+    routes[`POST /responses/${RID}/files/z1/inspect`] = () => { throw new ApiError(429, 'rate_limited', 'This file was checked a moment ago. Wait a minute and try again.'); };
+    const user = userEvent.setup();
+    renderPage();
+    await user.click(await screen.findByRole('button', { name: 'Check night.zip again' }));
+    await screen.findByText(/checked a moment ago/);
+  });
+});
