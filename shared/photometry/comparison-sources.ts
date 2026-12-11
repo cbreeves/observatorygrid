@@ -4,6 +4,7 @@
 // lines the UI shows beneath a light curve (§4). Shared by the API (which fetches and stores comparison stars with
 // a request) and the site (which shows the credits).
 import type { ScienceCase } from '../requests/types.ts';
+import { photometryCaseOf } from './results.ts';
 
 export type ComparisonSourceId = 'aavso-vsp';
 
@@ -42,12 +43,11 @@ export const COMPARISON_SOURCES: Record<ComparisonSourceId, ComparisonSource> = 
 };
 
 /**
- * Science cases whose published requests get comparison stars (decision 1). Custom requests with the `photometry` flag
- * (T-104) are measured but get no comparison stars yet (a follow-up of T-104).
+ * Whether a published request gets comparison stars (decision 1): every request whose responses are measured as a
+ * light curve, i.e. transit and variable-star requests, and Custom requests with the `photometry` flag (T-104, T-129).
  */
-export const PHOTOMETRY_SCIENCE_CASES: readonly ScienceCase[] = ['exoplanet-transit', 'variable-stars'];
-
-export const needsComparisonStars = (scienceCase: ScienceCase): boolean => PHOTOMETRY_SCIENCE_CASES.includes(scienceCase);
+export const needsComparisonStars = (request: { scienceCase: ScienceCase; photometry?: boolean | undefined }): boolean =>
+  photometryCaseOf(request) !== undefined;
 
 export const usableComparisonSources = (): ComparisonSourceId[] =>
   (Object.keys(COMPARISON_SOURCES) as ComparisonSourceId[]).filter((id) => COMPARISON_SOURCES[id].usable);

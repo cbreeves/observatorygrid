@@ -277,12 +277,12 @@ export interface RefreshResult {
  */
 export async function refreshComparisons(
   deps: ComparisonDeps,
-  request: { id: string; data: Pick<RequestInput, 'scienceCase' | 'targets'> },
+  request: { id: string; data: Pick<RequestInput, 'scienceCase' | 'photometry' | 'targets'> },
   deadline: number,
   sweep = false,
 ): Promise<RefreshResult> {
   const result: RefreshResult = { fetched: 0, failed: 0, removed: 0, deferred: 0 };
-  const targets = needsComparisonStars(request.data.scienceCase) ? request.data.targets : [];
+  const targets = needsComparisonStars(request.data) ? request.data.targets : [];
   const byIndex = new Map<string, ComparisonItem>();
   for (const item of await storedItems(deps, request.id)) byIndex.set(item.sk, item);
 
