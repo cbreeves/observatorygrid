@@ -38,6 +38,17 @@ Observations submitted through the platform in response to a science request are
 
 Third-party software, fonts, themes, images, and other materials retain their original licenses. Nothing in this policy supersedes those licenses.
 
+### Third-party notices in the bundles
+
+The API's Lambda bundles and the website's build include code from npm packages under MIT, BSD, ISC, Apache-2.0 and similar licenses, which require their copyright and license notices to travel with the code. Each bundle ships a notices file (T-123):
+
+- **Website:** `third-party-notices.txt` in the build output, served at `/third-party-notices.txt` and linked from the site's footer ("Third-party notices").
+- **API:** `THIRD-PARTY-NOTICES.txt` next to each handler's bundle, `api/dist/<handler>/`, so it is in every deployed function package.
+
+How they are made: `tools/third-party-notices.mjs` runs inside each build (an esbuild plugin in `api/build.mjs`, a Vite plugin in `site/vite.config.ts`). It takes the modules the bundler actually put into the bundle, finds each npm package, and writes its name, version, declared license, source URL, copyright lines and full license text (the package's LICENSE/LICENCE/COPYING file, else the license comment in its bundled files, plus an Apache `NOTICE` file when there is one). For an MPL-2.0 package it also says where the source code form is. Packages with identical texts share one copy. A package whose text can't be found fails the build; its text is then added, after a person has read the license, to `tools/third-party-notices/overrides.json` with where it came from (for example a package that keeps its license only in its README).
+
+The check: the `notices` step of `tools/ci.sh` (`tools/check_notices.py`) reads each bundle's module list that the build leaves in `build/notices/`, derives the bundled packages on its own, and fails if any of them has no entry with a license text in that bundle's notices file, or if a notices file or list is missing or older than its bundle. No new dependency was added for this; the licenses of the dependencies themselves are still checked by the `licenses` step (CLAUDE.md rule 1).
+
 ### Gaia DR3 data
 
 `analysis/test/fixtures/gaia_dr3_m67.csv` (500 stars around M67: ra, dec, G; the query is in `analysis/THIRD-PARTY.md`) and ASTAP's D50 star database installed in the frame-analysis image (never committed) are Gaia DR3 data. Credit: **"ESA/Gaia/DPAC"**. As found on 2026-12-09:
