@@ -13,7 +13,7 @@ import { setUsageWriter } from '../src/lib/usage.ts';
 import { api } from '../src/lib/middleware.ts';
 import { partLength, responsesRoutes, UNNAMED_RESEARCHER, type ResponsesDeps } from '../src/handlers/responses.ts';
 import { OBSERVATION_LICENSE } from '../../shared/legal/observationLicense.ts';
-import { ARCHIVE_OBJECT_NAMES, OBSERVER_QUOTA_BYTES, PART_BYTES, RESPONSE_QUOTA_BYTES, SINGLE_PUT_MAX_BYTES } from '../../shared/responses/index.ts';
+import { ARCHIVE_OBJECT_NAMES, MAX_FILES_PER_RESPONSE, MAX_RESPONSES_PER_COMMITMENT, OBSERVER_QUOTA_BYTES, PART_BYTES, RESPONSE_QUOTA_BYTES, SINGLE_PUT_MAX_BYTES } from '../../shared/responses/index.ts';
 
 const OWNER = '0f1e2d3c-aaaa-4bbb-8ccc-111111111111';
 const RIVAL = '9a8b7c6d-dddd-4eee-8fff-222222222222';
@@ -476,7 +476,9 @@ test('a single PUT: presigned for the bucket, under the response\'s prefix, 15 m
   assert.ok(url.searchParams.get('X-Amz-Signature'));
   assert.equal(url.searchParams.get('x-id'), 'PutObject');
   // Reserved against both quotas, recorded as in progress.
-  assert.deepEqual(quota(), { pk: `OBS#${OBS}`, sk: 'QUOTA', usedBytes: 123_456, reservedBytes: 123_456, storedBytes: 0 });
+  // A new quota item joins the retention index for its weekly check (T-124): created + 7 days.
+  const check = { retainBucket: 'QUOTA', retainUntil: '2026-12-28T12:00:00.000Z' };
+  assert.deepEqual(quota(), { pk: `OBS#${OBS}`, sk: 'QUOTA', usedBytes: 123_456, reservedBytes: 123_456, storedBytes: 0, ...check });
   assert.equal(responseItem(id)!.uploads, 1);
   assert.equal(responseItem(id)!.usedBytes, 123_456);
 
@@ -485,7 +487,7 @@ test('a single PUT: presigned for the bucket, under the response\'s prefix, 15 m
   const c = await call('POST /api/responses/{id}/uploads/{uid}/complete', { id, uid: String(u.id) }, {}, asObs);
   assert.equal(c.status, 201);
   assert.deepEqual(Object.keys(c.body.file as Item).sort(), ['bytes', 'category', 'group', 'id', 'name', 'uploadedAt', 'warnings']);
-  assert.deepEqual(quota(), { pk: `OBS#${OBS}`, sk: 'QUOTA', usedBytes: 123_456, reservedBytes: 0, storedBytes: 123_456 });
+  assert.deepEqual(quota(), { pk: `OBS#${OBS}`, sk: 'QUOTA', usedBytes: 123_456, reservedBytes: 0, storedBytes: 123_456, ...check });
   const resp = responseItem(id)!;
   assert.deepEqual([resp.uploads, resp.fileCount, resp.bytes, resp.usedBytes, resp.reservedBytes], [0, 1, 123_456, 123_456, 0]);
   // Completing again finds nothing to complete.
@@ -506,6 +508,90 @@ test('complete: refused until the object arrives; an object larger than declared
   assert.equal(s3.objects.has(key), false, 'deleted');
   assert.deepEqual([quota()!.usedBytes, quota()!.reservedBytes, quota()!.storedBytes], [0, 0, 0]);
   assert.deepEqual([responseItem(id)!.uploads, responseItem(id)!.usedBytes, responseItem(id)!.fileCount], [0, 0, 0]);
+});
+
+test('complete: a missing object answers 409 upload_incomplete also when S3 says 403 (no ListBucket on the key); a real 403 stays an error', async () => {
+  const id = await licensed();
+  const u = (await start(id)).body.upload as Item;
+  const key = keyOfUpload(id, String(u.id));
+  // S3 answers HeadObject on a missing key with 403 to a role whose ListBucket doesn't cover it (T-124).
+  s3.missingIsForbidden = true;
+  const early = await call('POST /api/responses/{id}/uploads/{uid}/complete', { id, uid: String(u.id) }, {}, asObs);
+  assert.equal(early.status, 409, JSON.stringify(early.body));
+  assert.equal(early.body.error, 'upload_incomplete');
+  // Confirmed by listing that key only (ResponsesRole's ListBucket is limited to responses/).
+  const lists = s3.calls.filter((c) => c.name === 'ListObjectsV2Command');
+  assert.deepEqual(lists.map((c) => [c.input.Prefix, c.input.MaxKeys]), [[key, 1]]);
+  // The reservation stands: the browser uploads and completes again.
+  assert.deepEqual([responseItem(id)!.uploads, quota()!.reservedBytes], [1, FRAME.bytes]);
+  // The object is there but HeadObject is refused: a permission problem, not "not arrived yet".
+  s3.put(key, FRAME.bytes);
+  s3.headForbidden.add(key);
+  const denied = await call('POST /api/responses/{id}/uploads/{uid}/complete', { id, uid: String(u.id) }, {}, asObs);
+  assert.equal(denied.status, 500);
+  assert.equal(responseItem(id)!.fileCount, 0);
+  s3.headForbidden.clear();
+  assert.equal((await call('POST /api/responses/{id}/uploads/{uid}/complete', { id, uid: String(u.id) }, {}, asObs)).status, 201);
+});
+
+test('caps (T-124): at most 20 responses per commitment; deleting an unsubmitted one frees a place', async () => {
+  const mine: string[] = [];
+  for (let i = 0; i < MAX_RESPONSES_PER_COMMITMENT; i++) mine.push(await createResponse());
+  const over = await call('POST /api/requests/{id}/responses', { id: REQ }, { night: { kind: 'window', index: 0 }, mode: 'frames' }, asObs);
+  assert.equal(over.status, 409);
+  assert.equal(over.body.error, 'too_many_responses');
+  assert.match(String(over.body.message), /at most 20 responses/);
+  // Another observer's count is their own.
+  assert.equal((await call('POST /api/requests/{id}/responses', { id: REQ }, { night: { kind: 'window', index: 0 }, mode: 'frames' }, asOtherObs)).status, 201);
+  assert.equal((await call('DELETE /api/responses/{id}', { id: mine[0] }, undefined, asObs)).status, 200);
+  await createResponse();
+});
+
+test('caps (T-124): concurrent creates never leave more than 20 responses on a commitment', async () => {
+  for (let i = 0; i < MAX_RESPONSES_PER_COMMITMENT - 1; i++) await createResponse();
+  const body = { night: { kind: 'window', index: 0 }, mode: 'frames' };
+  const both = await Promise.all([0, 1].map(() => call('POST /api/requests/{id}/responses', { id: REQ }, body, asObs)));
+  const created = both.filter((r) => r.status === 201).length;
+  for (const r of both) if (r.status !== 201) assert.equal(r.body.error, 'too_many_responses');
+  const stored = db.tables.responses.filter((i) => String(i.sk).startsWith('RESP#') && i.observerSub === OBS).length;
+  assert.ok(stored <= MAX_RESPONSES_PER_COMMITMENT, `${stored} stored`);
+  assert.equal(stored, MAX_RESPONSES_PER_COMMITMENT - 1 + created);
+});
+
+test('caps (T-124): at most 10,000 files per response, completed and in progress together', async () => {
+  const id = await licensed();
+  // Near the cap: one place left.
+  Object.assign(responseItem(id)!, { fileCount: MAX_FILES_PER_RESPONSE - 1 });
+  const last = await start(id);
+  assert.equal(last.status, 201);
+  const full = await start(id, { ...FRAME, name: 'light_002.fits' });
+  assert.equal(full.status, 409);
+  assert.equal(full.body.error, 'too_many_files');
+  assert.match(String(full.body.message), /10,000 files/);
+  // The refused start reserved nothing.
+  assert.deepEqual([responseItem(id)!.uploads, quota()!.reservedBytes], [1, FRAME.bytes]);
+  // Concurrent starts near the cap took the response past it meanwhile: completing refuses, deletes the object and
+  // releases the reservation, so the response never holds more than the cap.
+  const key = keyOfUpload(id, String((last.body.upload as Item).id));
+  s3.put(key, FRAME.bytes);
+  Object.assign(responseItem(id)!, { fileCount: MAX_FILES_PER_RESPONSE });
+  const c = await call('POST /api/responses/{id}/uploads/{uid}/complete', { id, uid: String((last.body.upload as Item).id) }, {}, asObs);
+  assert.equal(c.status, 409);
+  assert.equal(c.body.error, 'too_many_files');
+  assert.equal(s3.objects.has(key), false);
+  assert.deepEqual([responseItem(id)!.fileCount, responseItem(id)!.uploads, responseItem(id)!.reservedBytes, quota()!.reservedBytes], [MAX_FILES_PER_RESPONSE, 0, 0, 0]);
+  // The reservation's transaction itself also refuses at the cap (a start whose read was stale).
+  Object.assign(responseItem(id)!, { fileCount: MAX_FILES_PER_RESPONSE - 1 });
+  db.before = (name) => {
+    if (name === 'TransactWriteCommand') {
+      Object.assign(responseItem(id)!, { fileCount: MAX_FILES_PER_RESPONSE });
+      db.before = undefined;
+    }
+  };
+  const stale = await start(id, { ...FRAME, name: 'light_003.fits' });
+  assert.equal(stale.status, 409);
+  assert.equal(stale.body.error, 'too_many_files');
+  assert.equal(responseItem(id)!.uploads, 0);
 });
 
 test('multipart: zips and files over 100 MB; part URLs signed with each part\'s exact length; resume; complete with every part', async () => {

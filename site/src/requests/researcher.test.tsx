@@ -396,6 +396,19 @@ describe('My requests', () => {
     expect(calls.find((c) => c.method === 'DELETE')!.path).toBe('/requests/d');
   });
 
+  test('deleting a draft that has responses shows why it was refused (T-124)', async () => {
+    handler = (c) => {
+      if (c.method === 'DELETE') throw new ApiError(409, 'has_responses', 'Observers have responded to this request, so it can’t be deleted. Cancel it instead.');
+      return { active: 1, limits: { active: 20 }, requests: [req('d', 'draft')] };
+    };
+    mount('/requests/mine', <MyRequestsPage />, '/requests/mine');
+    await screen.findByText('Request d');
+    click('Delete Request d');
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Delete' }));
+    expect(await screen.findByText(/Request d: Observers have responded to this request, so it can’t be deleted\. Cancel it instead\./)).toBeTruthy();
+    expect(screen.getByText('Request d')).toBeTruthy();
+  });
+
   test('publishing from the list needs no confirmation and shows a refusal', async () => {
     handler = (c) => {
       if (c.method === 'POST') throw new ApiError(409, 'past', 'The time has passed.');

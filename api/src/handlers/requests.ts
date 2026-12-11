@@ -17,7 +17,7 @@
 // The owner is checked in code: another researcher's request answers 404, exactly like a missing one.
 import { randomUUID } from 'node:crypto';
 import type { APIGatewayProxyEventV2 } from 'aws-lambda';
-import { DeleteCommand, PutCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb';
+import { DeleteCommand, PutCommand, QueryCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb';
 import { isCancelled } from '../lib/applications.ts';
 import { AuthzStore } from '../lib/authz.ts';
 import { config } from '../lib/config.ts';
@@ -30,6 +30,7 @@ import {
   loadOwned, MATERIAL_FIELDS, META_SK, notFound, now, ownedBy, pathId, pkOf, plain, queryAll, REQUESTS_LIMITS, retainResponses, withStatus,
   wrongStatus, type Raw, type RequestsDeps, type StoredRequest,
 } from '../lib/requests-store.ts';
+import { RESP_PREFIX } from '../lib/response-files.ts';
 import { ENDED_STATUSES } from '../lib/response-retention.ts';
 import { ddb } from '../lib/sessions.ts';
 import { count } from '../lib/usage.ts';
@@ -213,9 +214,38 @@ async function deleteChildren(deps: RequestsDeps, id: string): Promise<void> {
   }
 }
 
+/**
+ * Whether the request has responses (request-responses.md §8; T-124): a draft that was published before may. Keys
+ * only, one item: the close hook's read-only access to ResponsesTable (pk, sk, retainUntil) and nothing more.
+ */
+async function hasResponses(deps: RequestsDeps, id: string): Promise<boolean> {
+  if (!deps.responsesTable) return false;
+  const out = (await deps.db.send(
+    new QueryCommand({
+      TableName: deps.responsesTable,
+      KeyConditionExpression: 'pk = :pk AND begins_with(sk, :p)',
+      ExpressionAttributeValues: { ':pk': pkOf(id), ':p': RESP_PREFIX },
+      ProjectionExpression: 'pk, sk',
+      Select: 'SPECIFIC_ATTRIBUTES',
+      Limit: 1,
+      ConsistentRead: true,
+    }),
+  )) as { Items?: Raw[] };
+  return (out.Items ?? []).length > 0;
+}
+
 async function remove(deps: RequestsDeps, principal: Principal, id: string | undefined): Promise<Result> {
   const r = await loadOwned(deps, principal, id);
   if (r.status !== 'draft') throw wrongStatus(r.status, 'deleted (only drafts can be)');
+  // Deleting it would orphan its responses' items and files (T-124). A draft takes no new responses, so none can
+  // appear between this check and the delete (conditional on still being this draft).
+  if (await hasResponses(deps, r.id)) {
+    throw new HttpError(
+      409,
+      'has_responses',
+      'Observers have responded to this request, so it can’t be deleted. Cancel it instead: the responses stay with it, and their files are kept for one year.',
+    );
+  }
   try {
     await deps.db.send(
       new DeleteCommand({
