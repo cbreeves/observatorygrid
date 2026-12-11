@@ -318,7 +318,7 @@ test('expiry: every object under the prefix goes (paginated), file items and the
   db.tables.responses.push({ pk: `REQ#${REQ}`, sk: `CMT#${id}#2026-12-12T00:00:00.000Z#c1`, id: 'c1', text: 'thanks' });
   s3.listPage = 2;
   const result = await sweep(sweepDeps());
-  assert.deepEqual({ ...result }, { warned: 0, expired: 1, released: 0, objects: 5, failed: 0 });
+  assert.deepEqual({ ...result }, { warned: 0, expired: 1, released: 0, objects: 5, quotasChecked: 0, quotasRepaired: 0, failed: 0 });
   assert.deepEqual([...s3.objects.keys()].filter((k) => k.includes(id)), []);
   assert.equal([...s3.objects.keys()].filter((k) => k.includes(other)).length, 1);
   // Three pages of two keys, three DeleteObjects calls.
@@ -336,7 +336,7 @@ test('expiry: every object under the prefix goes (paginated), file items and the
   assert.deepEqual([quota().usedBytes, quota().storedBytes], [100, 100]);
   // Nothing left to do.
   clock = NOW + DAY;
-  assert.deepEqual(await sweep(sweepDeps()), { warned: 0, expired: 0, released: 0, objects: 0, failed: 0 });
+  assert.deepEqual(await sweep(sweepDeps()), { warned: 0, expired: 0, released: 0, objects: 0, quotasChecked: 0, quotasRepaired: 0, failed: 0 });
   assert.deepEqual([quota().usedBytes, quota().storedBytes], [100, 100]);
 });
 
@@ -350,7 +350,7 @@ test('expiry of an archived response (T-083) deletes its archive objects; the fi
   const zipped = submittedWithFiles(2, 1, NOW - DAY, 'archived');
   for (const name of ['analysis.csv', 'analysis.json', 'LICENSE.txt', 'manifest.json']) s3.put(`responses/${REQ}/${zipped}/${name}`, 10);
   const result = await sweep(sweepDeps());
-  assert.deepEqual({ ...result }, { warned: 0, expired: 2, released: 0, objects: 6, failed: 0 });
+  assert.deepEqual({ ...result }, { warned: 0, expired: 2, released: 0, objects: 6, quotasChecked: 0, quotasRepaired: 0, failed: 0 });
   assert.equal(s3.objects.size, 0);
   for (const r of [id, zipped]) assert.equal(responseItem(r)!.status, 'files-expired');
   assert.equal(db.tables.responses.filter((i) => String(i.sk).startsWith('FILE#')).length, 0);
@@ -430,4 +430,132 @@ test('the warning email names no file, comment or observer', () => {
   assert.match(email.text, /files of a response .* deleted on 2027-12-21/);
   assert.match(email.text, /https:\/\/x\.example\/requests\/mine/);
   assert.match(email.subject, /30 days/);
+});
+
+// ------------------------------------------------------------ quota repair (T-124)
+
+const OBS2 = '6c6c6c6c-bbbb-4ccc-8ddd-555555555555';
+const quotaOf = (sub: string) => db.find('responses', { pk: `OBS#${sub}`, sk: 'QUOTA' })!;
+const checkDue = (at: number) => ({ retainBucket: 'QUOTA', retainUntil: new Date(at).toISOString() });
+
+test('quota repair: a counter that drifted (a release lost after its item was deleted) is recomputed from the items', async () => {
+  db.tables.requests.push(request(REQ, 'published'), request(REQ2, 'published'));
+  // Two responses with files (300 + 100 bytes stored), and an upload in progress (50 bytes reserved) on a third.
+  submittedWithFiles(1, 3, NOW + 300 * DAY);
+  submittedWithFiles(2, 1, NOW + 300 * DAY, 'analyzed', REQ2);
+  db.tables.responses.push(response(rid(3), 'licensed', { reservedBytes: 50, uploads: 1, usedBytes: 50 }));
+  db.tables.responses.push({ pk: `REQ#${REQ}`, sk: `UPLOAD#${rid(3)}#u1`, id: 'u1', responseId: rid(3), bytes: 50, ...uploadRetentionOf(new Date(NOW).toISOString()) });
+  // The counters say more than the items hold: a deleted file (1000 bytes) and an aborted upload (70) never released.
+  Object.assign(quotaOf(OBS), { usedBytes: 1520, storedBytes: 1400, reservedBytes: 120, ...checkDue(NOW - 1000) });
+  // Another observer's quota, not due yet: untouched (although it is wrong: they have no files).
+  db.tables.responses.push({ pk: `OBS#${OBS2}`, sk: 'QUOTA', usedBytes: 5, storedBytes: 5, reservedBytes: 0, ...checkDue(NOW + DAY) });
+
+  const result = await sweep(sweepDeps());
+  assert.deepEqual([result.quotasChecked, result.quotasRepaired, result.failed], [1, 1, 0]);
+  const q = quotaOf(OBS);
+  assert.deepEqual([q.usedBytes, q.storedBytes, q.reservedBytes], [450, 400, 50]);
+  // Next check in a week; it stays in the index.
+  assert.deepEqual([q.retainBucket, q.retainUntil], ['QUOTA', new Date(NOW + 7 * DAY).toISOString()]);
+  assert.deepEqual([quotaOf(OBS2).usedBytes, quotaOf(OBS2).retainUntil], [5, new Date(NOW + DAY).toISOString()]);
+  // The log has counts only: no sub.
+  assert.ok(logs.every((l) => !l.includes(OBS) && !l.includes(OBS2)));
+
+  // Not due again until next week; then checked and right, while the other observer's, due now, is corrected.
+  assert.equal((await sweep(sweepDeps())).quotasChecked, 0);
+  clock = NOW + 7 * DAY;
+  const later = await sweep(sweepDeps());
+  assert.deepEqual([later.quotasChecked, later.quotasRepaired], [2, 1]);
+  assert.deepEqual([quotaOf(OBS).usedBytes, quotaOf(OBS).storedBytes, quotaOf(OBS).reservedBytes], [450, 400, 50]);
+  assert.deepEqual([quotaOf(OBS2).usedBytes, quotaOf(OBS2).storedBytes], [0, 0]);
+});
+
+test('quota repair: a counter too low is raised; an observer with nothing left goes to zero', async () => {
+  db.tables.requests.push(request(REQ, 'published'));
+  submittedWithFiles(1, 2, NOW + 300 * DAY);
+  Object.assign(quotaOf(OBS), { usedBytes: 0, storedBytes: 0, reservedBytes: 0, ...checkDue(NOW) });
+  db.tables.responses.push({ pk: `OBS#${OBS2}`, sk: 'QUOTA', usedBytes: 900, storedBytes: 800, reservedBytes: 100, ...checkDue(NOW) });
+  const result = await sweep(sweepDeps());
+  assert.deepEqual([result.quotasChecked, result.quotasRepaired], [2, 2]);
+  assert.deepEqual([quotaOf(OBS).usedBytes, quotaOf(OBS).storedBytes], [200, 200]);
+  assert.deepEqual([quotaOf(OBS2).usedBytes, quotaOf(OBS2).storedBytes, quotaOf(OBS2).reservedBytes], [0, 0, 0]);
+});
+
+test('quota repair: a quota that changes while it is recomputed is left alone for the next run', async () => {
+  db.tables.requests.push(request(REQ, 'published'));
+  submittedWithFiles(1, 2, NOW + 300 * DAY);
+  Object.assign(quotaOf(OBS), { usedBytes: 999, storedBytes: 999, reservedBytes: 0, ...checkDue(NOW) });
+  // An upload starts while the sweep reads the observer's items.
+  let raced = false;
+  db.before = (name, input) => {
+    if (!raced && name === 'QueryCommand' && input.IndexName === 'by-observer') {
+      raced = true;
+      const q = quotaOf(OBS);
+      q.usedBytes = Number(q.usedBytes) + 10;
+      q.reservedBytes = Number(q.reservedBytes) + 10;
+    }
+  };
+  const result = await sweep(sweepDeps());
+  assert.ok(raced);
+  assert.deepEqual([result.quotasChecked, result.quotasRepaired, result.failed], [0, 0, 0]);
+  assert.deepEqual([quotaOf(OBS).usedBytes, quotaOf(OBS).retainUntil], [1009, new Date(NOW).toISOString()], 'unchanged, still due');
+  db.before = undefined;
+  // The next run sees the reservation's item missing (the upload never wrote one here) and corrects everything.
+  clock = NOW + DAY;
+  const next = await sweep(sweepDeps());
+  assert.deepEqual([next.quotasChecked, next.quotasRepaired], [1, 1]);
+  assert.deepEqual([quotaOf(OBS).usedBytes, quotaOf(OBS).storedBytes, quotaOf(OBS).reservedBytes], [200, 200, 0]);
+});
+
+test('quota repair: an erased observer\'s quota (gone since listed) is skipped; an error is counted and the run goes on', async () => {
+  db.tables.requests.push(request(REQ, 'published'));
+  submittedWithFiles(1, 1, NOW + 300 * DAY);
+  Object.assign(quotaOf(OBS), { usedBytes: 7, storedBytes: 7, reservedBytes: 0, ...checkDue(NOW) });
+  db.tables.responses.push({ pk: `OBS#${OBS2}`, sk: 'QUOTA', usedBytes: 1, storedBytes: 1, reservedBytes: 0, ...checkDue(NOW - 1) });
+  let failed = false;
+  db.before = (name, input) => {
+    // The first quota read: deleted meanwhile (erasure).
+    if (name === 'GetCommand' && (input.Key as Item).pk === `OBS#${OBS2}`) db.tables.responses = db.tables.responses.filter((i) => i.pk !== `OBS#${OBS2}`);
+    if (!failed && name === 'QueryCommand' && input.IndexName === 'by-observer') {
+      failed = true;
+      throw awsError('ProvisionedThroughputExceededException');
+    }
+  };
+  const result = await sweep(sweepDeps());
+  assert.deepEqual([result.quotasChecked, result.failed], [0, 1]);
+  assert.equal(db.find('responses', { pk: `OBS#${OBS2}`, sk: 'QUOTA' }), undefined, 'not recreated');
+  assert.ok(logs.some((l) => l.includes('"step":"quota"') && l.includes('ProvisionedThroughputExceededException')));
+  db.before = undefined;
+  const next = await sweep(sweepDeps());
+  assert.deepEqual([next.quotasChecked, next.quotasRepaired], [1, 1]);
+  assert.equal(quotaOf(OBS).usedBytes, 100);
+});
+
+// ------------------------------------------------------------ deleting a request with responses (T-124)
+
+test('a draft request with responses cannot be deleted (409 has_responses); one without can', async () => {
+  // REQ was published, got a response, and was unpublished back to draft.
+  db.tables.requests.push(request(REQ, 'draft'), request(REQ2, 'draft'));
+  db.tables.requests.push({ pk: `REQ#${REQ}`, sk: `COMMIT#${OBS}`, observerSub: OBS, status: 'committed' });
+  db.tables.responses.push(response(rid(1), 'draft'));
+  const routes = api(requestsRoutes(requestsDeps));
+  const refused = await routes(event('DELETE /api/requests/{id}', REQ, OWNER, 'authenticated requests:create'));
+  assert.equal(refused.statusCode, 409);
+  const body = JSON.parse(String(refused.body)) as Item;
+  assert.equal(body.error, 'has_responses');
+  assert.match(String(body.message), /Cancel it instead/);
+  // Nothing went: the request, its commitment and the response.
+  assert.ok(db.find('requests', { pk: `REQ#${REQ}`, sk: 'META' }));
+  assert.ok(db.find('requests', { pk: `REQ#${REQ}`, sk: `COMMIT#${OBS}` }));
+  assert.ok(responseItem(rid(1)));
+  // The check reads keys only, one item: what RequestsRole's ResponsesRetentionRead allows.
+  const q = db.calls.find((c) => c.name === 'QueryCommand' && c.input.TableName === 'responses')!;
+  assert.deepEqual([q.input.ProjectionExpression, q.input.Select, q.input.Limit, q.input.ConsistentRead], ['pk, sk', 'SPECIFIC_ATTRIBUTES', 1, true]);
+
+  const ok = await routes(event('DELETE /api/requests/{id}', REQ2, OWNER, 'authenticated requests:create'));
+  assert.equal(ok.statusCode, 200);
+  assert.equal(db.find('requests', { pk: `REQ#${REQ2}`, sk: 'META' }), undefined);
+  // Cancelling the first one instead works, and starts its responses' retention.
+  const cancelled = await routes(event('POST /api/requests/{id}/cancel', REQ, OWNER, 'authenticated requests:create'));
+  assert.equal(cancelled.statusCode, 200);
+  assert.equal(responseItem(rid(1))!.retainUntil, retentionOf(new Date(NOW).toISOString()).retainUntil);
 });

@@ -108,6 +108,8 @@ describe('license step gates the upload', () => {
     await screen.findByText('Your frames');
     expect(calls.find((c) => c.path.endsWith('/license'))?.body).toEqual({ version: OBSERVATION_LICENSE.version });
     expect(screen.getByText('Review and submit')).toBeTruthy();
+    // The caps (T-124) are shown with the totals.
+    expect(screen.getByText(/0 of 10,000 files/)).toBeTruthy();
   });
 
   test('a stale license version is explained', async () => {
@@ -267,6 +269,17 @@ describe('New response', () => {
     await user.click(screen.getByRole('button', { name: 'Start response' }));
     await screen.findByText('opened');
     expect(calls.find((c) => c.method === 'POST')?.body).toEqual({ night: { kind: 'date', date: '2027-03-02' }, mode: 'zip' });
+  });
+
+  test('says how many responses a request takes, and shows the refusal past it (T-124)', async () => {
+    routes['POST /requests/req1/responses'] = () => { throw new ApiError(409, 'too_many_responses', 'You can have at most 20 responses to one request. Delete one you have not submitted first.'); };
+    const user = userEvent.setup();
+    render(<MemoryRouter><NewResponseDialog requestId="req1" title="Transit of a planet" onClose={() => undefined} /></MemoryRouter>);
+    expect(await screen.findByText(/up to 20 responses to one request/)).toBeTruthy();
+    await screen.findByLabelText('Night');
+    await user.type(screen.getByLabelText('Night'), '2027-03-02');
+    await user.click(screen.getByRole('button', { name: 'Start response' }));
+    expect(await screen.findByText(/at most 20 responses to one request/)).toBeTruthy();
   });
 });
 

@@ -23,7 +23,7 @@
 // may not see yet answers 404, exactly like a missing one. Nothing here logs a key, a file name, a name or a note.
 import { randomUUID } from 'node:crypto';
 import {
-  CompleteMultipartUploadCommand, CreateMultipartUploadCommand, DeleteObjectCommand, HeadObjectCommand, ListPartsCommand,
+  CompleteMultipartUploadCommand, CreateMultipartUploadCommand, DeleteObjectCommand, HeadObjectCommand, ListObjectsV2Command, ListPartsCommand,
   PutObjectCommand, S3Client, UploadPartCommand,
 } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
@@ -41,14 +41,15 @@ import {
 import { sendEmail, type Mailer } from '../lib/researcher-email.ts';
 import { commentEmail, submittedEmail } from '../lib/response-email.ts';
 import { DetailedError, detailed, ID as REQUEST_ID, invalid, type StoredRequest } from '../lib/requests-store.ts';
-import { endedAt, retentionOf, setRetention, uploadRetentionOf } from '../lib/response-retention.ts';
+import { endedAt, quotaCheckOf, retentionOf, setRetention, uploadRetentionOf } from '../lib/response-retention.ts';
 import { ddb } from '../lib/sessions.ts';
 import { count } from '../lib/usage.ts';
 import { SESv2Client } from '@aws-sdk/client-sesv2';
 import { SFNClient } from '@aws-sdk/client-sfn';
 import { executionName, stepFunctionsRunner, type AnalysisRunner } from '../lib/analysis-runner.ts';
 import {
-  FRAME_TYPES, canSubmit, canTransition, checkFile, cleanText, isEditable, MAX_NOTE, MAX_PART_URLS_PER_CALL, OBSERVER_QUOTA_BYTES,
+  FRAME_TYPES, canSubmit, canTransition, checkFile, cleanText, isEditable, MAX_FILES_PER_RESPONSE, MAX_NOTE, MAX_PART_URLS_PER_CALL,
+  MAX_RESPONSES_PER_COMMITMENT, OBSERVER_QUOTA_BYTES,
   PRESIGN_SECONDS, RESPONSE_MODES, RESPONSE_QUOTA_BYTES, responseKey, uploadPlan, validateLinks, validateUpload,
   type FileCategory, type Inspection, type ResponseMode, type ResponseNight, type ResponseStatus,
 } from '../../../shared/responses/index.ts';
@@ -376,6 +377,31 @@ function readMode(raw: unknown): ResponseMode {
   throw invalid({ mode: 'invalid' });
 }
 
+const tooManyResponses = () =>
+  new HttpError(409, 'too_many_responses', `You can have at most ${MAX_RESPONSES_PER_COMMITMENT} responses to one request. Delete one you have not submitted first.`);
+
+/** How many responses the observer has to the request (consistent; the RESP# items of its partition, counted). */
+async function responsesBy(deps: ResponsesDeps, requestId: string, sub: string): Promise<number> {
+  let n = 0;
+  let start: Raw | undefined;
+  do {
+    const out = (await deps.db.send(
+      new QueryCommand({
+        TableName: deps.tables.responses,
+        KeyConditionExpression: 'pk = :pk AND begins_with(sk, :p)',
+        FilterExpression: 'observerSub = :sub',
+        ExpressionAttributeValues: { ':pk': reqPk(requestId), ':p': RESP_PREFIX, ':sub': sub },
+        Select: 'COUNT',
+        ConsistentRead: true,
+        ...(start ? { ExclusiveStartKey: start } : {}),
+      }),
+    )) as { Count?: number; LastEvaluatedKey?: Raw };
+    n += out.Count ?? 0;
+    start = out.LastEvaluatedKey;
+  } while (start);
+  return n;
+}
+
 /** A new response to the caller's own commitment (committed or needs-recheck; not withdrawn). */
 async function create(deps: ResponsesDeps, principal: Principal, requestId: string | undefined, body: Raw): Promise<Result> {
   if (!requestId || !UUID.test(requestId)) throw new HttpError(404, 'not_found', 'No such request.');
@@ -388,6 +414,8 @@ async function create(deps: ResponsesDeps, principal: Principal, requestId: stri
   const night = readNight(request, body.night);
   const mode = readMode(body.mode);
   for (const k of Object.keys(body)) if (!['night', 'mode'].includes(k)) throw invalid({ [k]: 'unknown' });
+
+  if ((await responsesBy(deps, requestId, principal.sub)) >= MAX_RESPONSES_PER_COMMITMENT) throw tooManyResponses();
 
   const key = deps.newId();
   const iso = now(deps);
@@ -417,6 +445,12 @@ async function create(deps: ResponsesDeps, principal: Principal, requestId: stri
     updatedAt: iso,
   };
   await deps.db.send(new PutCommand({ TableName: deps.tables.responses, Item: plain(item) as unknown as Raw, ConditionExpression: 'attribute_not_exists(pk)' }));
+  // Concurrent creates both passed the count above: counted again (consistently) with this one in, the one that
+  // takes the commitment past the cap goes again (it has nothing in it yet). Both may go; never too many stay.
+  if ((await responsesBy(deps, requestId, principal.sub)) > MAX_RESPONSES_PER_COMMITMENT) {
+    await deps.db.send(new DeleteCommand({ TableName: deps.tables.responses, Key: { pk: item.pk, sk: item.sk } }));
+    throw tooManyResponses();
+  }
   if (!ended) {
     // The request may have ended while this was written, after its close hook listed the responses: read it again
     // (consistently) and set the retention here if so. Either the hook saw this response or this sees the end.
@@ -650,7 +684,10 @@ export function partLength(u: Pick<StoredUpload, 'bytes' | 'partBytes' | 'parts'
  */
 async function reserve(deps: ResponsesDeps, r: StoredResponse, upload: StoredUpload): Promise<void> {
   const b = upload.bytes;
-  const responseCondition = ['#s = :licensed', '#m = :mode', 'usedBytes <= :room'];
+  const quotaCheck = quotaCheckOf(upload.createdAt);
+  // Files per response (T-124): completed and in progress each stay under the cap here; settle() holds completed
+  // files to it exactly, and startUpload refuses once both together reach it.
+  const responseCondition = ['#s = :licensed', '#m = :mode', 'usedBytes <= :room', 'fileCount < :maxFiles', 'uploads < :maxFiles'];
   if (r.mode === 'zip') responseCondition.push('fileCount = :zero', 'uploads = :zero');
   try {
     await transact(deps, [
@@ -658,10 +695,14 @@ async function reserve(deps: ResponsesDeps, r: StoredResponse, upload: StoredUpl
         Update: {
           TableName: deps.tables.responses,
           Key: { pk: obsPk(r.observerSub), sk: QUOTA_SK },
+          // A new quota item joins the retention index, so the sweep checks its counters weekly (T-124).
           UpdateExpression:
-            'SET usedBytes = if_not_exists(usedBytes, :zero) + :b, reservedBytes = if_not_exists(reservedBytes, :zero) + :b, storedBytes = if_not_exists(storedBytes, :zero)',
+            'SET usedBytes = if_not_exists(usedBytes, :zero) + :b, reservedBytes = if_not_exists(reservedBytes, :zero) + :b, storedBytes = if_not_exists(storedBytes, :zero), ' +
+            'retainBucket = if_not_exists(retainBucket, :qb), retainUntil = if_not_exists(retainUntil, :qdue)',
           ConditionExpression: 'attribute_not_exists(usedBytes) OR usedBytes <= :room',
-          ExpressionAttributeValues: { ':b': b, ':zero': 0, ':room': OBSERVER_QUOTA_BYTES - b },
+          ExpressionAttributeValues: {
+            ':b': b, ':zero': 0, ':room': OBSERVER_QUOTA_BYTES - b, ':qb': quotaCheck.retainBucket, ':qdue': quotaCheck.retainUntil,
+          },
         },
       },
       {
@@ -673,7 +714,7 @@ async function reserve(deps: ResponsesDeps, r: StoredResponse, upload: StoredUpl
           ExpressionAttributeNames: { '#s': 'status', '#m': 'mode' },
           ExpressionAttributeValues: {
             ':b': b, ':one': 1, ':at': upload.createdAt, ':licensed': 'licensed', ':mode': r.mode, ':room': RESPONSE_QUOTA_BYTES - b,
-            ...(r.mode === 'zip' ? { ':zero': 0 } : {}),
+            ':maxFiles': MAX_FILES_PER_RESPONSE, ...(r.mode === 'zip' ? { ':zero': 0 } : {}),
           },
         },
       },
@@ -689,9 +730,13 @@ async function reserve(deps: ResponsesDeps, r: StoredResponse, upload: StoredUpl
     if (fresh.status !== 'licensed' || fresh.mode !== r.mode) throw conflict();
     if (fresh.usedBytes + b > RESPONSE_QUOTA_BYTES) throw quotaError('response');
     if (r.mode === 'zip' && (fresh.fileCount > 0 || fresh.uploads > 0)) throw zipOne();
+    if (fresh.fileCount + fresh.uploads >= MAX_FILES_PER_RESPONSE) throw tooManyFiles();
     throw conflict();
   }
 }
+
+const tooManyFiles = () =>
+  new HttpError(409, 'too_many_files', `A response holds at most ${MAX_FILES_PER_RESPONSE.toLocaleString('en-US')} files. Pack frames into a zip, or start another response.`);
 
 const zipOne = () => new HttpError(409, 'zip_one_file', 'A zip response holds one file. Delete it (or cancel its upload) first.');
 
@@ -714,6 +759,7 @@ async function startUpload(deps: ResponsesDeps, principal: Principal, id: string
   const v = checked.value;
   if (r.mode === 'zip' && (r.fileCount > 0 || r.uploads > 0)) throw zipOne();
   if (r.usedBytes + v.bytes > RESPONSE_QUOTA_BYTES) throw quotaError('response');
+  if (r.fileCount + r.uploads >= MAX_FILES_PER_RESPONSE) throw tooManyFiles();
 
   const plan = uploadPlan(v.bytes, v.format);
   const fileId = deps.newId();
@@ -826,13 +872,23 @@ function readParts(u: StoredUpload, raw: unknown): { PartNumber: number; ETag: s
   return parts;
 }
 
-/** The object's size on S3, or undefined when there is none yet. */
+const httpStatus = (err: unknown) => (err as { $metadata?: { httpStatusCode?: number } } | null)?.$metadata?.httpStatusCode;
+
+/**
+ * The object's size on S3, or undefined when there is none yet (T-124). S3 answers HeadObject on a missing key with
+ * 404 only to a caller allowed to list the bucket, otherwise 403; ResponsesRole may list only under responses/
+ * (s3:prefix), which HeadObject's own check may not count. So a 403 is confirmed by listing exactly that key: not
+ * listed means missing (409 upload_incomplete for the caller); listed means a real permission problem, rethrown.
+ */
 async function sizeOnS3(deps: ResponsesDeps, key: string): Promise<number | undefined> {
   try {
     const head = (await deps.s3.send(new HeadObjectCommand({ Bucket: deps.bucket, Key: key }))) as { ContentLength?: number };
     return Number(head.ContentLength ?? 0);
   } catch (err) {
-    if (isNamed(err, 'NotFound', 'NoSuchKey')) return undefined;
+    if (isNamed(err, 'NotFound', 'NoSuchKey') || httpStatus(err) === 404) return undefined;
+    if (!isNamed(err, 'Forbidden', 'AccessDenied') && httpStatus(err) !== 403) throw err;
+    const listed = (await deps.s3.send(new ListObjectsV2Command({ Bucket: deps.bucket, Prefix: key, MaxKeys: 1 }))) as { Contents?: { Key?: string }[] };
+    if (!(listed.Contents ?? []).some((o) => o.Key === key)) return undefined;
     throw err;
   }
 }
@@ -887,6 +943,15 @@ async function completeUpload(deps: ResponsesDeps, principal: Principal, id: str
         current = again;
         continue;
       }
+      // Concurrent starts near the cap: this one would take the response past its files (T-124). Refused like an
+      // oversized object: deleted, the reservation released.
+      const fresh = again && (await getResponse(deps, r.requestId, r.id));
+      if (fresh && fresh.status === 'licensed' && fresh.fileCount >= MAX_FILES_PER_RESPONSE) {
+        await deps.s3.send(new DeleteObjectCommand({ Bucket: deps.bucket, Key: u.s3Key }));
+        await releaseUpload(pd, targetOf(r), again as unknown as Raw, { quota: true, response: true });
+        count('event', 'responses.upload-refused', 'files');
+        throw tooManyFiles();
+      }
       throw conflict();
     }
     count('event', 'responses.upload-completed', u.kind);
@@ -934,9 +999,12 @@ async function settle(deps: ResponsesDeps, r: StoredResponse, u: StoredUpload, f
         Key: { pk: r.pk, sk: r.sk },
         UpdateExpression:
           'SET usedBytes = usedBytes + :freed, bytes = bytes + :size, reservedBytes = reservedBytes + :released, fileCount = fileCount + :one, uploads = uploads + :less, updatedAt = :at',
-        ConditionExpression: '#s = :licensed',
+        ConditionExpression: '#s = :licensed AND fileCount < :maxFiles',
         ExpressionAttributeNames: { '#s': 'status' },
-        ExpressionAttributeValues: { ':freed': -unused, ':size': size, ':released': -u.bytes, ':one': 1, ':less': -1, ':at': iso, ':licensed': 'licensed' },
+        ExpressionAttributeValues: {
+          ':freed': -unused, ':size': size, ':released': -u.bytes, ':one': 1, ':less': -1, ':at': iso, ':licensed': 'licensed',
+          ':maxFiles': MAX_FILES_PER_RESPONSE,
+        },
       },
     },
     { Put: { TableName: deps.tables.responses, Item: plain(file) as unknown as Raw, ConditionExpression: 'attribute_not_exists(pk)' } },
