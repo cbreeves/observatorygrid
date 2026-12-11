@@ -505,6 +505,14 @@ async function listCommitted(deps: RequestsDeps, principal: Principal): Promise<
 
 // ------------------------------------------------------------ the owner's view
 
+/** How many observers hold a commitment to the request (withdrawn ones don't count). Counted on read. */
+export async function commitmentCount(deps: RequestsDeps, id: string): Promise<number> {
+  return (await commitmentsTo(deps, id)).filter(holds).length;
+}
+
+/** A user's display name from their profile, if they have one. */
+export { displayNameOf };
+
 /** The commitments to a request, for its owner only (§6): withdrawn ones are no longer shared. */
 export async function ownerCommitments(deps: RequestsDeps, r: StoredRequest): Promise<Result> {
   const all = await commitmentsTo(deps, r.id);

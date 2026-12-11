@@ -77,7 +77,7 @@ export default function RequestsTab() {
                   {r.moderation && <span className="hint"> unpublished: {r.moderation.reason}</span>}
                 </td>
                 <td>{day(r.publishedAt)}</td>
-                <td>{r.commitments ?? '—'}</td>
+                <td>{r.commitments}</td>
                 <td>
                   <Gate item="admin.responses">
                     <button type="button" className="button button-quiet button-sm" aria-expanded={open === r.id} aria-label={`Responses to ${r.title}`} onClick={() => setOpen(open === r.id ? null : r.id)}>

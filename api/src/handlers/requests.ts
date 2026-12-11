@@ -27,7 +27,7 @@ import { config } from '../lib/config.ts';
 import { HttpError, json, type Result } from '../lib/http.ts';
 import { kmsClient } from '../lib/kms.ts';
 import { api, type AuthedRoute, type Principal, type Routes } from '../lib/middleware.ts';
-import { observerHandlers, ownerCommitments } from '../lib/request-observers.ts';
+import { commitmentCount, displayNameOf, observerHandlers, ownerCommitments } from '../lib/request-observers.ts';
 import {
   COMMIT_PREFIX, conflict, DAY_MS, detailed, DetailedError, expireIfDue, getRequest, ID, invalid, isActive, isPastDue,
   loadOwned, MATERIAL_FIELDS, META_SK, notFound, now, ownedBy, pathId, pkOf, plain, queryAll, REQUESTS_LIMITS, retainResponses, withStatus,
@@ -70,8 +70,11 @@ async function listMine(deps: RequestsDeps, principal: Principal): Promise<Resul
   const mine = await Promise.all((await ownedBy(deps, principal.sub)).map((r) => expireIfDue(deps, r)));
   mine.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt) || a.id.localeCompare(b.id));
   const at = deps.clock();
+  // Counted on read (one consistent Query per request that has been open; drafts can't have commitments): a stored
+  // count would have to follow every commit, withdrawal, delete and erasure, and the page is small (at most 20).
+  const counts = await Promise.all(mine.map((r) => (r.status === 'draft' ? 0 : commitmentCount(deps, r.id))));
   return json(200, {
-    requests: mine.map(ownerView),
+    requests: mine.map((r, i) => ({ ...ownerView(r), commitments: counts[i] })),
     active: mine.filter((r) => isActive(r, at)).length,
     limits: { active: REQUESTS_LIMITS.active },
   });
@@ -375,7 +378,19 @@ async function listForModeration(deps: RequestsDeps): Promise<Result> {
   const byId = new Map<string, StoredRequest>();
   for (const r of [...recent.flat(), ...current]) byId.set(r.id, r);
   const requests = [...byId.values()].sort((a, b) => String(b.publishedAt).localeCompare(String(a.publishedAt)) || a.id.localeCompare(b.id));
-  return json(200, { requests: requests.map(adminView), recentDays: REQUESTS_LIMITS.recentDays });
+  // Names and counts are looked up on read, one profile Get per owner and one Query per non-draft request.
+  const names = new Map<string, Promise<string | undefined>>();
+  const nameOf = (sub: string) => {
+    if (!names.has(sub)) names.set(sub, displayNameOf(deps, sub));
+    return names.get(sub)!;
+  };
+  const rows = await Promise.all(
+    requests.map(async (r) => {
+      const [ownerName, commitments] = await Promise.all([nameOf(r.ownerSub), r.status === 'draft' ? 0 : commitmentCount(deps, r.id)]);
+      return { ...adminView(r), ...(ownerName ? { ownerName } : {}), commitments };
+    }),
+  );
+  return json(200, { requests: rows, recentDays: REQUESTS_LIMITS.recentDays });
 }
 
 function readReason(body: Raw): string {
