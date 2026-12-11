@@ -30,7 +30,7 @@ test('every article is in the Reading the analysis area and lists the results pa
 });
 
 test('the results page offers them to both parties, after the earlier response articles', () => {
-  const at = (permissions: string[]) => articlesForRoute('/responses/abc.def', accessibleArticles({ signedIn: true, permissions, features: ['help', 'responses'], ready: true })).map((a) => a.id);
+  const at = (permissions: string[]) => articlesForRoute('/responses/abc.def', accessibleArticles({ signedIn: true, permissions, features: ['help', 'responses'], ready: true })).map((a) => a.id).filter((id) => id !== 'reading-a-light-curve');
   expect(at(['authenticated', 'observer']).slice(-3)).toEqual(IDS);
   expect(at(['authenticated', 'requests:create']).slice(-3)).toEqual(IDS);
   expect(articlesForRoute('/responses', accessibleArticles({ signedIn: true, permissions: ['authenticated', 'observer'], features: ['help', 'responses'], ready: true })).map((a) => a.id)).not.toContain('plate-solving');

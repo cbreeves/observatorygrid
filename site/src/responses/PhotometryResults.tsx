@@ -7,7 +7,7 @@ import { useAuth } from '../auth/AuthContext';
 import { ApiError } from '../auth/api';
 import { aavsoExtended } from '../../../shared/photometry/results';
 import type { EquipmentData } from '../equipment/types';
-import { ErrorNote, Field, Group, Stack, Toolbar } from '../ui';
+import { ErrorNote, Field, Group, Stack, Tip, Toolbar } from '../ui';
 import { downloadCsv } from './AnalysisResults';
 import {
   COLUMNS, QUANTITY_LABEL, comparisonStarsCsv, exportName, fullRange, panRange, photometryCsv, plotData, quantitiesOf, reversedAxis,
@@ -110,7 +110,7 @@ export default function PhotometryResults({ responseId, photometry }: { response
   const progress = page?.progress;
 
   return (
-    <Group title="Light curve">
+    <Group title={<>Light curve <Tip term="light-curve" /></>}>
       <Stack gap={3}>
         {error && <ErrorNote>{error}</ErrorNote>}
         {status === 'running' && (
@@ -136,7 +136,7 @@ export default function PhotometryResults({ responseId, photometry }: { response
                 </Field>
               )}
               {quantities.length > 1 && (
-                <Field id="photometry-quantity" label="Show">
+                <Field id="photometry-quantity" label="Show" tip="relative-flux">
                   <select value={q} onChange={(e) => setQuantity(e.target.value as Quantity)}>
                     {quantities.map((x) => <option key={x} value={x}>{QUANTITY_LABEL[x]}</option>)}
                   </select>
@@ -148,8 +148,8 @@ export default function PhotometryResults({ responseId, photometry }: { response
               {Object.values(current.excluded).reduce((a, b) => a + b, 0) > 0 ? `, ${Object.values(current.excluded).reduce((a, b) => a + b, 0)} excluded (grey)` : ''}
               {typeof current.rms === 'number' ? `; scatter (RMS) ${current.rms.toFixed(4)}` : ''}
               {typeof current.medianCadenceSeconds === 'number' ? `; median cadence ${Math.round(current.medianCadenceSeconds)} s` : ''}.
-              {' '}Measured on {current.measuredOn ?? 'the image'}; times are mid-exposure BJD_TDB{summary?.site === 'geocentre' ? ' (geocentric: the response has no site region)' : ''}.
-              {!current.standardized && ' Differential photometry: no catalogue magnitudes for this field.'}
+              {' '}Measured on {current.measuredOn ?? 'the image'}; times are mid-exposure BJD_TDB <Tip term="bjd-tdb" />{summary?.site === 'geocentre' ? ' (geocentric: the response has no site region)' : ''}.
+              {!current.standardized && <> Differential photometry <Tip term="differential-photometry" />: no catalogue magnitudes for this field.</>}
             </p>
             <Toolbar>
               <button type="button" className="button button-secondary button-sm" onClick={() => setView((v) => zoomRange(full, v, ZOOM_STEP))}>Zoom in</button>
@@ -212,8 +212,8 @@ export default function PhotometryResults({ responseId, photometry }: { response
               </div>
             )}
             <section aria-label="Comparison stars">
-              <h3>Comparison stars</h3>
-              <p className="muted">{current.ensemble.length} star{current.ensemble.length === 1 ? '' : 's'} in the ensemble{current.check ? ', and one check star' : ''}.</p>
+              <h3>Comparison stars <Tip term="comparison-star" /></h3>
+              <p className="muted">{current.ensemble.length} star{current.ensemble.length === 1 ? '' : 's'} in the ensemble{current.check ? <>, and one check star <Tip term="check-star" /></> : ''}. Brightness is added up in an aperture <Tip term="photometry-aperture" /> with the sky taken from an annulus <Tip term="annulus" />; airmass <Tip term="frame-airmass" /> is in the data table.</p>
               <div className="analysis-scroll">
                 <table className="table" data-testid="photometry-stars">
                   <caption className="visually-hidden">Comparison stars of the selected series</caption>
