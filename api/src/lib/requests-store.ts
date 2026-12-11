@@ -7,6 +7,7 @@ import { isCancelled } from './applications.ts';
 import type { AuthzStore, DocClient } from './authz.ts';
 import { HttpError, json, type Result } from './http.ts';
 import type { KmsSender } from './kms.ts';
+import type { Fetcher } from './comparison-stars.ts';
 import type { Principal } from './middleware.ts';
 import { count } from './usage.ts';
 import { endedAt, setResponsesRetention } from './response-retention.ts';
@@ -35,6 +36,11 @@ export interface RequestsDeps {
    * lib/response-retention.ts). Unset in tests that don't exercise it.
    */
   responsesTable?: string;
+  /**
+   * The outbound call to AAVSO VSP for comparison stars (lib/comparison-stars.ts; photometry.md §2 decision 3):
+   * `fetch` in production. Unset, nothing is fetched (tests that don't exercise it never reach the network).
+   */
+  fetcher?: Fetcher;
 }
 
 export const REQUESTS_LIMITS = {
