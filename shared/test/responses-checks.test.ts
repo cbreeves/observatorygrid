@@ -129,3 +129,14 @@ test('canSubmit: at least one file; no executables, high ratios or unchecked zip
     assert.equal(r.reasons.length, 1);
   }
 });
+
+test('canRecheck: a failed inspection (none ten minutes after the upload, or unreadable) may be checked again', async () => {
+  const { canRecheck, RECHECK_AFTER_MS } = await import('../responses/index.ts');
+  const uploadedAt = '2026-12-10T12:00:00.000Z';
+  const at = Date.parse(uploadedAt);
+  assert.equal(canRecheck({ uploadedAt }, at + RECHECK_AFTER_MS - 1), false);
+  assert.equal(canRecheck({ uploadedAt }, at + RECHECK_AFTER_MS), true);
+  assert.equal(canRecheck({ uploadedAt: 'not a date' }, at + RECHECK_AFTER_MS), false);
+  assert.equal(canRecheck({ uploadedAt, inspection: { status: 'error', format: 'zip', code: 'corrupt', message: 'x' } }, at), true);
+  assert.equal(canRecheck({ uploadedAt, inspection: { status: 'ok', format: 'text' } as never }, at + RECHECK_AFTER_MS), false);
+});

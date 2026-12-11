@@ -3,7 +3,7 @@
 // target and filter, bias, darks, flats, dark-flats, other). Rendered only once the license is accepted.
 import { useRef, useState, type DragEvent } from 'react';
 import {
-  CALIBRATION_CATEGORIES, CATEGORIES, FILE_EXTENSIONS, GROUP_HINTS, validateUpload, type Category,
+  CALIBRATION_CATEGORIES, CATEGORIES, FILE_EXTENSIONS, GROUP_HINTS, canRecheck, validateUpload, type Category,
 } from '../../../shared/responses';
 import { Cluster, ErrorNote, Field, Group, Stack, Tip } from '../ui';
 import type { GlossaryKey } from '../help/glossary';
@@ -20,6 +20,8 @@ export interface UploaderProps {
   items: UploadItem[];
   controller: UploadController;
   onDeleteFile(f: FileView): void;
+  /** "Check again" for a file whose inspection failed (§6); resolves when the check has finished. */
+  onRecheckFile(f: FileView): Promise<void>;
   onCancelUnfinished(u: UploadView): void;
 }
 
@@ -47,13 +49,25 @@ function ItemRow({ item, controller }: { item: UploadItem; controller: UploadCon
   );
 }
 
-function FileRow({ file, onDelete }: { file: FileView; onDelete(): void }) {
+function FileRow({ file, onDelete, onRecheck }: { file: FileView; onDelete(): void; onRecheck(): Promise<void> }) {
+  const [checking, setChecking] = useState(false);
+  // Inspection failed (none stored long after the upload, or the file couldn't be read): the observer may retry it.
+  const failed = canRecheck(file, Date.now());
+  const recheck = () => {
+    setChecking(true);
+    void onRecheck().finally(() => setChecking(false));
+  };
   return (
     <li className="upload-row">
       <span className="upload-name">{file.name}{file.master ? ' (master)' : ''}</span>
       <span className="muted">{formatBytes(file.bytes)}</span>
-      <span className="muted">Uploaded</span>
-      <button type="button" className="button button-quiet button-sm" onClick={onDelete} aria-label={`Delete ${file.name}`}>Delete</button>
+      <span className="muted">{checking ? 'Checking…' : failed ? (file.inspection ? 'Couldn’t be read' : 'Check didn’t finish') : 'Uploaded'}</span>
+      <Cluster gap={1}>
+        {failed && (
+          <button type="button" className="button button-secondary button-sm" onClick={recheck} disabled={checking} aria-label={`Check ${file.name} again`}>Check again</button>
+        )}
+        <button type="button" className="button button-quiet button-sm" onClick={onDelete} aria-label={`Delete ${file.name}`}>Delete</button>
+      </Cluster>
     </li>
   );
 }
@@ -96,7 +110,7 @@ function Unfinished({ list, controller, onCancel }: { list: UploadView[]; contro
   );
 }
 
-export function ZipUploader({ files, unfinished, items, controller, onDeleteFile, onCancelUnfinished }: UploaderProps) {
+export function ZipUploader({ files, unfinished, items, controller, onDeleteFile, onRecheckFile, onCancelUnfinished }: UploaderProps) {
   const [error, setError] = useState<string | null>(null);
   const has = files.length > 0 || items.length > 0 || unfinished.length > 0;
   const add = (file: File | undefined) => {
@@ -118,7 +132,7 @@ export function ZipUploader({ files, unfinished, items, controller, onDeleteFile
         )}
         {error && <ErrorNote>{error}</ErrorNote>}
         <ul className="plain-list">
-          {files.map((f) => <FileRow key={f.id} file={f} onDelete={() => onDeleteFile(f)} />)}
+          {files.map((f) => <FileRow key={f.id} file={f} onDelete={() => onDeleteFile(f)} onRecheck={() => onRecheckFile(f)} />)}
           {items.map((i) => <ItemRow key={i.id} item={i} controller={controller} />)}
         </ul>
         <Unfinished list={unfinished} controller={controller} onCancel={onCancelUnfinished} />
@@ -127,8 +141,9 @@ export function ZipUploader({ files, unfinished, items, controller, onDeleteFile
   );
 }
 
-function Section({ category, files, items, controller, onDeleteFile }: {
+function Section({ category, files, items, controller, onDeleteFile, onRecheckFile }: {
   category: Category; files: FileView[]; items: UploadItem[]; controller: UploadController; onDeleteFile(f: FileView): void;
+  onRecheckFile(f: FileView): Promise<void>;
 }) {
   const [group, setGroup] = useState('');
   const [master, setMaster] = useState(false);
@@ -186,7 +201,7 @@ function Section({ category, files, items, controller, onDeleteFile }: {
           <div key={g}>
             <h4>{g || 'No group'}</h4>
             <ul className="plain-list">
-              {files.filter((f) => f.group === g).map((f) => <FileRow key={f.id} file={f} onDelete={() => onDeleteFile(f)} />)}
+              {files.filter((f) => f.group === g).map((f) => <FileRow key={f.id} file={f} onDelete={() => onDeleteFile(f)} onRecheck={() => onRecheckFile(f)} />)}
               {items.filter((i) => i.group === g).map((i) => <ItemRow key={i.id} item={i} controller={controller} />)}
             </ul>
           </div>
@@ -196,13 +211,13 @@ function Section({ category, files, items, controller, onDeleteFile }: {
   );
 }
 
-export function FramesUploader({ files, unfinished, items, controller, onDeleteFile, onCancelUnfinished }: UploaderProps) {
+export function FramesUploader({ files, unfinished, items, controller, onDeleteFile, onRecheckFile, onCancelUnfinished }: UploaderProps) {
   return (
     <Group title="Your frames">
       <Stack gap={4}>
         <p className="muted">Put each file in its section. Science frames are grouped by target and filter (for example “M 57/R”).</p>
         {CATEGORIES.map((c) => (
-          <Section key={c} category={c} files={files.filter((f) => f.category === c)} items={items.filter((i) => i.category === c)} controller={controller} onDeleteFile={onDeleteFile} />
+          <Section key={c} category={c} files={files.filter((f) => f.category === c)} items={items.filter((i) => i.category === c)} controller={controller} onDeleteFile={onDeleteFile} onRecheckFile={onRecheckFile} />
         ))}
         <Unfinished list={unfinished} controller={controller} onCancel={onCancelUnfinished} />
       </Stack>
