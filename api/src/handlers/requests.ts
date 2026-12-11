@@ -12,6 +12,8 @@
 //                      requirements) and moderation ({ reason, at }: the last unpublish, shown to the researcher).
 //   COMMIT#<observer>  commitments (layout in lib/request-observers.ts). This module marks them `needs-recheck`
 //                      (with what changed, `recheckChanges`) and deletes them.
+//   COMP#<nn>          comparison stars per target (layout in lib/comparison-stars.ts; photometry.md §2 decision 3):
+//                      fetched from AAVSO VSP on publish and on an edit while published, refreshed by the daily sweep.
 // Indexes: by-status (status, publishedAt), by-owner (ownerSub, updatedAt), by-observer (observerSub, committedAt).
 //
 // The owner is checked in code: another researcher's request answers 404, exactly like a missing one.
@@ -19,6 +21,7 @@ import { randomUUID } from 'node:crypto';
 import type { APIGatewayProxyEventV2 } from 'aws-lambda';
 import { DeleteCommand, PutCommand, QueryCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb';
 import { isCancelled } from '../lib/applications.ts';
+import { COMPARISON_LIMITS, refreshComparisons, type RefreshResult } from '../lib/comparison-stars.ts';
 import { AuthzStore } from '../lib/authz.ts';
 import { config } from '../lib/config.ts';
 import { HttpError, json, type Result } from '../lib/http.ts';
@@ -34,6 +37,7 @@ import { RESP_PREFIX } from '../lib/response-files.ts';
 import { ENDED_STATUSES } from '../lib/response-retention.ts';
 import { ddb } from '../lib/sessions.ts';
 import { count } from '../lib/usage.ts';
+import { usableComparisonSources } from '../../../shared/photometry/comparison-sources.ts';
 import { diffRequest, mergeChanges, validateRequest, type RequestChange, type RequestInput, type RequestStatus } from '../../../shared/requests/index.ts';
 
 export { COMMIT_PREFIX, INDEXES, isPastDue, MATERIAL_FIELDS, META_SK, pkOf, REQUESTS_LIMITS, type RequestsDeps, type StoredRequest } from '../lib/requests-store.ts';
@@ -128,6 +132,29 @@ async function listCommitments(deps: RequestsDeps, principal: Principal, id: str
   return ownerCommitments(deps, await loadOwned(deps, principal, id));
 }
 
+// ------------------------------------------------------------ comparison stars
+
+/**
+ * Brings the request's COMP# items in line with its targets (lib/comparison-stars.ts) until `deadline`. Best effort:
+ * a source failure is stored by refreshComparisons, and anything else (DynamoDB) is logged by name only and left to
+ * the daily sweep, so it never fails the publish, edit or sweep that called it. Nothing happens without a fetcher or
+ * when AAVSO VSP is not a usable source (T-119 can switch it off in shared/photometry/comparison-sources.ts).
+ */
+async function refreshStars(
+  deps: RequestsDeps,
+  r: Pick<StoredRequest, 'id' | 'data'>,
+  deadline: number,
+  sweep = false,
+): Promise<RefreshResult | undefined> {
+  if (!deps.fetcher || !usableComparisonSources().includes('aavso-vsp')) return undefined;
+  try {
+    return await refreshComparisons({ db: deps.db, table: deps.table, fetcher: deps.fetcher, clock: deps.clock }, r, deadline, sweep);
+  } catch (err) {
+    console.error(JSON.stringify({ event: 'comparison-refresh-failed', error: err instanceof Error ? err.name : 'unknown' }));
+    return undefined;
+  }
+}
+
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 
 /**
@@ -209,6 +236,8 @@ async function update(deps: RequestsDeps, principal: Principal, id: string | und
   }
   const recheck = changed.length ? await markRecheck(deps, r.id, iso, plain(diffRequest(r.data, data))) : 0;
   const next: StoredRequest = { ...r, data, updatedAt: iso, version: r.version + 1, ...(changed.length ? { changedAt: iso } : {}) };
+  // A moved, added or removed target changes the comparison stars the analysis will use.
+  if (r.status === 'published') await refreshStars(deps, next, deps.clock() + COMPARISON_LIMITS.requestBudgetMs);
   return json(200, { request: ownerView(next), changed, recheck });
 }
 
@@ -328,6 +357,7 @@ async function transition(deps: RequestsDeps, principal: Principal, id: string |
   if (action === 'publish') delete next.moderation;
   // Leaving `published` starts the retention of its responses' files (request-responses.md §8).
   if (action !== 'publish') await retainResponses(deps, next, false);
+  else await refreshStars(deps, next, deps.clock() + COMPARISON_LIMITS.requestBudgetMs);
   return json(200, { request: ownerView(next) });
 }
 
@@ -409,31 +439,63 @@ export interface SweepResult {
   expired: number;
   /** Ended requests whose responses were given their retention by this run (only with a ResponsesTable). */
   retained?: number;
+  /**
+   * Comparison stars of the requests still published (only with a fetcher): targets fetched, failed and removed,
+   * targets deferred, and requests not reached because the sweep's time budget ran out (the next sweep goes on).
+   */
+  comparisons?: RefreshResult & { skipped: number };
+}
+
+/** Last in the sweep, after expiry and retention, and bounded by the sweep's budget counted from its start. */
+async function sweepComparisons(deps: RequestsDeps, published: readonly StoredRequest[], deadline: number): Promise<SweepResult['comparisons']> {
+  if (!deps.fetcher || !usableComparisonSources().includes('aavso-vsp')) return undefined;
+  const total = { fetched: 0, failed: 0, removed: 0, deferred: 0, skipped: 0 };
+  for (const r of published) {
+    if (deadline - deps.clock() < 500) {
+      total.skipped++;
+      continue;
+    }
+    const one = await refreshStars(deps, r, deadline, true);
+    if (!one) continue;
+    total.fetched += one.fetched;
+    total.failed += one.failed;
+    total.removed += one.removed;
+    total.deferred += one.deferred;
+  }
+  return total;
 }
 
 /**
  * The daily sweep (§9): every published request whose time has passed becomes expired. Then (request-responses.md
  * §8) every ended request whose close hook hasn't completed (no `retentionSetAt`: it failed, or a response was
- * created as it ended) has its responses' retention set now.
+ * created as it ended) has its responses' retention set now. Last, the comparison stars of the requests still
+ * published are filled in and refreshed (photometry.md §2 decision 3), within `sweepBudgetMs` of the sweep's start.
  */
 export async function sweepExpired(deps: RequestsDeps): Promise<SweepResult> {
+  const deadline = deps.clock() + COMPARISON_LIMITS.sweepBudgetMs;
   const published = await withStatus(deps, 'published');
   let expired = 0;
+  const still: StoredRequest[] = [];
   for (const r of published) {
-    if ((await expireIfDue(deps, r)).status === 'expired') expired++;
+    const current = await expireIfDue(deps, r);
+    if (current.status === 'expired') expired++;
+    else still.push(current);
   }
-  if (!deps.responsesTable) {
-    console.log(JSON.stringify({ event: 'requests-expiry-sweep', checked: published.length, expired }));
-    return { checked: published.length, expired };
-  }
-  let retained = 0;
-  for (const status of ENDED_STATUSES) {
-    for (const r of await withStatus(deps, status)) {
-      if (r.retentionSetAt === undefined && (await retainResponses(deps, r, true))) retained++;
+  const result: SweepResult = { checked: published.length, expired };
+  if (deps.responsesTable) {
+    let retained = 0;
+    for (const status of ENDED_STATUSES) {
+      for (const r of await withStatus(deps, status)) {
+        if (r.retentionSetAt === undefined && (await retainResponses(deps, r, true))) retained++;
+      }
     }
+    result.retained = retained;
   }
-  console.log(JSON.stringify({ event: 'requests-expiry-sweep', checked: published.length, expired, retained }));
-  return { checked: published.length, expired, retained };
+  // Fills in what publishing and editing left (failures, deferred targets) and refreshes old sequences (§2 decision 3).
+  const comparisons = await sweepComparisons(deps, still, deadline);
+  if (comparisons) result.comparisons = comparisons;
+  console.log(JSON.stringify({ event: 'requests-expiry-sweep', ...result }));
+  return result;
 }
 
 /** The EventBridge schedule's event (`aws.events`, "Scheduled Event"); an HTTP API event never looks like it. */
@@ -524,6 +586,8 @@ function productionDeps(): RequestsDeps {
     kms: kmsClient,
     dataKeyId: config.dataKeyId,
     responsesTable: config.responsesTable,
+    // The only outbound call (AAVSO VSP); lib/comparison-stars.ts fixes its origin and bounds it.
+    fetcher: (url, init) => fetch(url, init),
   };
   return production;
 }
