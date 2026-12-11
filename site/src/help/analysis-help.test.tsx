@@ -11,13 +11,15 @@ const IDS = ['reading-the-analysis', 'plate-solving', 'archiving'];
 const ids = (permissions: string[], features: string[], signedIn = true) =>
   accessibleArticles({ signedIn, permissions, features, ready: true }).map((a) => a.id);
 
-test('the analysis articles need the help and responses flags and a signed-in user', () => {
+test('the analysis articles need the help and responses flags and an observer or a researcher', () => {
   for (const id of IDS) {
     expect(ids(['authenticated', 'observer'], ['help', 'responses']), id).toContain(id);
     expect(ids(['authenticated', 'requests:create'], ['help', 'responses']), `${id} for a researcher`).toContain(id);
     expect(ids(['authenticated', 'observer'], ['help']), `${id} without the responses flag`).not.toContain(id);
     expect(ids(['authenticated', 'observer'], ['responses']), `${id} without the help flag`).not.toContain(id);
     expect(ids([], ['help', 'responses'], false), `${id} signed out`).not.toContain(id);
+    expect(ids(['authenticated'], ['help', 'responses']), `${id} for someone who is neither`).not.toContain(id);
+    expect(ids(['observer', 'requests:create'], ['help', 'responses'], false), `${id} signed out with permissions`).not.toContain(id);
   }
 });
 

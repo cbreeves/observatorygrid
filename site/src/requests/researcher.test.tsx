@@ -233,6 +233,20 @@ describe('validation per step', () => {
     expect((screen.getByRole('button', { name: 'Save draft' }) as HTMLButtonElement).disabled).toBe(true);
   });
 
+  test('the review links each invalid requirement to its field', () => {
+    mount('/requests/new');
+    fireEvent.click(screen.getByRole('radio', { name: /Occultation/ }));
+    step(5);
+    fireEvent.change(screen.getAllByLabelText('At most')[0], { target: { value: '' } });
+    step(6);
+    const list = screen.getByRole('heading', { name: /problems to fix/ }).closest('section')!;
+    const jump = within(list).getAllByRole('button', { name: /^Jump to .* requirement$/ })[0];
+    fireEvent.click(jump);
+    expect(screen.getByRole('heading', { name: 'Requirements' })).toBeTruthy();
+    expect(document.activeElement?.tagName).toBe('INPUT');
+    expect(document.activeElement?.id).toMatch(/^f-requirements-\d+-value-/);
+  });
+
   test('the occultation path is pasted lat/lon pairs, one per line', () => {
     const f = newForm('occultation');
     Object.assign(f, {

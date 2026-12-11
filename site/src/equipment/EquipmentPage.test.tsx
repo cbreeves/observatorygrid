@@ -161,6 +161,26 @@ describe('imaging trains', () => {
     expect(text).toContain(`${want.sampling.state} (${want.sampling.pixelsPerFwhm} px per FWHM)`);
   });
 
+  test('the slots and the capability rows each have a tip, right after their label', async () => {
+    await open('Imaging trains');
+    fireEvent.click(screen.getByRole('button', { name: 'Add train' }));
+    for (const label of ['Mount', 'Optics', 'Corrector', 'Camera', 'Filter wheel', 'Fixed filter', 'Guider', 'Focuser', 'Timing device', 'Spectrograph', 'Default site']) {
+      expect(screen.getByRole('button', { name: `About ${label}` }), label).toBeTruthy();
+    }
+    fireEvent.change(screen.getByLabelText('Mount'), { target: { value: 'm1' } });
+    fireEvent.change(screen.getByLabelText('Optics'), { target: { value: 'o1' } });
+    fireEvent.change(screen.getByLabelText('Camera'), { target: { value: 'c1' } });
+    const panel = screen.getByLabelText('Capability summary');
+    for (const name of [/^About Focal length$/, /^About f-ratio$/, /^About Image scale$/, /^About Field of view/, /^About Sampling$/, /^About Limiting magnitude$/, /^About Resolving power/]) {
+      expect(within(panel).getByRole('button', { name }), String(name)).toBeTruthy();
+    }
+    // The tip opens from the keyboard focus and is described by its text.
+    const tip = screen.getByRole('button', { name: 'About Mount' });
+    tip.focus();
+    fireEvent.focus(tip);
+    expect(screen.getAllByRole('tooltip').some((t) => /carries and points/.test(t.textContent ?? ''))).toBe(true);
+  });
+
   test("a filter wheel's slots each offer the filters of the wheel's size", async () => {
     await open('Imaging trains');
     fireEvent.click(screen.getByRole('button', { name: 'Add train' }));
