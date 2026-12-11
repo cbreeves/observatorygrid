@@ -2,7 +2,7 @@
 id: T-107
 title: Help: photometry and light curves
 milestone: M13 Photometry
-status: todo
+status: done
 depends: [T-105, T-087]
 size: M
 model: sonnet
@@ -26,8 +26,8 @@ Help design: `docs/design/help.md` (§3–§5). Feature design: `docs/design/pho
 - Changing the feature.
 
 ## Acceptance criteria
-- [ ] Scope 1–4.
-- [ ] `tools/ci.sh` passes.
+- [x] Scope 1–4.
+- [x] `tools/ci.sh` passes.
 
 ## Verify
 ```bash
@@ -39,3 +39,5 @@ tools/ci.sh
 -
 
 ## Progress log
+
+- 2026-12-10: Resumed an interrupted run. Added article `reading-a-light-curve` (route `/responses/:id`, analysis access), nine glossary tips (light curve, differential photometry, comparison/check star, aperture, annulus, BJD_TDB, relative flux, airmass) shown on `PhotometryResults`, `photometry-help.test.tsx` (hidden without access, tips exist/anchors valid), and updated the light-curve tab-order test (axe check kept). Adjusted route-order expectations in analysis-help/responses-help tests for the new article. `npm --prefix site test` 515 passed; `tools/ci.sh` CI OK.

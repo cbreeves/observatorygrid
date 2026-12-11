@@ -197,7 +197,7 @@ test('tab order follows reading order and there are no axe violations', async ()
   await screen.findByRole('img', { name: /relative flux/ });
   fireEvent.click(screen.getByRole('button', { name: 'Zoom in' })); // enables the movement buttons
   await expectTabOrder(container, [
-    'Show', 'Zoom in', 'Zoom out', 'Earlier', 'Later', 'Reset zoom', 'Export CSV', 'Export AAVSO format', 'Show data table', 'Export comparison stars CSV',
+    'ⓘAbout Light curve', 'ⓘAbout Relative flux', 'Show', 'ⓘAbout BJD_TDB', 'Zoom in', 'Zoom out', 'Earlier', 'Later', 'Reset zoom', 'Export CSV', 'Export AAVSO format', 'Show data table', 'ⓘAbout Comparison star', 'ⓘAbout Check star', 'ⓘAbout Aperture', 'ⓘAbout Annulus', 'ⓘAbout Airmass', 'Export comparison stars CSV',
   ]);
   fireEvent.click(screen.getByRole('button', { name: 'Show data table' }));
   await expectNoAxeViolations(container);

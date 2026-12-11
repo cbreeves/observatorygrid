@@ -41,6 +41,7 @@ import reviewingResponses from './articles/reviewing-responses.html?raw';
 import readingTheAnalysis from './articles/reading-the-analysis.html?raw';
 import plateSolving from './articles/plate-solving.html?raw';
 import archiving from './articles/archiving.html?raw';
+import readingALightCurve from './articles/reading-a-light-curve.html?raw';
 
 export const AREAS = [
   'Getting started',
@@ -461,6 +462,16 @@ export const ARTICLES: HelpArticle[] = [
     routes: ['/responses/:id'],
     access: ANALYSIS_ACCESS,
     html: archiving,
+  },
+  {
+    id: 'reading-a-light-curve',
+    title: 'Reading a light curve',
+    area: 'Reading the analysis',
+    summary: 'Differential photometry, the comparison ensemble, apertures, BJD_TDB, airmass, calibration and the exports.',
+    keywords: ['photometry', 'light curve', 'transit', 'variable star', 'comparison star', 'check star', 'aperture', 'annulus', 'bjd', 'airmass', 'relative flux', 'aavso', 'csv'],
+    routes: ['/responses/:id'],
+    access: ANALYSIS_ACCESS,
+    html: readingALightCurve,
   },
 ];
 
