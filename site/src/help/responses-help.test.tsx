@@ -57,7 +57,7 @@ test('the articles cover what the ticket asks', () => {
   const text = (id: string) => ARTICLES.find((a) => a.id === id)!.html;
   for (const anchor of ['modes', 'categories', 'formats', 'large', 'quotas']) expect(text('uploading-files'), anchor).toContain(`id="${anchor}"`);
   expect(text('observation-license')).toContain('not a substitute');
-  expect(text('observation-license')).toContain('href="/terms#science-requests"');
+  expect(text('observation-license')).toContain('href="/legal/observation-license"');
   for (const word of ['SITELAT', 'OBSGEO', 'OBSERVER']) expect(text('file-headers-and-location'), word).toContain(word);
 });
 

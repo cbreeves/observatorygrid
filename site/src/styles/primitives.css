@@ -197,6 +197,12 @@
   cursor: pointer;
 }
 
+.check-label-row {
+  display: flex;
+  gap: var(--space-1);
+  align-items: center;
+}
+
 .checkbox input {
   flex: none;
   width: 14px;

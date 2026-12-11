@@ -7,7 +7,9 @@
 // Commitment items, pk REQ#<id>, sk COMMIT#<observerSub>: requestId, observerSub, displayName, trainId, siteId,
 // summary (the train's capability summary for that site, a snapshot), location ({ lat, lon } rounded to 1°: the
 // exact location is never stored here), window?, status (committed | needs-recheck | withdrawn), committedAt (the
-// by-observer index key), updatedAt, recheckSince?, withdrawnAt?, responses (a count T-072 maintains).
+// by-observer index key), updatedAt, recheckSince?, recheckChanges? (what the researcher changed since the observer
+// committed, shared/requests/changes.ts: kept while `needs-recheck`, removed when it is settled or withdrawn),
+// withdrawnAt?, responses (a count T-072 maintains).
 //
 // Exact site locations are decrypted in memory for evaluation only: never returned, logged, counted or stored.
 import { GetCommand, PutCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb';
@@ -25,7 +27,7 @@ import { OBSERVER_FIELDS, type ApplicationForm } from '../../../shared/researche
 import { computeCapabilities, type CapabilitySummary, type Item, type Profile, type Site, type Train } from '../../../shared/equipment/index.ts';
 import {
   evaluateRequest, rankRequests, SCIENCE_CASES, type MatchOutcome, type PairEvaluation, type PairInput, type RequestEvaluation,
-  type ScienceRequest, type TimeWindow,
+  type RequestChange, type ScienceRequest, type TimeWindow,
 } from '../../../shared/requests/index.ts';
 
 /** What search shows instead of the researcher's name on a request the observer doesn't match (§7). */
@@ -56,6 +58,7 @@ export interface StoredCommitment {
   committedAt: string;
   updatedAt: string;
   recheckSince?: string;
+  recheckChanges?: RequestChange[];
   withdrawnAt?: string;
   responses: number;
 }
@@ -146,7 +149,7 @@ function mineView(c: StoredCommitment): Raw {
   return plain({
     requestId: c.requestId, trainId: c.trainId, siteId: c.siteId, displayName: c.displayName, summary: c.summary,
     location: c.location, window: c.window, status: c.status, committedAt: c.committedAt, updatedAt: c.updatedAt,
-    recheckSince: c.recheckSince, withdrawnAt: c.withdrawnAt, responses: c.responses,
+    recheckSince: c.recheckSince, recheckChanges: c.recheckChanges, withdrawnAt: c.withdrawnAt, responses: c.responses,
   });
 }
 
@@ -422,7 +425,7 @@ async function changeCommitment(deps: RequestsDeps, principal: Principal, id: st
   if (!holds(prev)) throw new HttpError(404, 'not_found', 'You have no commitment to this request.');
   const shared = await checkedPair(deps, principal, r, input);
   const iso = now(deps);
-  const { recheckSince: _settled, window: _old, ...kept } = prev;
+  const { recheckSince: _settled, recheckChanges: _seen, window: _old, ...kept } = prev;
   const item: StoredCommitment = {
     ...kept,
     trainId: input.trainId,
@@ -461,7 +464,7 @@ async function withdraw(deps: RequestsDeps, principal: Principal, id: string | u
       new UpdateCommand({
         TableName: deps.table,
         Key: { pk: prev.pk, sk: prev.sk },
-        UpdateExpression: 'SET #s = :withdrawn, withdrawnAt = :at, updatedAt = :at REMOVE recheckSince',
+        UpdateExpression: 'SET #s = :withdrawn, withdrawnAt = :at, updatedAt = :at REMOVE recheckSince, recheckChanges',
         ConditionExpression: '#s = :prev AND updatedAt = :was',
         ExpressionAttributeNames: { '#s': 'status' },
         ExpressionAttributeValues: { ':withdrawn': 'withdrawn', ':at': iso, ':prev': prev.status, ':was': prev.updatedAt },
@@ -472,7 +475,7 @@ async function withdraw(deps: RequestsDeps, principal: Principal, id: string | u
     throw err;
   }
   count('event', 'requests.withdrawn');
-  const { recheckSince: _gone, ...rest } = prev;
+  const { recheckSince: _gone, recheckChanges: _gone2, ...rest } = prev;
   return json(200, { commitment: mineView({ ...rest, status: 'withdrawn', withdrawnAt: iso, updatedAt: iso }) });
 }
 

@@ -43,6 +43,8 @@ export interface UploadView {
 
 export interface ResponseDetail {
   response: ResponseView;
+  /** The observer's stored and reserved bytes over all their responses (toward OBSERVER_QUOTA_BYTES). */
+  observerUsedBytes?: number;
   files: FileView[];
   uploads: UploadView[];
   /** Null once submitted. */

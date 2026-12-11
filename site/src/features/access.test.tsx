@@ -4,7 +4,7 @@ import { cleanup, render, screen } from '@testing-library/react';
 import { MemoryRouter } from 'react-router';
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, relative } from 'node:path';
-import { canSee, type AccessState } from './access';
+import { canSee, type Access, type AccessState } from './access';
 import { FLAG_NAMES } from './flags';
 import { navItem, visibleItems } from './nav';
 
@@ -52,6 +52,14 @@ test('canSee truth table: feature x permission x signed in/out', () => {
   expect(canSee({ permission: ['admin', 'usage:read'] }, state({ permissions: ['admin'] }))).toBe(false);
   expect(canSee({ permission: ['admin', 'usage:read'] }, state({ permissions: ['admin', 'usage:read'] }))).toBe(true);
   expect(canSee({ permission: 'admin' }, state({ signedIn: false, permissions: ['admin'] }))).toBe(false);
+
+  const either = { feature: 'responses', anyPermission: ['observer', 'requests:create'] } satisfies Access;
+  expect(canSee(either, state({ features: ['responses'], permissions: ['observer'] })), 'first alternative').toBe(true);
+  expect(canSee(either, state({ features: ['responses'], permissions: ['requests:create'] })), 'second alternative').toBe(true);
+  expect(canSee(either, state({ features: ['responses'], permissions: ['authenticated'] })), 'neither').toBe(false);
+  expect(canSee(either, state({ permissions: ['observer'] })), 'feature off').toBe(false);
+  expect(canSee(either, state({ signedIn: false, features: ['responses'], permissions: ['observer'] })), 'signed out').toBe(false);
+  expect(canSee({ permission: 'admin', anyPermission: ['observer'] }, state({ permissions: ['observer'] })), 'AND with permission').toBe(false);
 });
 
 const header = () => render(<MemoryRouter><Header /></MemoryRouter>);

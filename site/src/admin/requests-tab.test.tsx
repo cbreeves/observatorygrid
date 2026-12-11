@@ -181,3 +181,32 @@ test('the remove dialog has no accessibility violations; an API error keeps it o
   fireEvent.click(within(dialog).getByRole('button', { name: 'Remove files' }));
   await within(dialog).findByText('That response cannot be removed.');
 });
+
+test('re-running the analysis needs a reason, can ask to re-analyze everything, and shows the new status', async () => {
+  respRoutes();
+  const id = `${REQ().id}.abc`;
+  routes[`GET /admin/requests/${REQ().id}/responses`] = () => ({ responses: [RESP({ status: 'analysis-failed' })] });
+  routes[`POST /responses/${encodeURIComponent(id)}/analysis/rerun`] = () => ({ response: RESP({ status: 'analyzing' }) });
+  view();
+  fireEvent.click(await screen.findByRole('button', { name: 'Responses to Transit of WASP-12b' }));
+  fireEvent.click(await screen.findByRole('button', { name: /^Re-run analysis of Ada Lovelace/ }));
+  const dialog = await screen.findByRole('dialog');
+  await expectNoAxeViolations(dialog);
+  const confirm = within(dialog).getByRole('button', { name: 'Re-run analysis' }) as HTMLButtonElement;
+  expect(confirm.disabled).toBe(true);
+  fireEvent.change(within(dialog).getByLabelText(/Reason/), { target: { value: ' Spot capacity ' } });
+  fireEvent.click(within(dialog).getByLabelText('Re-analyze everything'));
+  fireEvent.click(confirm);
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  expect(calls.find((c) => c.method === 'POST')?.body).toEqual({ reason: 'Spot capacity', reanalyzeAll: true });
+  expect(screen.queryByRole('button', { name: /^Re-run analysis of/ })).toBeNull();
+});
+
+test('the re-run button shows only for a failed analysis or one that never started', async () => {
+  respRoutes();
+  routes[`GET /admin/requests/${REQ().id}/responses`] = () => ({ responses: [RESP({ status: 'analyzed' })] });
+  view();
+  fireEvent.click(await screen.findByRole('button', { name: 'Responses to Transit of WASP-12b' }));
+  await screen.findByText('Ada Lovelace');
+  expect(screen.queryByRole('button', { name: /^Re-run analysis of/ })).toBeNull();
+});

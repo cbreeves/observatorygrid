@@ -11,7 +11,7 @@ import {
   type RequirementKey, type ScienceCase, type Strength,
 } from '../../../shared/requests';
 import type { GlossaryKey } from '../help/glossary';
-import { Dialog, ErrorNote, ErrorSummary, Field, Group, PageHeader, Stack, Tip } from '../ui';
+import { CheckField, Dialog, ErrorNote, ErrorSummary, Field, Group, PageHeader, Stack, Tip } from '../ui';
 import {
   ADDABLE_REQUIREMENTS, checkForm, emptyTarget, fieldId, FILTER_KINDS, labelOf, newForm, REQ_INFO, STEPS, stepOf, toForm,
   type Form, type FormErrors, type ReqForm,
@@ -50,6 +50,8 @@ export default function RequestWizard() {
   const [saveError, setSaveError] = useState<string | null>(null);
   const [confirm, setConfirm] = useState<{ publish: boolean; changed: string[] } | null>(null);
   const [focusTick, setFocusTick] = useState(0);
+  // A field to focus once the step it lives on is showing (the review's "Jump to" links).
+  const [jumpTo, setJumpTo] = useState<string | null>(null);
   const heading = useRef<HTMLHeadingElement>(null);
   const checked = checkForm(form);
   const errors = checked.errors;
@@ -79,6 +81,12 @@ export default function RequestWizard() {
     heading.current?.focus();
   }, [step]);
 
+  useEffect(() => {
+    if (!jumpTo || stepOf(jumpTo) !== step) return;
+    document.getElementById(fieldId(jumpTo))?.focus();
+    setJumpTo(null);
+  }, [jumpTo, step]);
+
   // After a failed Next, focus the first invalid field.
   useEffect(() => {
     if (!focusTick) return;
@@ -107,6 +115,15 @@ export default function RequestWizard() {
   const go = (n: number) => {
     setStep(n);
     setSaveError(null);
+  };
+  /** From the review: to the step holding a problem, with its field focused and the step's errors showing. */
+  const jump = (path: string) => {
+    const n = stepOf(path);
+    setAttempted((a) => new Set(a).add(n));
+    const t = /^targets\.(\d+)/.exec(path)?.[1];
+    if (t !== undefined) setEditTarget(Number(t));
+    setJumpTo(path);
+    go(n);
   };
   const next = () => {
     const bad = stepErrors(step);
@@ -195,12 +212,12 @@ export default function RequestWizard() {
       <h2 ref={heading} tabIndex={-1} className="wizard-heading">{STEPS[step].label}</h2>
       {step < STEPS.length - 1 && <ErrorSummary items={items} />}
 
-      {step === 0 && <CaseStep form={form} pick={pickCase} editing={editing} />}
+      {step === 0 && <CaseStep form={form} pick={pickCase} editing={editing} setPhotometry={(v) => set('photometry', v)} />}
       {step === 1 && <BasicsStep form={form} set={set} errors={shown} />}
       {step === 2 && <TargetsStep form={form} setForm={setForm} errors={shown} index={editTarget} setIndex={setEditTarget} />}
       {step === 3 && <TimeStep form={form} set={set} setForm={setForm} errors={shown} />}
       {step === 4 && <RequirementsStep form={form} setForm={setForm} errors={shown} />}
-      {step === 5 && <ReviewStep form={form} errors={errors} goTo={go} />}
+      {step === 5 && <ReviewStep form={form} errors={errors} goTo={go} jump={jump} />}
 
       {saveError && <ErrorNote>{saveError}</ErrorNote>}
       <div className="cluster gap-2 wizard-nav">
@@ -281,7 +298,7 @@ const unit = (u: string) => <span className="unit">{u}</span>;
 
 // ------------------------------------------------------------ steps
 
-function CaseStep({ form, pick, editing }: { form: Form; pick(c: ScienceCase): void; editing: boolean }) {
+function CaseStep({ form, pick, editing, setPhotometry }: { form: Form; pick(c: ScienceCase): void; editing: boolean; setPhotometry(v: boolean): void }) {
   return (
     <Group title="What kind of observation is this?">
       <p className="muted">
@@ -300,6 +317,22 @@ function CaseStep({ form, pick, editing }: { form: Form; pick(c: ScienceCase): v
         ))}
       </fieldset>
       <p className="hint">{TEMPLATES[form.scienceCase].help}</p>
+      {form.scienceCase === 'custom' && (
+        <CheckField
+          label="Photometry"
+          tip="request-photometry"
+          hintId={`${fieldId('photometry')}-hint`}
+          hint="Measure a light curve of each target from the submitted frames, against comparison stars fetched for each target. Transit and variable-star requests always get one."
+        >
+          <input
+            id={fieldId('photometry')}
+            type="checkbox"
+            checked={form.photometry}
+            aria-describedby={`${fieldId('photometry')}-hint`}
+            onChange={(e) => setPhotometry(e.target.checked)}
+          />
+        </CheckField>
+      )}
     </Group>
   );
 }
@@ -576,7 +609,7 @@ function RequirementRow({ q, index, errors, onChange, onRemove }: { q: ReqForm; 
   );
 }
 
-function ReviewStep({ form, errors, goTo }: { form: Form; errors: Errors; goTo(n: number): void }) {
+function ReviewStep({ form, errors, goTo, jump }: { form: Form; errors: Errors; goTo(n: number): void; jump(path: string): void }) {
   const problems = Object.keys(errors);
   const rows = summaryRows(form);
   return (
@@ -588,9 +621,15 @@ function ReviewStep({ form, errors, goTo }: { form: Form; errors: Errors; goTo(n
             {problems.map((p) => (
               <li key={p}>
                 {labelOf(p, form)}: {errors[p]}{' '}
-                <button type="button" className="button button-quiet button-sm" onClick={() => goTo(stepOf(p))}>
-                  Go to {STEPS[stepOf(p)].label}
-                </button>
+                {p.startsWith('requirements.') ? (
+                  <button type="button" className="button button-quiet button-sm" onClick={() => jump(p)}>
+                    Jump to {labelOf(p, form).split(':')[0]} requirement
+                  </button>
+                ) : (
+                  <button type="button" className="button button-quiet button-sm" onClick={() => goTo(stepOf(p))}>
+                    Go to {STEPS[stepOf(p)].label}
+                  </button>
+                )}
               </li>
             ))}
           </ul>

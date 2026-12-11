@@ -234,6 +234,20 @@ describe('validation per step', () => {
     expect((screen.getByRole('button', { name: 'Save draft' }) as HTMLButtonElement).disabled).toBe(true);
   });
 
+  test('the review links each invalid requirement to its field', () => {
+    mount('/requests/new');
+    fireEvent.click(screen.getByRole('radio', { name: /Occultation/ }));
+    step(5);
+    fireEvent.change(screen.getAllByLabelText('At most')[0], { target: { value: '' } });
+    step(6);
+    const list = screen.getByRole('heading', { name: /problems to fix/ }).closest('section')!;
+    const jump = within(list).getAllByRole('button', { name: /^Jump to .* requirement$/ })[0];
+    fireEvent.click(jump);
+    expect(screen.getByRole('heading', { name: 'Requirements' })).toBeTruthy();
+    expect(document.activeElement?.tagName).toBe('INPUT');
+    expect(document.activeElement?.id).toMatch(/^f-requirements-\d+-value-/);
+  });
+
   test('the occultation path is pasted lat/lon pairs, one per line', () => {
     const f = newForm('occultation');
     Object.assign(f, {
@@ -288,6 +302,54 @@ describe('publishing', () => {
     // A retry updates the draft rather than creating a second one.
     click('Save draft');
     await waitFor(() => expect(calls.some((c) => c.method === 'PUT' && c.path === '/requests/r1')).toBe(true));
+  });
+});
+
+describe('photometry on a Custom request (T-129)', () => {
+  test('the checkbox shows only for Custom, has a tip, and is sent as photometry: true', async () => {
+    handler = (c) => (c.method === 'POST' && c.path === '/requests' ? { request: { ...STORED, scienceCase: 'custom', photometry: true, status: 'draft', version: 1 } } : {});
+    mount('/requests/new');
+    expect(screen.queryByRole('checkbox', { name: 'Photometry' })).toBeNull();
+    fireEvent.click(screen.getByRole('radio', { name: /^Custom/ }));
+    const box = screen.getByRole('checkbox', { name: 'Photometry' }) as HTMLInputElement;
+    expect(box.checked).toBe(false);
+    expect(box.getAttribute('aria-describedby')).toBe('f-photometry-hint');
+    expect(document.getElementById('f-photometry-hint')?.textContent).toMatch(/comparison stars/);
+    expect(screen.getByRole('button', { name: 'About Photometry' })).toBeTruthy();
+    fireEvent.click(box);
+    fillBasics();
+    click('Next');
+    fillTarget();
+    click('Next');
+    fillWindow();
+    click('Next');
+    click('Next');
+    expect(screen.getByText(/Everything checks out/)).toBeTruthy();
+    expect(screen.getByText('Yes: a light curve, with comparison stars')).toBeTruthy();
+    click('Save draft');
+    await waitFor(() => expect(calls.some((c) => c.method === 'POST')).toBe(true));
+    expect(calls[0].body).toMatchObject({ scienceCase: 'custom', photometry: true });
+  });
+
+  test('another case never sends the flag, even if it was ticked under Custom', () => {
+    const f = newForm('custom');
+    Object.assign(f, {
+      title: 'T', summary: 'S', photometry: true,
+      targets: [{ name: 'Star', ra: '1.5', dec: '2', magMin: '', magMax: '', band: '', motion: '', notes: '', links: '' }],
+      windows: [{ start: '2027-03-04T21:00', end: '2027-03-04T23:00' }],
+    });
+    expect(checkForm(f).value?.photometry).toBe(true);
+    expect(checkForm({ ...f, photometry: false }).value).not.toHaveProperty('photometry', true);
+    expect(checkForm({ ...f, scienceCase: 'deep-imaging' }).errors).toEqual({});
+    expect(checkForm({ ...f, scienceCase: 'deep-imaging' }).value?.photometry).toBeUndefined();
+  });
+
+  test('editing a Custom photometry request shows the box ticked', async () => {
+    handler = () => ({ request: { ...STORED, scienceCase: 'custom', photometry: true } });
+    mount('/requests/r1/edit', <RequestWizard />, '/requests/:id/edit');
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Basics' })).toBeTruthy());
+    step(1);
+    expect((screen.getByRole('checkbox', { name: 'Photometry' }) as HTMLInputElement).checked).toBe(true);
   });
 });
 

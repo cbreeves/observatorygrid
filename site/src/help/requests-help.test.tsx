@@ -54,7 +54,7 @@ test('each screen has its article, including the pages with an id in the path', 
 
 test('the articles cover what the ticket asks', () => {
   const text = (id: string) => ARTICLES.find((a) => a.id === id)!.html;
-  for (const anchor of ['steps', 'templates', 'strength', 'time', 'constraints', 'occultation', 'lifecycle', 'editing']) {
+  for (const anchor of ['steps', 'templates', 'strength', 'time', 'constraints', 'occultation', 'photometry', 'lifecycle', 'editing']) {
     expect(text('creating-a-request'), anchor).toContain(`id="${anchor}"`);
   }
 });

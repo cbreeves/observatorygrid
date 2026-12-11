@@ -462,6 +462,12 @@ export const GLOSSARY = {
     article: 'creating-a-request',
     anchor: 'templates',
   },
+  'request-photometry': {
+    term: 'Photometry',
+    definition: 'For a Custom request: measure how bright each target is in every submitted frame, as a light curve against comparison stars near it. Transit and variable-star requests always get one.',
+    article: 'creating-a-request',
+    anchor: 'photometry',
+  },
   'request-title': {
     term: 'Title',
     definition: 'A short name observers see in the list. Up to 120 characters.',
@@ -1072,6 +1078,84 @@ export const GLOSSARY = {
     definition: 'How much air the light crossed in that frame: 1 at the zenith, about 2 at 30° altitude. A curve that follows airmass is suspect.',
     article: 'reading-a-light-curve',
     anchor: 'airmass',
+  },
+  'train-mount': {
+    term: 'Mount',
+    definition: 'What carries and points the telescope. Its payload limit is checked against everything the train carries. Required.',
+    article: 'imaging-trains',
+    anchor: 'slots',
+  },
+  'train-optics': {
+    term: 'Optics',
+    definition: 'The telescope or lens that forms the image. Its focal length and aperture set the scale and the field. Required.',
+    article: 'imaging-trains',
+    anchor: 'slots',
+  },
+  'train-corrector': {
+    term: 'Corrector',
+    definition: 'A reducer, flattener or Barlow between optics and camera. It changes the effective focal length. Optional.',
+    article: 'imaging-trains',
+    anchor: 'slots',
+  },
+  'train-camera': {
+    term: 'Camera',
+    definition: 'The camera on the optics. Its pixel size and sensor set the image scale and the field of view. Required.',
+    article: 'imaging-trains',
+    anchor: 'slots',
+  },
+  'train-wheel': {
+    term: 'Filter wheel',
+    definition: 'Holds several filters. Pick it first, then choose a filter for each wheel slot. A fixed filter is used when there is no wheel.',
+    article: 'imaging-trains',
+    anchor: 'slots',
+  },
+  'train-fixed-filter': {
+    term: 'Fixed filter',
+    definition: 'A single filter that stays in the train. Use it only when the train has no filter wheel.',
+    article: 'imaging-trains',
+    anchor: 'slots',
+  },
+  'train-wheel-slot': {
+    term: 'Wheel slot',
+    definition: 'The filter in this position of the wheel. Only filters of the wheel\'s size are offered. Leave empty positions blank.',
+    article: 'imaging-trains',
+    anchor: 'slots',
+  },
+  'train-guider': {
+    term: 'Guider',
+    definition: 'A guide scope or off-axis guider that keeps the mount on target. Choosing one asks for its guide camera.',
+    article: 'imaging-trains',
+    anchor: 'slots',
+  },
+  'train-focuser': {
+    term: 'Focuser',
+    definition: 'A motorised focuser lets the train refocus on its own, which counts toward automation. Optional.',
+    article: 'imaging-trains',
+    anchor: 'slots',
+  },
+  'train-timing': {
+    term: 'Timing device',
+    definition: 'A GPS or timing unit that stamps frames. It sets the train\'s timestamp class, which time-critical requests need.',
+    article: 'imaging-trains',
+    anchor: 'slots',
+  },
+  'train-spectrograph': {
+    term: 'Spectrograph',
+    definition: 'A spectrograph on the train adds its resolving power and wavelength range to the capabilities. Optional.',
+    article: 'imaging-trains',
+    anchor: 'slots',
+  },
+  'train-site': {
+    term: 'Default site',
+    definition: 'Where you usually use this train. Its seeing and sky brightness feed the sampling and limiting-magnitude estimates.',
+    article: 'imaging-trains',
+    anchor: 'slots',
+  },
+  'resolving-power': {
+    term: 'Resolving power (Dawes)',
+    definition: 'The smallest gap between two equal stars the aperture can separate, in arcseconds. Seeing usually limits you first.',
+    article: 'imaging-trains',
+    anchor: 'capabilities',
   },
 } as const satisfies Record<string, GlossaryEntry>;
 
