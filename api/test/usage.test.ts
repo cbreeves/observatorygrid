@@ -109,6 +109,10 @@ test('middleware counts every request by route and status class, including 404s 
 
 test('pageParts: allow-list, slug rules and the other fallback', () => {
   assert.deepEqual(pageParts('/', undefined), ['/']);
+  for (const page of ['/help', '/help/:id', '/contact', '/requests/mine', '/requests/new', '/requests/:id/edit', '/requests/:id/commitments', '/requests/:id/responses']) {
+    assert.deepEqual(pageParts(page, undefined), [page]);
+    assert.deepEqual(pageParts(page, 'some-slug'), [page]);
+  }
   assert.deepEqual(pageParts('/blog/:slug', 'my-post-1'), ['/blog/:slug', 'my-post-1']);
   assert.deepEqual(pageParts('/blog/:slug', undefined), ['/blog/:slug']);
   assert.deepEqual(pageParts('/blog/:slug', 'Bad Slug'), ['other']);
