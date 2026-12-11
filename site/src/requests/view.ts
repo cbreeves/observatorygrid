@@ -88,7 +88,9 @@ export function summaryRows(f: Form): SummarySection[] {
   return [
     {
       title: 'Basics', step: 1, rows: [
-        ['Science case', f.scienceCase], ['Title', orDash(f.title)], ['Summary', orDash(f.summary)],
+        ['Science case', f.scienceCase],
+        ...(f.scienceCase === 'custom' ? [['Photometry', f.photometry ? 'Yes: a light curve, with comparison stars' : 'No'] as [string, string]] : []),
+        ['Title', orDash(f.title)], ['Summary', orDash(f.summary)],
         ['Program', orDash(f.programName)], ['Credit', CREDIT_LABELS[f.creditKind as keyof typeof CREDIT_LABELS] ?? f.creditKind],
         ['External report', f.extKind ? EXTERNAL_LABELS[f.extKind as ExternalReport] : 'None'], ['Report by', orDash(f.reportBy)],
         ['Observers wanted', orDash(f.observersWanted)], ['Priority', f.priority],
