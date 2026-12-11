@@ -1,0 +1,39 @@
+<p>For requests about brightness over time (an exoplanet transit, a variable star), the response page gets a <strong>Light curve</strong> section after the analysis. It plots how bright the target was in every usable frame. Observer and researcher see the same plot and the same numbers.</p>
+
+<h2 id="differential">Differential photometry</h2>
+<p>A star's raw brightness in a frame changes with thin cloud, airmass and exposure. So we never trust one star alone. We measure the target and a set of <strong>comparison stars</strong> in the same frame, and divide: the target's <strong>relative flux</strong> is 1 when it is as bright as it was on average, compared with those stars. Clouds and haze dim the target and its comparison stars together, so the ratio stays put and only real changes remain.</p>
+<p>Where the catalogue has no comparison sequence for the field, the light curve is <strong>differential only</strong>: relative flux and a differential magnitude, with no standardized magnitude.</p>
+
+<h2 id="ensemble">The ensemble and the check star</h2>
+<p>The <strong>ensemble</strong> is the group of comparison stars, chosen automatically: stars of similar brightness (within about two magnitudes of the target), not saturated, not near the frame's edge or a neighbour, and steady. Stars that turn out to vary are dropped, leaving between three and twenty. The <strong>Comparison stars</strong> table lists them with their position and, where known, a catalogue magnitude.</p>
+<p>One more steady star is kept apart as the <strong>check star</strong>. It is measured against the ensemble like the target but is not part of it. Its curve is the lower plot. It should be flat: if it wobbles, the target's wobbles may come from the equipment or the sky, not the star.</p>
+
+<h2 id="apertures">Apertures</h2>
+<p>A star's light is added up inside a circle, the <strong>aperture</strong>. Its size follows the measured star size (FWHM) of your frames; several sizes between one and three times the FWHM were tried, and the one giving the least scatter is used. The sky's light is estimated from a ring around the star, the <strong>annulus</strong>, and subtracted. This is why sharp, well-focused frames give smoother curves.</p>
+
+<h2 id="time">Time: BJD_TDB</h2>
+<p>The horizontal axis is <strong>BJD_TDB</strong> (Barycentric Julian Date in Barycentric Dynamical Time), the day number the light would have reached the Sun's centre of mass. It removes the shift of up to about eight minutes caused by the Earth's orbit, so observations from different places and seasons line up. It is the standard for transits.</p>
+<p>The time of each frame comes from the file header: the start time plus half the exposure, which is the <strong>mid-exposure</strong>. If a header's clock was wrong, the times are wrong, and we cannot tell. Your location is rounded to 1° for the correction (an error below half a millisecond). If the response has no site region, the Earth's centre is used and the summary says so. The shaded bands are the request's time windows, drawn by their UTC times.</p>
+
+<h2 id="airmass">Airmass</h2>
+<p><strong>Airmass</strong> is how much air the light crosses: 1 at the zenith, about 2 at 30° altitude. It is in the data table. Brightness measurements drift as airmass grows, so a curve that follows airmass is suspect. Airmass is empty when there is no site region.</p>
+
+<h2 id="calibration">What was calibrated</h2>
+<p>The frames are calibrated in memory with the response's bias, dark and flat frames (or masters you uploaded) just for measuring. Calibrated frames are never stored or delivered. If calibration frames are missing, measuring still goes ahead and the summary says what was applied. See <a data-help="reading-the-analysis">Reading the analysis</a> for the completeness check. Colour cameras are measured on the green channel.</p>
+
+<h2 id="excluded">Used and excluded points</h2>
+<p>A frame with a quality flag, such as clouds or a satellite trail, is kept in the table but <strong>excluded</strong> and drawn grey. The summary shows the points used, the <strong>scatter (RMS)</strong> of the relative flux and the median cadence. Use <strong>Zoom in</strong>, <strong>Earlier</strong>, <strong>Later</strong> and <strong>Reset zoom</strong> to look closer, and <strong>Show data table</strong> for the numbers behind the plot.</p>
+
+<h2 id="exports">Exports</h2>
+<ul>
+  <li><strong>Export CSV</strong>: every column of the selected series.</li>
+  <li><strong>Export comparison stars CSV</strong>: the stars, their roles and positions.</li>
+  <li><strong>Export AAVSO format</strong> (variable-star requests): an AAVSO Extended File Format file built in your browser from the light curve and your AAVSO observer code (set it in your profile). It uses ensemble comparison, standardized magnitudes only, and mid-exposure JD in UTC.</li>
+</ul>
+<p>The light curve is not fitted: we do not report a transit depth, period or mid-time. Researchers do that with the exports.</p>
+
+<h2 id="aavso">Submitting to AAVSO is yours</h2>
+<p>We never send anything to AAVSO or anyone else for you. If you want your observations in the AAVSO International Database, you download the file and submit it yourself, under your own observer code. Check the file first.</p>
+
+<h2 id="credit">Credit</h2>
+<p>When catalogue magnitudes were used, the credit lines under the plot name the source, such as the AAVSO Variable Star Plotter and the APASS survey.</p>
