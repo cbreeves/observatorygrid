@@ -26,6 +26,9 @@ class ApiReviewChecks(unittest.TestCase):
         calls: list[list[str]] = []
         deployer.run = lambda cmd, mutating=True: calls.append(cmd)
         deployer.output = lambda step, key, region=deploy.REGION, required=True: "<bucket>"
+        # No AWS lookups: the origin secret's version and the stacks' parameters are stubbed.
+        deployer.query = lambda cmd: None
+        deployer.origin_verify_version = lambda: "3"
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
             deployer.step_api()
