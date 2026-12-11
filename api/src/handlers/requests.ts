@@ -11,7 +11,7 @@
 //                      confirmed change to a published request's targets, time, constraints, location or
 //                      requirements) and moderation ({ reason, at }: the last unpublish, shown to the researcher).
 //   COMMIT#<observer>  commitments (layout in lib/request-observers.ts). This module marks them `needs-recheck`
-//                      and deletes them.
+//                      (with what changed, `recheckChanges`) and deletes them.
 // Indexes: by-status (status, publishedAt), by-owner (ownerSub, updatedAt), by-observer (observerSub, committedAt).
 //
 // The owner is checked in code: another researcher's request answers 404, exactly like a missing one.
@@ -34,7 +34,7 @@ import { RESP_PREFIX } from '../lib/response-files.ts';
 import { ENDED_STATUSES } from '../lib/response-retention.ts';
 import { ddb } from '../lib/sessions.ts';
 import { count } from '../lib/usage.ts';
-import { validateRequest, type RequestInput, type RequestStatus } from '../../../shared/requests/index.ts';
+import { diffRequest, mergeChanges, validateRequest, type RequestChange, type RequestInput, type RequestStatus } from '../../../shared/requests/index.ts';
 
 export { COMMIT_PREFIX, INDEXES, isPastDue, MATERIAL_FIELDS, META_SK, pkOf, REQUESTS_LIMITS, type RequestsDeps, type StoredRequest } from '../lib/requests-store.ts';
 
@@ -132,9 +132,11 @@ const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
 
 /**
  * Commitments to the request that stand as `committed` become `needs-recheck` ("request changed: please re-check",
- * §3.6). Each is conditional, so a commitment withdrawn meanwhile is left alone. Returns how many were marked.
+ * §3.6) and keep what changed (`recheckChanges`, T-132). One already `needs-recheck` keeps its `recheckSince` and
+ * has the new changes merged into its list (from what it committed to, to now). Each update is conditional, so a
+ * commitment changed or withdrawn meanwhile is left alone (a re-check settled meanwhile stays settled). Returns how many were newly marked.
  */
-async function markRecheck(deps: RequestsDeps, id: string, iso: string): Promise<number> {
+async function markRecheck(deps: RequestsDeps, id: string, iso: string, changes: RequestChange[]): Promise<number> {
   const commitments = await queryAll(deps, {
     KeyConditionExpression: 'pk = :pk AND begins_with(sk, :c)',
     ExpressionAttributeValues: { ':pk': pkOf(id), ':c': COMMIT_PREFIX },
@@ -142,19 +144,29 @@ async function markRecheck(deps: RequestsDeps, id: string, iso: string): Promise
   });
   let marked = 0;
   for (const c of commitments) {
-    if (c.status !== 'committed') continue;
+    if (c.status !== 'committed' && c.status !== 'needs-recheck') continue;
+    const fresh = c.status === 'committed';
+    const earlier = Array.isArray(c.recheckChanges) ? (c.recheckChanges as RequestChange[]) : [];
     try {
       await deps.db.send(
         new UpdateCommand({
           TableName: deps.table,
           Key: { pk: c.pk, sk: c.sk },
-          UpdateExpression: 'SET #s = :recheck, recheckSince = :at',
-          ConditionExpression: '#s = :committed',
+          ...(fresh
+            ? {
+                UpdateExpression: 'SET #s = :recheck, recheckSince = :at, recheckChanges = :changes',
+                ConditionExpression: '#s = :committed',
+                ExpressionAttributeValues: { ':recheck': 'needs-recheck', ':committed': 'committed', ':at': iso, ':changes': changes },
+              }
+            : {
+                UpdateExpression: 'SET recheckChanges = :changes',
+                ConditionExpression: '#s = :recheck AND updatedAt = :updated',
+                ExpressionAttributeValues: { ':recheck': 'needs-recheck', ':changes': mergeChanges(earlier, changes), ':updated': c.updatedAt },
+              }),
           ExpressionAttributeNames: { '#s': 'status' },
-          ExpressionAttributeValues: { ':recheck': 'needs-recheck', ':committed': 'committed', ':at': iso },
         }),
       );
-      marked++;
+      if (fresh) marked++;
     } catch (err) {
       if (!isCancelled(err)) throw err;
     }
@@ -195,7 +207,7 @@ async function update(deps: RequestsDeps, principal: Principal, id: string | und
     if (isCancelled(err)) throw conflict();
     throw err;
   }
-  const recheck = changed.length ? await markRecheck(deps, r.id, iso) : 0;
+  const recheck = changed.length ? await markRecheck(deps, r.id, iso, plain(diffRequest(r.data, data))) : 0;
   const next: StoredRequest = { ...r, data, updatedAt: iso, version: r.version + 1, ...(changed.length ? { changedAt: iso } : {}) };
   return json(200, { request: ownerView(next), changed, recheck });
 }

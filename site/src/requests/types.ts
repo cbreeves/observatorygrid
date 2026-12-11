@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Shapes of the observer-side requests API (api/src/lib/request-observers.ts), docs/design/science-requests.md §6.
 import type { CapabilitySummary } from '../../../shared/equipment';
-import type { Fix, RequirementResult, ScienceCase, ScienceRequest, TimeWindow } from '../../../shared/requests';
+import type { Fix, RequestChange, RequirementResult, ScienceCase, ScienceRequest, TimeWindow } from '../../../shared/requests';
 import type { MatchOutcome } from '../../../shared/requests';
 
 export type { MatchOutcome };
@@ -27,6 +27,8 @@ export interface Commitment {
   committedAt: string;
   updatedAt: string;
   recheckSince?: string;
+  /** What the researcher changed since this was committed (while `needs-recheck`). */
+  recheckChanges?: RequestChange[];
   withdrawnAt?: string;
   responses: number;
 }

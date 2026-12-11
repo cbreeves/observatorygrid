@@ -368,6 +368,8 @@ test('deleting a draft removes it and any commitments under it; other requests s
   const keep = await created();
   commit(id, OBSERVER);
   commit(keep, OBSERVER);
+  // A commitment waiting for a re-check (T-132) goes too, with what changed.
+  Object.assign(db.find(`REQ#${id}`, `COMMIT#${OBSERVER}`)!, { status: 'needs-recheck', recheckSince: new Date(NOW).toISOString(), recheckChanges: [{ field: 'time', change: 'changed' }] });
   const r = await call('DELETE /api/requests/{id}', id);
   assert.equal(r.status, 200);
   assert.deepEqual(r.body, { deleted: true });
@@ -443,6 +445,67 @@ test('a confirmed change marks committed commitments needs-recheck, and leaves w
   assert.equal(mine.status, 'needs-recheck');
   assert.equal(mine.recheckSince, new Date(clock).toISOString());
   assert.equal(db.find(`REQ#${id}`, `COMMIT#${OTHER}`)!.status, 'withdrawn');
+});
+
+test('a re-check keeps what changed on the commitment, with the old and new values (T-132)', async () => {
+  const id = await published();
+  commit(id, OBSERVER);
+  commit(id, OTHER, 'withdrawn');
+  const edit = request({
+    constraints: { minAltitudeDeg: 40, darkness: 'nautical' },
+    requirements: [
+      { key: 'timing', value: { minClass: 'pc-gps-pps', maxMs: 10 }, strength: 'hard' },
+      { key: 'apertureMin', value: { mm: 150 }, strength: 'preferred' },
+    ],
+  });
+  const r = await call('PUT /api/requests/{id}', id, { ...edit, confirm: true });
+  assert.equal(r.status, 200);
+  assert.deepEqual(r.body.changed, ['constraints', 'requirements']);
+  assert.deepEqual(db.find(`REQ#${id}`, `COMMIT#${OBSERVER}`)!.recheckChanges, [
+    { field: 'constraints', key: 'minAltitudeDeg', change: 'changed', before: 30, after: 40 },
+    {
+      field: 'requirements', key: 'timing', change: 'changed',
+      before: { value: { minClass: 'pc-ntp', maxMs: 1000 }, strength: 'hard' }, after: { value: { minClass: 'pc-gps-pps', maxMs: 10 }, strength: 'hard' },
+    },
+    { field: 'requirements', key: 'apertureMin', change: 'added', after: { value: { mm: 150 }, strength: 'preferred' } },
+  ]);
+  assert.equal(db.find(`REQ#${id}`, `COMMIT#${OTHER}`)!.recheckChanges, undefined, 'a withdrawn commitment gets none');
+});
+
+test('a second change before the re-check is merged into the list, keeping recheckSince (T-132)', async () => {
+  const id = await published();
+  commit(id, OBSERVER);
+  const first = new Date(clock).toISOString();
+  await call('PUT /api/requests/{id}', id, { ...request({ constraints: { minAltitudeDeg: 40, darkness: 'nautical' } }), confirm: true });
+  clock += 60_000;
+  const r = await call('PUT /api/requests/{id}', id, {
+    ...request({ constraints: { minAltitudeDeg: 30, darkness: 'astronomical' }, targets: [{ name: 'Other star', raDeg: 10, decDeg: 20 }] }),
+    confirm: true,
+  });
+  assert.equal(r.status, 200);
+  assert.equal(r.body.recheck, 0, 'already asked to re-check');
+  const mine = db.find(`REQ#${id}`, `COMMIT#${OBSERVER}`)!;
+  assert.equal(mine.status, 'needs-recheck');
+  assert.equal(mine.recheckSince, first);
+  const changes = mine.recheckChanges as Item[];
+  // The altitude went back to what was committed to: it drops out. Darkness and the targets changed since.
+  assert.deepEqual(changes.map((c) => `${c.field}/${c.key ?? ''}/${c.change}`), [
+    'targets/WASP-12/removed', 'targets/Other star/added', 'constraints/darkness/changed',
+  ]);
+  assert.deepEqual(changes[2], { field: 'constraints', key: 'darkness', change: 'changed', before: 'nautical', after: 'astronomical' });
+});
+
+test('a large changed value is listed without values (T-132)', async () => {
+  const id = await published();
+  commit(id, OBSERVER);
+  const windows = Array.from({ length: 20 }, (_, i) => ({ startUtc: `2026-12-${String(i + 1).padStart(2, '0')}T21:00:00Z`, endUtc: `2026-12-${String(i + 1).padStart(2, '0')}T23:00:00Z` }));
+  const r = await call('PUT /api/requests/{id}', id, { ...request({ time: { mode: 'windows', windows } }), confirm: true });
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  const [change] = db.find(`REQ#${id}`, `COMMIT#${OBSERVER}`)!.recheckChanges as Item[];
+  assert.equal(change.field, 'time');
+  assert.equal(change.change, 'changed');
+  assert.ok('before' in change, 'the old single window is small');
+  assert.ok(!('after' in change), 'twenty windows are not kept');
 });
 
 test('changing only a published request\'s text needs no confirmation and marks nothing', async () => {
