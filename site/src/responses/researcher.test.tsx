@@ -118,7 +118,8 @@ test('the response page shows the file tree with inspection and warnings, the li
   const license = screen.getByRole('region', { name: 'License' });
   expect(within(license).getByText(OBSERVATION_LICENSE.version)).toBeTruthy();
   expect(within(license).getByText('Dr Grace Hopper, Example University')).toBeTruthy();
-  expect(within(license).getByText(/Read the license text/)).toBeTruthy();
+  expect(within(license).getByRole('link', { name: /Read the Observation License/ }).getAttribute('href')).toBe('/legal/observation-license');
+  expect(license.querySelector('details')).toBeNull();
   expect(screen.getByText('Thin cloud after 22:00.')).toBeTruthy();
   await expectNoAxeViolations(c);
 });
