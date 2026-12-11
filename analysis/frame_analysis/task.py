@@ -13,7 +13,8 @@ from the state machine and OBSERVATIONS_BUCKET and RESPONSES_TABLE from the task
 3. Rows go to ResponsesTable as each unit finishes, `ANALYSIS#<key>#<fileId>#<unit>#<n>` under the request's
    partition, the unit's last row marked `final`, so the UI fills in live and a retry knows what is done. Progress
    (files done, rows written) is set on the response after every unit.
-4. The summary is computed from every row in the table and written on the response with status `analyzed`.
+4. The quality flags (quality.apply) are set on every row and the rows rewritten; the summary is computed from them
+   and written on the response with status `analyzed`.
 
 A file that cannot be read gets a row with the reason; the run goes on (§8). A SIGTERM (Spot's two-minute notice,
 or the execution stopped by moderation) stops at the next unit boundary with exit code 3, so Step Functions retries
@@ -47,7 +48,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Protocol
 
-from . import analyze, astap, summary
+from . import analyze, astap, quality, summary
 from .readers import MAX_FILE_BYTES
 
 ID = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
@@ -113,6 +114,7 @@ class Store(Protocol):
     def files(self) -> list[dict[str, Any]]: ...
     def done_units(self) -> set[tuple[str, int]]: ...
     def rows(self) -> list[dict[str, Any]]: ...
+    def replace_rows(self, rows: list[dict[str, Any]]) -> None: ...
     def begin(self) -> bool: ...
     def put_rows(self, file_id: str, unit: int, rows: list[dict[str, Any]]) -> None: ...
     def progress(self, files: int, files_done: int, rows: int) -> bool: ...
@@ -233,6 +235,22 @@ class DynamoStore:
     def rows(self) -> list[dict[str, Any]]:
         items = self._prefix(row_prefix(self.key), projection="#r", names={"#r": "row"})
         return [json.loads(i["row"]["S"]) for i in items]
+
+    def replace_rows(self, rows: list[dict[str, Any]]) -> None:
+        """Rewrites the `row` JSON of every analysis row, in the order `rows()` returned them (same sort keys), so
+        the rows carry their quality flags; only rows that changed are written. The status and `final` marks stay."""
+        items = list(self._prefix(row_prefix(self.key), projection="sk, #r", names={"#r": "row"}))
+        if len(items) != len(rows):
+            raise ValueError("the rows changed while the flags were applied")
+        for item, row in zip(items, rows):
+            text = json.dumps(row, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+            if text == item["row"]["S"]:
+                continue
+            self.client.update_item(
+                TableName=self.table, Key={"pk": {"S": req_pk(self.request_id)}, "sk": item["sk"]},
+                UpdateExpression="SET #r = :r", ConditionExpression="attribute_exists(pk)",
+                ExpressionAttributeNames={"#r": "row"}, ExpressionAttributeValues={":r": {"S": text}},
+            )
 
     def _update(self, expression: str, condition: str, values: dict[str, Any],
                 names: dict[str, str] | None = None) -> bool:
@@ -444,7 +462,10 @@ class Run:
         except Interrupted:
             self.log({"event": "analyze", "outcome": "interrupted", "rows": written, "filesDone": files_done})
             return EXIT_INTERRUPTED
-        rows = self.store.rows()
+        # The flags and completeness need the whole set (quality.py, §3.3): applied to every row, a resumed run's
+        # included, then written back so the rows carry them; a re-run recomputes them from scratch (idempotent).
+        rows = quality.apply(self.store.rows())
+        self.store.replace_rows(rows)
         result = summary.summarize(rows)
         finished = self.store.finish(result, len(files), len(rows))
         self.log({"event": "analyze", "outcome": "analyzed" if finished else "status-changed", "files": len(files),

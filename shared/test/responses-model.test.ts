@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  canTransition, cleanText, extensionOf, formatOf, MAX_NAME, OBSERVER_QUOTA_BYTES, PART_BYTES, RESPONSE_QUOTA_BYTES,
+  canTransition, cleanText, extensionOf, formatOf, MAX_FILES_PER_RESPONSE, MAX_NAME, MAX_RESPONSES_PER_COMMITMENT, OBSERVER_QUOTA_BYTES, PART_BYTES, RESPONSE_QUOTA_BYTES,
   RESPONSE_STATUSES, responseKey, responsePrefix, sanitizeGroup, sanitizeName, SINGLE_PUT_MAX_BYTES, STATUS_TRANSITIONS,
   uploadPlan, validateLinks, validateUpload,
 } from '../responses/index.ts';
@@ -108,6 +108,9 @@ test('S3 keys follow §3 and refuse unsanitized parts', () => {
 test('quotas and upload plans', () => {
   assert.equal(RESPONSE_QUOTA_BYTES, 200 * 1024 ** 3);
   assert.equal(OBSERVER_QUOTA_BYTES, 1024 ** 4);
+  // Item counts (T-124): the API enforces them and the UI shows them.
+  assert.equal(MAX_RESPONSES_PER_COMMITMENT, 20);
+  assert.equal(MAX_FILES_PER_RESPONSE, 10_000);
   assert.deepEqual(uploadPlan(SINGLE_PUT_MAX_BYTES, 'fits'), { kind: 'put' });
   assert.deepEqual(uploadPlan(SINGLE_PUT_MAX_BYTES + 1, 'fits'), { kind: 'multipart', partBytes: PART_BYTES, parts: 2 });
   assert.deepEqual(uploadPlan(10, 'zip'), { kind: 'multipart', partBytes: PART_BYTES, parts: 1 });

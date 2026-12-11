@@ -269,6 +269,7 @@ test('the response roles reach the observations bucket only under responses/', (
   const s3 = responseStatements().filter((s) => /\bs3:/.test(s.body.split('Resource')[0]));
   assert.deepEqual(s3.map((s) => `${s.owner}/${s.sid}`).sort(), [
     'ObservationInspectRole/ObservationRead',
+    'ResponsesRole/ObservationList',
     'ResponsesRole/ObservationObjects',
     'ResponsesSweepRole/ObservationDelete',
     'ResponsesSweepRole/ObservationList',
@@ -277,7 +278,8 @@ test('the response roles reach the observations bucket only under responses/', (
     const resources = [...s.body.matchAll(/!Sub (arn:\S+)/g)].map((m) => m[1]);
     assert.ok(resources.length > 0, s.sid);
     if (s.sid === 'ObservationList') {
-      // Listing is bucket-level, so it is limited by prefix instead.
+      // Listing is bucket-level, so it is limited by prefix instead (the sweep's deletes; the API telling a missing
+      // upload from a forbidden one, T-124).
       assert.deepEqual(resources, [BUCKET_ARN]);
       assert.match(s.body, /Action: s3:ListBucket\s*\n/);
       assert.match(s.body, /StringLike:\s*\n\s*s3:prefix: \['responses\/\*'\]/);
@@ -369,7 +371,8 @@ test('the response roles reach their tables only in their partitions, without Sc
   const indexes = (role: string) => roleStatements(role).flatMap((s) => [...s.body.matchAll(/(\w+Table)\.Arn\}\/index\/([\w-]+)/g)].map((m) => `${m[1]}/${m[2]}`));
   assert.deepEqual(indexes('ResponsesRole'), ['ResponsesTable/by-observer']);
   assert.deepEqual(indexes('ObservationInspectRole'), []);
-  assert.deepEqual(indexes('ResponsesSweepRole'), ['ResponsesTable/by-retention']);
+  // The sweep's weekly quota check (T-124) lists an observer's responses.
+  assert.deepEqual(indexes('ResponsesSweepRole'), ['ResponsesTable/by-retention', 'ResponsesTable/by-observer']);
   // Inspection only updates items (§8); it never puts or deletes. It reads (GetItem, and Query of a response's upload
   // reservations, T-074) and updates in REQ# partitions only.
   assert.doesNotMatch(roleStatements('ObservationInspectRole').map((s) => s.body).join('\n'), /PutItem|DeleteItem/);

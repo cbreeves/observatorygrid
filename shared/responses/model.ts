@@ -249,6 +249,13 @@ const GiB = 1024 * MiB;
 export const RESPONSE_QUOTA_BYTES = 200 * GiB;
 /** Stored per observer, across responses (decision 6). */
 export const OBSERVER_QUOTA_BYTES = 1024 * GiB;
+/**
+ * Responses one observer may have to one request (one commitment; §2 decision 8: e.g. one per night). Deleting an
+ * unsubmitted response frees its place. Bytes are bounded by the quotas; these bound the number of items (T-124).
+ */
+export const MAX_RESPONSES_PER_COMMITMENT = 20;
+/** Files per response, completed and in progress together (T-124): a long night of short exposures fits. */
+export const MAX_FILES_PER_RESPONSE = 10_000;
 /** Largest single presigned `PUT` (§4); larger files, and every zip, use multipart. */
 export const SINGLE_PUT_MAX_BYTES = 100 * MiB;
 export const PART_BYTES = 64 * MiB;

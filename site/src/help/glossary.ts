@@ -895,7 +895,7 @@ export const GLOSSARY = {
   },
   'quota': {
     term: 'Quota',
-    definition: 'A response can hold 200 GB and all your responses 1 TB. Starting an upload reserves its size; cancelling gives it back.',
+    definition: 'A response can hold 200 GB and 10,000 files, and all your responses 1 TB. Starting an upload reserves its size; cancelling gives it back.',
     article: 'uploading-files',
     anchor: 'quotas',
   },

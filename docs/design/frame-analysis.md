@@ -61,6 +61,8 @@ A file is flagged **master** (bias/dark/flat/dark-flat) or **stacked** (light) f
 
 ### 3.3 Quality flags (per frame) and consistency checks
 
+Thresholds and the checks themselves: `analysis/frame_analysis/quality.py` (flags, set on every row by the analyze task before the summary, T-122) and `trails.py` (the trail finder).
+
 - **Clouds/transparency:** star count and median star flux drop against the set's median while the background rises.
 - **Satellite and aircraft trails:** linear features found by a Hough transform on the background-subtracted, star-masked image.
 - **Tracking and guiding:** star elongation (eccentricity and its direction), and **drift** between consecutive frames from the plate solutions.
@@ -69,6 +71,8 @@ A file is flagged **master** (bias/dark/flat/dark-flat) or **stacked** (light) f
 - **Header consistency:** dark signal rises with the header exposure; capture times are in the response's night, in order, and spaced at least by their exposure; filter hints are consistent with the flats' groups; header WCS (if any) agrees with our solve.
 
 ### 3.4 Calibration completeness (per response)
+
+Implemented in `analysis/frame_analysis/quality.py` (`completeness`, `match_darks`, `match_flats`).
 
 For each science group (target, filter, binning, exposure, temperature, CFA): darks with the same exposure (±1 %), temperature (±2 °C) and binning, or a bias plus darks to scale; flats for the filter and binning (and dark-flats or bias for them); masters count. Missing or mismatched calibration is listed with what would fix it.
 

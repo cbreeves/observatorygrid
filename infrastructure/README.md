@@ -241,8 +241,9 @@ The API stack also holds the storage and the API for responses
 - `ResponsesTable` (`pk`/`sk`; GSIs `by-observer` and `by-retention`; data key,
   point-in-time recovery for 30 days, deletion protection, retained).
 - `ResponsesRole`, `ObservationInspectRole`, `ResponsesSweepRole`: S3 only on
-  `<bucket>/responses/*` (the sweep's `s3:ListBucket` only for the prefix
-  `responses/`), `ResponsesTable` in `REQ#`/`OBS#` partitions, `RequestsTable`
+  `<bucket>/responses/*` (the sweep's and the API's `s3:ListBucket` only for
+  the prefix `responses/`: the API's `ObservationList` lets it tell a missing
+  upload from a forbidden one, T-124), `ResponsesTable` in `REQ#`/`OBS#` partitions, `RequestsTable`
   read-only (except `ResponsesRole`'s update of one attribute, a commitment's
   `responses` count, on submit), SES only through the domain identity and
   configuration set. `ResponsesRole` also reads display names from
@@ -269,7 +270,10 @@ The API stack also holds the storage and the API for responses
   index: it releases upload reservations older than 8 days, emails a request's
   owner once 30 days before its responses' files are deleted, and at the end
   deletes the objects under each response's prefix and marks it
-  `files-expired`. `RequestsRole` may set `retainUntil` and `retainBucket`
+  `files-expired`. Weekly per observer (quota items are in the same index,
+  bucket `QUOTA`), it recomputes the quota counters from the observer's file
+  and upload items, finding their responses with `by-observer`
+  (`ObserverIndex`, T-124). `RequestsRole` may set `retainUntil` and `retainBucket`
   (only) on a request's responses when the request is closed, cancelled or
   expires (Query with those attributes and UpdateItem of them, `REQ#`
   partitions).
@@ -297,6 +301,11 @@ in the change set:
   gain environment variables. Then run `authz-bootstrap` again (step 2 below)
   so the route map holds the new routes; until then the authorizer refuses
   them, and with the flag off the function answers 404.
+- With T-124: `ResponsesRole` gains `ObservationList` (`s3:ListBucket` on the
+  observations bucket, condition `s3:prefix` = `responses/*`) and
+  `ResponsesSweepRole` gains `ObserverIndex` (`dynamodb:Query` on
+  `ResponsesTable/index/by-observer`); both are **Modify**, with no `*` action
+  or resource.
 - `ResponsesStartAnalysis` (only once the analysis stack exists) allows
   `states:StartExecution` on the `observatorygrid-analysis` state machine and
   `states:StopExecution` on its executions only, and the exports for the

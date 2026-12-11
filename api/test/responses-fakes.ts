@@ -111,7 +111,8 @@ export class FakeDb {
     // Like DynamoDB: the filter applies after the page's limit.
     if (input.FilterExpression) page = page.filter((r) => this.check(r, { ConditionExpression: input.FilterExpression, ExpressionAttributeNames: names, ExpressionAttributeValues: values }));
     return {
-      Items: page,
+      ...(input.Select === 'COUNT' ? {} : { Items: page }),
+      Count: page.length,
       LastEvaluatedKey: begin + size < rows.length ? { offset: begin + size, pk: lastRow?.pk, sk: lastRow?.sk } : undefined,
     };
   }
@@ -212,6 +213,13 @@ export class FakeS3 {
   calls: { name: string; input: Item }[] = [];
   /** Keys per ListObjectsV2 page (S3's is up to 1000), small to exercise the loops. */
   listPage = 1000;
+  /**
+   * HeadObject on a missing key answers 403, as S3 does to a role whose s3:ListBucket doesn't cover the request
+   * (T-124); false: 404, as to one that may list the bucket.
+   */
+  missingIsForbidden = false;
+  /** Keys whose HeadObject answers 403 although they exist (a real permission problem). */
+  headForbidden = new Set<string>();
   private n = 0;
 
   async send(cmd: unknown): Promise<unknown> {
@@ -221,7 +229,8 @@ export class FakeS3 {
     assert.equal(input.Bucket, BUCKET);
     if (cmd instanceof ListObjectsV2Command) {
       const prefix = String(input.Prefix);
-      assert.match(prefix, /^responses\/[^/]+\/[^/]+\/$/, 'lists one response prefix only');
+      // One response's prefix (the sweep), or one object's key (sizeOnS3 confirming a 403).
+      assert.match(prefix, /^responses\/[^/]+\/[^/]+\/(?:.+[^/])?$/, 'lists one response prefix or one key only');
       // As S3: keys in order, and the continuation token marks the last key returned (so deleting listed keys
       // between pages skips nothing).
       const after = input.ContinuationToken === undefined ? undefined : String(input.ContinuationToken);
@@ -244,6 +253,9 @@ export class FakeS3 {
     const key = String(input.Key);
     assert.match(key, /^responses\//, 'only keys under responses/');
     if (cmd instanceof HeadObjectCommand) {
+      if (this.headForbidden.has(key) || (this.missingIsForbidden && !this.objects.has(key))) {
+        throw Object.assign(awsError('Forbidden'), { $metadata: { httpStatusCode: 403 } });
+      }
       if (!this.objects.has(key)) throw awsError('NotFound');
       return { ContentLength: this.objects.get(key) };
     }
