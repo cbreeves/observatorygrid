@@ -470,13 +470,18 @@ test('after a confirmed edit the commitment needs a re-check; changing it re-eva
   assert.equal(edit.body.recheck, 1);
   const mine = (await call('GET /api/requests/committed', undefined, undefined, asMatch)).body.commitments as Item[];
   assert.equal(mine[0].status, 'needs-recheck');
-  assert.equal(((await call('GET /api/requests/{id}/commitments', id, undefined, asOwner)).body.commitments as Item[])[0].status, 'needs-recheck');
+  // What changed (T-132), for the observer only: the researcher's view has no list.
+  assert.deepEqual(mine[0].recheckChanges, [{ field: 'constraints', key: 'minAltitudeDeg', change: 'changed', before: 30, after: 35 }]);
+  const shared = ((await call('GET /api/requests/{id}/commitments', id, undefined, asOwner)).body.commitments as Item[])[0];
+  assert.equal(shared.status, 'needs-recheck');
+  assert.equal(shared.recheckChanges, undefined);
 
   clock += 60_000;
   const ok = await call('PUT /api/requests/{id}/commitments', id, PAIR, asMatch);
   assert.equal(ok.status, 200, JSON.stringify(ok.body));
   assert.equal(commitment(id, OBS_MATCH)!.status, 'committed');
   assert.equal(commitment(id, OBS_MATCH)!.recheckSince, undefined);
+  assert.equal(commitment(id, OBS_MATCH)!.recheckChanges, undefined, 'settled: the list goes');
 
   // An edit the pair no longer meets: the re-check is refused and the commitment keeps waiting for one.
   await call('PUT /api/requests/{id}', id, { ...request({ requirements: [{ key: 'apertureMin', value: { mm: 400 }, strength: 'hard' }] }), confirm: true }, asOwner);
@@ -485,6 +490,16 @@ test('after a confirmed edit the commitment needs a re-check; changing it re-eva
   assert.equal(refused.status, 409);
   assert.equal(refused.body.error, 'not_matching');
   assert.equal(commitment(id, OBS_MATCH)!.status, 'needs-recheck');
+  // Only this edit's changes: the earlier ones were settled.
+  const left = commitment(id, OBS_MATCH)!.recheckChanges as Item[];
+  assert.deepEqual(left[0], { field: 'constraints', key: 'minAltitudeDeg', change: 'changed', before: 35, after: 30 }, 'from the settled version');
+  assert.ok(left.some((c) => c.key === 'apertureMin' && c.change === 'added'), 'the list stays until it is settled');
+
+  // Withdrawing removes the list too.
+  const gone = await call('POST /api/requests/{id}/commitments/withdraw', id, undefined, asMatch);
+  assert.equal(gone.status, 200, JSON.stringify(gone.body));
+  assert.equal(commitment(id, OBS_MATCH)!.recheckChanges, undefined);
+  assert.equal((gone.body.commitment as Item).recheckChanges, undefined);
 });
 
 // ------------------------------------------------------------ researcher details (§7)

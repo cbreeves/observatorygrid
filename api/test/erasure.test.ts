@@ -130,15 +130,16 @@ class World {
       { pk: `USER#${OTHER}`, sk: 'PROFILE', data: {}, rev: 1 },
     );
     // Science requests: the erased user's request with commitments from others, and another researcher's request
-    // with commitments from the erased user and from someone else.
+    // with commitments from the erased user and from someone else. Some wait for a re-check and hold what changed
+    // (T-132): the erased researcher's request content goes with the request, the erased observer's list with theirs.
     t.requests.push(
       { pk: 'REQ#r1', sk: 'META', id: 'r1', ownerSub: SUB, status: 'published', publishedAt: '2026-12-01T00:00:00.000Z', data: { title: 'Erased request' } },
-      { pk: 'REQ#r1', sk: `COMMIT#${OTHER}`, observerSub: OTHER, committedAt: '2026-12-02T00:00:00.000Z', status: 'committed' },
+      { pk: 'REQ#r1', sk: `COMMIT#${OTHER}`, observerSub: OTHER, committedAt: '2026-12-02T00:00:00.000Z', status: 'needs-recheck', recheckSince: '2026-12-04T00:00:00.000Z', recheckChanges: [{ field: 'targets', key: 'Erased target', change: 'added', after: { name: 'Erased target', raDeg: 1, decDeg: 2 } }] },
       { pk: 'REQ#r1', sk: `COMMIT#${THIRD}`, observerSub: THIRD, committedAt: '2026-12-03T00:00:00.000Z', status: 'committed' },
       { pk: 'REQ#r3', sk: 'META', id: 'r3', ownerSub: SUB, status: 'draft', data: { title: 'Erased draft' } },
       { pk: 'REQ#r2', sk: 'META', id: 'r2', ownerSub: OTHER, status: 'published', publishedAt: '2026-12-01T00:00:00.000Z', data: { title: 'Kept request' } },
-      { pk: 'REQ#r2', sk: `COMMIT#${SUB}`, observerSub: SUB, committedAt: '2026-12-02T00:00:00.000Z', status: 'committed', displayName: 'Ada' },
-      { pk: 'REQ#r2', sk: `COMMIT#${THIRD}`, observerSub: THIRD, committedAt: '2026-12-03T00:00:00.000Z', status: 'committed' },
+      { pk: 'REQ#r2', sk: `COMMIT#${SUB}`, observerSub: SUB, committedAt: '2026-12-02T00:00:00.000Z', status: 'needs-recheck', displayName: 'Ada', recheckSince: '2026-12-04T00:00:00.000Z', recheckChanges: [{ field: 'constraints', key: 'darkness', change: 'changed', before: 'nautical', after: 'astronomical' }] },
+      { pk: 'REQ#r2', sk: `COMMIT#${THIRD}`, observerSub: THIRD, committedAt: '2026-12-03T00:00:00.000Z', status: 'needs-recheck', recheckSince: '2026-12-04T00:00:00.000Z', recheckChanges: [{ field: 'constraints', key: 'darkness', change: 'changed', before: 'nautical', after: 'astronomical' }] },
     );
     t.responses.push(...RESPONSES.map((i) => structuredClone(i)));
     for (const i of RESPONSES) if (String(i.sk).startsWith('FILE#')) this.objects.add(String(i.s3Key));
@@ -546,6 +547,8 @@ async function assertOtherUserUntouched(w: World) {
   // OTHER's only commitment was to the erased researcher's request, which went with it.
   assert.deepEqual(other.commitments, []);
   assert.deepEqual(w.tables.requests.map((i) => `${i.pk} ${i.sk}`).sort(), ['REQ#r2 COMMIT#' + THIRD, 'REQ#r2 META']);
+  assert.ok(!JSON.stringify(w.tables.requests).includes('Erased target'), 'the erased request\'s changes went with it');
+  assert.deepEqual(w.find('requests', { pk: 'REQ#r2', sk: `COMMIT#${THIRD}` })?.recheckChanges, [{ field: 'constraints', key: 'darkness', change: 'changed', before: 'nautical', after: 'astronomical' }], 'another observer\'s re-check stays');
   // Responses: OTHER's to the erased researcher's request went with it, and OTHER's quota got the space back;
   // THIRD's response and the erased observer's submitted one stay.
   assert.deepEqual(other.responses, []);
