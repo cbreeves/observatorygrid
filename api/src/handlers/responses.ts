@@ -36,7 +36,7 @@ import { HttpError, json, type Result } from '../lib/http.ts';
 import { api, type AuthedRoute, type Principal, type Routes } from '../lib/middleware.ts';
 import {
   analysisPrefix, commentPrefix, filePrefix, fileSk, itemsWithPrefix, obsPk, purgeFiles, QUOTA_SK, queryAll, releaseUpload, reqPk, RESP_PREFIX,
-  respSk, uploadPrefix, uploadSk, type PurgeDeps, type PurgeTarget, type Raw, type Sender,
+  respSk, take, uploadPrefix, uploadSk, type PurgeDeps, type PurgeTarget, type Raw, type Sender,
 } from '../lib/response-files.ts';
 import { sendEmail, type Mailer } from '../lib/researcher-email.ts';
 import { commentEmail, submittedEmail } from '../lib/response-email.ts';
@@ -498,9 +498,13 @@ async function getOne(deps: ResponsesDeps, principal: Principal, id: string | un
   if (!r) throw notFound();
   if (principal.has(OBSERVER) && r.observerSub === principal.sub) {
     const request = await getRequest(deps, r.requestId);
-    const [files, uploads] = await Promise.all([filesOf(deps, r), uploadsOf(deps, r)]);
+    const [files, uploads, quota] = await Promise.all([
+      filesOf(deps, r), uploadsOf(deps, r), getItem(deps, deps.tables.responses, { pk: obsPk(r.observerSub), sk: QUOTA_SK }),
+    ]);
     return json(200, {
       response: ownerView(r),
+      // The observer's storage over all responses (stored and reserved) against OBSERVER_QUOTA_BYTES.
+      observerUsedBytes: Math.max(0, Number(quota?.usedBytes ?? 0)),
       files: files.map((f) => fileView(f, request, r)),
       uploads: uploads.map(uploadView),
       submit: isEditable(r.status) ? canSubmitNow(r, files) : null,
@@ -1378,11 +1382,14 @@ const RERUNNABLE: readonly ResponseStatus[] = ['analysis-failed', 'submitted'];
  * POST /api/responses/{id}/analysis/rerun (requests:moderate; frame-analysis.md §8): a failed analysis (or one that
  * never started) runs again in a new execution, `<id>.r<n>`. The response becomes `analyzing` in one transaction
  * with the audit entry; then the execution starts. If it cannot start, the status goes back and the call fails.
- * The task skips files that already have rows, so only the missing ones are analyzed.
+ * The task skips files that already have rows, so only the missing ones are analyzed, unless `reanalyzeAll` is true:
+ * then the response's `ANALYSIS#` rows are deleted first (after the status change and its audit entry, which records it).
  */
 async function rerunAnalysis(deps: ResponsesDeps, principal: Principal, id: string | undefined, body: Raw): Promise<Result> {
   const reason = readReason(body);
-  for (const k of Object.keys(body)) if (k !== 'reason') throw invalid({ [k]: 'unknown' });
+  for (const k of Object.keys(body)) if (k !== 'reason' && k !== 'reanalyzeAll') throw invalid({ [k]: 'unknown' });
+  if (body.reanalyzeAll !== undefined && typeof body.reanalyzeAll !== 'boolean') throw invalid({ reanalyzeAll: 'invalid' });
+  const reanalyzeAll = body.reanalyzeAll === true;
   const { requestId, key } = parseResponseId(id);
   const r = await getResponse(deps, requestId, key);
   if (!r) throw notFound();
@@ -1414,7 +1421,7 @@ async function rerunAnalysis(deps: ResponsesDeps, principal: Principal, id: stri
           target: `${reqPk(r.requestId)}#${respSk(r.id)}`,
           targetSub: r.observerSub,
           before: { status: r.status, runs: r.analysisRuns ?? 1 },
-          after: { status: 'analyzing', runs: run, reason },
+          after: { status: 'analyzing', runs: run, reason, ...(reanalyzeAll ? { reanalyzeAll: true } : {}) },
         },
         deps.clock(),
       ),
@@ -1422,6 +1429,10 @@ async function rerunAnalysis(deps: ResponsesDeps, principal: Principal, id: stri
   } catch (err) {
     if (isCancelled(err)) throw conflict();
     throw err;
+  }
+  if (reanalyzeAll) {
+    // Without rows the task analyzes every file again; the status is `analyzing` now, so nothing reads them meanwhile.
+    for (const row of await itemsWithPrefix(purgeDeps(deps), r.requestId, analysisPrefix(r.id))) await take(purgeDeps(deps), row);
   }
   try {
     await deps.analysis.start(execution, { requestId: r.requestId, responseId: r.id, ...(r.photometryCase ? { photometry: true } : {}) });

@@ -121,6 +121,6 @@ describe('researcher screens', () => {
     const c = mount(`/responses/${RID}`, <ResearcherResponsePage />, '/responses/:id');
     await screen.findByText('License record');
     await expectNoAxeViolations(c);
-    await expectTabOrder(c, [/^← All responses to/, 'Mark received', /About Mark received/, /^Read the license text/, 'Add a comment']);
+    await expectTabOrder(c, [/^← All responses to/, 'Mark received', /About Mark received/, /^Read the Observation License/, 'Add a comment']);
   });
 });

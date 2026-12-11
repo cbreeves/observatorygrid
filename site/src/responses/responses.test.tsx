@@ -169,6 +169,18 @@ describe('review and submit', () => {
     expect(screen.getByRole('button', { name: 'Submit response…' })).toHaveProperty('disabled', false);
   });
 
+  test('the review shows the observer\'s used storage against the 1 TB quota (and the plain quota when it is unknown)', async () => {
+    current = detail({ status: 'licensed', fileCount: 1, bytes: 2048 }, [file()], { observerUsedBytes: 250 * 1024 ** 3 });
+    const first = renderPage();
+    await screen.findByRole('button', { name: 'Submit response…' });
+    expect(screen.getByText(/250 GB of 1\.0 TB in all your responses/)).toBeTruthy();
+    first.unmount();
+    current = detail({ status: 'licensed', fileCount: 1, bytes: 2048 }, [file()]);
+    renderPage();
+    await screen.findByRole('button', { name: 'Submit response…' });
+    expect(screen.getByText(/\(and 1\.0 TB in all your responses\)/)).toBeTruthy();
+  });
+
   test('blocking items disable Submit and are explained', async () => {
     const zip = file({
       id: 'z', name: 'archive.zip', category: 'archive' as never, group: '',

@@ -143,7 +143,7 @@ export default function ResponsePage() {
           {modeError && <ErrorNote>{modeError}</ErrorNote>}
           {response.mode === 'zip' ? <ZipUploader {...uploaderProps} /> : <FramesUploader {...uploaderProps} />}
           <NoteForm response={response} onSaved={() => load()} />
-          <Review response={response} files={files} blockers={detail.submit?.reasons ?? []} busyUploads={busyUploads} onSubmit={submit} />
+          <Review response={response} observerUsedBytes={detail.observerUsedBytes} files={files} blockers={detail.submit?.reasons ?? []} busyUploads={busyUploads} onSubmit={submit} />
         </>
       )}
 
