@@ -8,6 +8,7 @@ import { computeCapabilities, type Item, type Site, type Train } from '../../../
 import type { EquipmentData } from '../equipment/types';
 import userEvent from '@testing-library/user-event';
 import { expectNoAxeViolations, expectTabOrder, nameOf } from '../test/helpers';
+import { pairSummary } from './CommitDialog';
 import { fixLink, safeReturn } from './format';
 import type { CommittedRow, DetailResult, PairView, SearchRow } from './types';
 
@@ -178,6 +179,31 @@ describe('request detail', () => {
     expect(calls.find((c) => c.method === 'POST')?.body).toEqual({ trainId: 't1', siteId: 's1' });
   });
 
+  test('the commit dialog previews the summary for the chosen train and site, as the API stores it (T-132)', async () => {
+    // A second, dark site: the limiting magnitude depends on the site's sky, so the train's own-site summary (as
+    // /equipment computes it) differs from the one the API stores for this pair.
+    const DARK: Site = { id: 's2', name: 'Dark site', location: { latitude: 40.2, longitude: -3.7 }, permanent: true, timeZone: 'Europe/Madrid', sqm: 21.7, seeingArcsec: 2 };
+    const equipment: EquipmentData = { ...EQUIPMENT, sites: [SITE, DARK] };
+    routes['/equipment'] = () => equipment;
+    const stored = computeCapabilities(TRAIN, ITEMS, DARK); // what request-observers.ts checkedPair stores
+    expect(stored).not.toEqual(EQUIPMENT.trains[0].summary);
+    expect(pairSummary(equipment, 't1', 's2')).toEqual(stored);
+    expect(pairSummary(equipment, 't1', 's1')).toEqual(computeCapabilities(TRAIN, ITEMS, SITE));
+    expect(pairSummary(equipment, 't1', 'nope')).toBeUndefined();
+
+    routes['/requests/r1'] = () => detailOf('match', [pair('match', []), { ...pair('match', []), siteId: 's2' }]);
+    await renderDetail();
+    fireEvent.click(screen.getByRole('button', { name: 'Commit' }));
+    const dialog = within(await screen.findByRole('dialog'));
+    expect(dialog.queryByText('Limiting magnitude')).toBeNull(); // the garden: no sky reading, so unknown
+    fireEvent.change(dialog.getByLabelText(/^Site/), { target: { value: 's2' } });
+    expect(dialog.getByText('Limiting magnitude')).toBeTruthy();
+    const mag = stored.limitingMagnitude.value;
+    expect(typeof mag).toBe('number');
+    expect(dialog.getByText(`about ${(mag as number).toFixed(1)}`)).toBeTruthy();
+    expect(dialog.getByText('40°, -4°')).toBeTruthy();
+  });
+
   test('a refused commit shows the reasons', async () => {
     routes['/requests/r1'] = () => detailOf('match', [pair('match', [{ key: 'visibility', strength: 'hard', outcome: 'pass', reason: 'Visible.' }])]);
     routes['/requests/r1/commitments'] = () => {
@@ -218,6 +244,38 @@ describe('My commitments', () => {
     expect(screen.getByText('Needs a re-check')).toBeTruthy();
     expect(screen.getByText(/The researcher changed this request/)).toBeTruthy();
     expect(screen.queryByText(/deliver/i)).toBeNull();
+  });
+
+  test('a re-check lists what changed, with old and new values (T-132)', async () => {
+    const base = { trainId: 't1', siteId: 's1', displayName: 'Me', summary: EQUIPMENT.trains[0].summary, location: { lat: 52, lon: 0 }, committedAt: '2027-01-01T00:00:00Z', updatedAt: '2027-01-02T00:00:00Z', responses: 0 };
+    const rows: CommittedRow[] = [{
+      ...base, requestId: 'b', status: 'needs-recheck', recheckSince: '2027-01-03T00:00:00Z',
+      request: { id: 'b', title: 'Beta', scienceCase: 'astrometry', status: 'published', changedAt: '2027-01-03T00:00:00Z' },
+      recheckChanges: [
+        { field: 'targets', key: 'WASP-12', change: 'changed', before: { name: 'WASP-12', raDeg: 1, decDeg: 2 }, after: { name: 'WASP-12', raDeg: 1, decDeg: 3 } },
+        { field: 'targets', key: 'HAT-P-7', change: 'added', after: { name: 'HAT-P-7', raDeg: 1, decDeg: 2 } },
+        { field: 'time', change: 'changed' },
+        { field: 'constraints', key: 'darkness', change: 'changed', before: 'nautical', after: 'astronomical' },
+        { field: 'constraints', key: 'minAltitudeDeg', change: 'removed', before: 30 },
+        { field: 'location', key: 'path', change: 'added' },
+        { field: 'requirements', key: 'apertureMin', change: 'changed', before: { value: { mm: 200 }, strength: 'hard' }, after: { value: { mm: 250 }, strength: 'hard' } },
+        { field: 'requirements', key: 'mono', change: 'added', after: { value: true, strength: 'preferred' } },
+      ],
+    }];
+    routes['/requests/committed'] = () => ({ commitments: rows });
+    render(<MemoryRouter><CommitmentsPage /></MemoryRouter>);
+    const list = within(await screen.findByRole('list', { name: 'What changed in Beta' }));
+    expect(list.getAllByRole('listitem').map((li) => li.textContent)).toEqual([
+      'Target “WASP-12”: position changed',
+      'Target “HAT-P-7” added',
+      'Time changed',
+      'Darkness: Nautical twilight or darker → Astronomical night',
+      'Minimum altitude removed (was 30°)',
+      'Occultation path added',
+      'Requirement “Aperture”: at least 200 mm (hard) → at least 250 mm (hard)',
+      'Requirement “Monochrome camera” added: preferred',
+    ]);
+    expect(screen.getByRole('link', { name: 'Re-check your commitment' }).getAttribute('href')).toBe('/requests/b');
   });
 });
 

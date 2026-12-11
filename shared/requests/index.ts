@@ -7,3 +7,4 @@ export * from './geo.ts';
 export * from './visibility.ts';
 export * from './registry.ts';
 export * from './match.ts';
+export * from './changes.ts';
