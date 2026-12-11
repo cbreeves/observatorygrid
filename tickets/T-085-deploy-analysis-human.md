@@ -29,6 +29,8 @@ Design: `docs/design/frame-analysis.md`. Use your own frames (a few lights of a 
    - [ ] After archiving: one `archive.tar` (zip mode: the zip) with storage class `GLACIER_IR`, the originals gone, `manifest.json` and `LICENSE.txt` inside.
    - [ ] CloudWatch Logs contain no file names, header values or coordinates.
    - [ ] Interrupt test: stop the analyze task mid-run; the execution retries and completes without duplicate rows.
+   - [ ] Moderation removal of a response whose execution has already finished succeeds (`StopExecution` on a finished execution; the code treats only `ExecutionDoesNotExist` as harmless, T-082).
+   - [ ] The tasks reach S3 and DynamoDB through the gateway endpoints (no NAT): no connection or endpoint errors in the task logs.
 3. After a week, check Cost Explorer: endpoints about $0.73/day each; Fargate cents.
 4. Record results below, then `tools/tickets/tickets.py set T-085 done`.
 

@@ -29,6 +29,7 @@ Design: `docs/design/request-responses.md`. Ships dark behind `responses`. Needs
    - [ ] Another observer and a signed-out browser get 403/404 on the response.
    - [ ] In the console: the bucket has no public access; objects are SSE-KMS with the observations key; `ResponsesTable` holds no coordinates or header values.
    - [ ] Admin removes a response's files with a reason; the audit log shows it.
+   - [ ] In a real browser, keyboard only: each uploader's file picker can be reached and opened, with a visible focus ring (the hidden file inputs, T-075).
    - [ ] Delete the observer test account: the researcher still sees the submitted response with the name pseudonymized; an unsubmitted one is gone.
 4. Record the results below, then `tools/tickets/tickets.py set T-078 done`.
 
