@@ -5,7 +5,7 @@ CloudFormation templates for ObservatoryGrid:
 | Template | Region | Contents |
 | --- | --- | --- |
 | `certificate.yaml` | `us-east-1` | ACM certificate for `observatorygrid.space` and `www.observatorygrid.space`, DNS-validated in the existing hosted zone. CloudFront requires its certificate in `us-east-1`. |
-| `hosting.yaml` | `us-east-2` | Private, KMS-encrypted, versioned S3 bucket; CloudFront distribution with Origin Access Control, a CSP response-headers policy, and a viewer-request function (www → apex redirect, SPA routing); Route 53 A/AAAA aliases. Routes `/api/*` to the API once `ApiOriginDomainName` is set. |
+| `hosting.yaml` | `us-east-2` | Private, KMS-encrypted, versioned S3 bucket; CloudFront distribution with Origin Access Control, a CSP response-headers policy, and a viewer-request function (www → apex redirect, SPA routing); Route 53 A/AAAA aliases. Routes `/api/*` to the API once `ApiOriginDomainName` is set, adding the origin header `x-og-origin-verify` (from the SSM parameter `/observatorygrid/origin-verify`, version `OriginVerifyVersion`) that the API requires. |
 | `email.yaml` | `us-east-2` | SES domain identity (Easy DKIM, `mail.` MAIL FROM), TLS-only configuration set with bounce/complaint suppression, and an opt-in-only contact list for updates. |
 | `identity.yaml` | `us-east-2` | Cognito user pool (email sign-in, mail through SES), optional Google/Facebook/Apple federation, and a confidential app client whose secret is kept in Secrets Manager. |
 | `artifacts.yaml` | `us-east-2` | Private bucket for packaged Lambda code. |
@@ -30,7 +30,7 @@ script.
 | --- | --- |
 | `--dry-run` | Print the commands that would change anything (deploys, uploads, local builds) without running them. Read-only lookups still run. |
 | `--review` | Create each change set without executing it (`--no-execute-changeset`), for review in the console. |
-| `--admin-email` | The user `authz-bootstrap` makes an admin (required for that step; it does not support `--review`, and neither do `authz-uses` and `costs-fetch`). |
+| `--admin-email` | The user `authz-bootstrap` makes an admin (required for that step; it does not support `--review`, and neither do `authz-uses`, `costs-fetch` and `origin-secret`). |
 | `--wait` | Wait for SES verification (up to `--wait-minutes`, default 30). |
 | `--image-tag` | The analysis image (full git SHA) the `analysis` step deploys; default: the checked-out commit's, if `analysis-image` pushed it. |
 | `--operator-email` | The address the `analysis` step subscribes to the operator alarm topic (`''` removes it). |
@@ -47,8 +47,9 @@ python3 infrastructure/deploy.py certificate hosting
 `certificate` looks up the public hosted zone for `observatorygrid.space` and
 stops if it cannot find one, then deploys the certificate in `us-east-1`.
 `hosting` reads the certificate ARN from that stack. It also passes the API
-stack's origin once that stack exists; otherwise `/api/*` routing keeps its
-current setting.
+stack's origin once that stack exists, with the origin secret's latest version
+(see "Origin secret" under step 5); otherwise `/api/*` routing and the header
+keep their current setting.
 
 ## Publish the site
 
@@ -73,8 +74,12 @@ Deploy in this order. Each step builds on the exports of the one before.
 pauses for SES verification before `identity`.
 
 ```sh
+python3 infrastructure/deploy.py origin-secret
 python3 infrastructure/deploy.py app --wait
 ```
+
+`origin-secret` runs once, before the first `api` step (see "Origin secret"
+under step 5).
 
 ### 1. Email (SES)
 
@@ -216,6 +221,68 @@ stores the response's request-fit report and header-consistency findings
 queries the response's `ANALYSIS#` rows (`dynamodb:Query` on `ResponsesTable`,
 `REQ#` partitions, no index).
 
+#### Origin secret (only CloudFront reaches the API)
+
+The API refuses every request that doesn't carry the header CloudFront adds,
+`x-og-origin-verify`, so a client calling the default
+`<api-id>.execute-api.<region>.amazonaws.com` endpoint directly is refused (403)
+and cannot forge the `X-Forwarded-For` address the per-IP limits read
+(`docs/design/authorization.md` §13). The secret is the SSM parameter
+`/observatorygrid/origin-verify` (type `String`, standard tier, free). Both
+stacks resolve it by version at deploy time; it is never in a template, a
+command line or the output.
+
+```sh
+python3 infrastructure/deploy.py origin-secret
+```
+
+writes 64 random characters as a new version of the parameter (creating it
+the first time), from a private temporary file. It prints only the version.
+On its own it changes nothing: stacks keep the version they were deployed
+with. Never delete the parameter (versions would restart at 1).
+
+The `api` step always passes `OriginVerifyVersion` (the parameter's latest
+version) and `OriginVerifyPreviousVersion` (the version CloudFront still sends,
+while that differs; otherwise empty). Every function behind the HTTP API gets
+the values as `ORIGIN_VERIFY` and `ORIGIN_VERIFY_PREVIOUS`. The `hosting` step
+passes the latest version as its `OriginVerifyVersion`. Two guards keep the
+two sides in agreement:
+
+- `hosting` refuses to send a version the API stack doesn't accept yet (run
+  `api` first);
+- `api` refuses while CloudFront routes `/api/*` without sending a header at
+  all, since the API would then refuse every request (run `hosting` first).
+
+**First rollout** (an API stack and a distribution that predate the header):
+
+```sh
+python3 infrastructure/deploy.py origin-secret hosting api
+```
+
+`hosting` starts sending the header (the old API ignores it), then `api`
+starts requiring it. A fresh environment needs only `origin-secret` before
+`app`.
+
+**Rotation** (any time, and at once if the value may have leaked):
+
+```sh
+python3 infrastructure/deploy.py origin-rotate
+```
+
+runs `origin-secret api hosting api`: the API accepts the new and the old
+secret, CloudFront switches to the new one (CloudFormation waits until the
+distribution is deployed), and the API stops accepting the old one. Nothing is
+refused along the way. If it stops part way, run the remaining steps
+(`api hosting api`, or the ones left); the guards say which one is next.
+
+**Check after deploying** (replace the id with the stack's `ApiOriginDomainName`
+output): `curl -s -o /dev/null -w '%{http_code}\n'
+https://<api-id>.execute-api.us-east-2.amazonaws.com/api/auth/providers` prints
+`403`, and the same path on `https://observatorygrid.space` answers `200`. The
+functions log refused requests as `Request refused: origin not verified` with
+the route and the reason (`missing`, `mismatch` or `unconfigured`), never the
+header.
+
 #### Observations storage (responses to science requests)
 
 The API stack also holds the storage and the API for responses
@@ -330,8 +397,9 @@ in the change set:
 python3 infrastructure/deploy.py hosting site
 ```
 
-Now that the API stack exists, `hosting` passes its origin domain, and the
-distribution gains the `/api/*` behavior.
+Now that the API stack exists, `hosting` passes its origin domain and the
+origin secret's version, and the distribution gains the `/api/*` behavior,
+which adds the `x-og-origin-verify` header to every API request.
 
 ### 7. Authorization bootstrap
 
@@ -689,6 +757,10 @@ change set:
   notification), so the roles, the key policy and the function's invoke
   permission (`SourceArn`) name it instead. The bucket waits for that
   permission (`DependsOn`), which S3 checks when it saves the notification.
+- The API's default `execute-api` endpoint stays enabled (CloudFront uses it as
+  its origin), but every function behind the HTTP API refuses requests without
+  CloudFront's origin header, so the per-IP limits can trust `X-Forwarded-For`
+  (`docs/design/authorization.md` §13; "Origin secret" under step 5).
 - Access logging, WAF, and paid Shield Advanced are not configured. The API's
   sign-up, sign-in, and email-sending routes have tighter stage throttling.
 

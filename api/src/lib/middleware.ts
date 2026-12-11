@@ -1,11 +1,13 @@
 // Route table wrapper shared by every API handler (docs/design/authorization.md §8):
 // routing, principal, feature flags (docs/design/feature-flags.md §4), permission checks,
-// CSRF, body parsing, errors and a request log line.
+// CSRF, body parsing, errors and a request log line. Before any of it, the request must carry
+// CloudFront's origin header (lib/origin.ts, docs/design/authorization.md §13).
 import type { APIGatewayProxyEventV2 } from 'aws-lambda';
 import { publicFlagStates } from './flag-states.ts';
 import { type FlagName, type FlagStates, isEnabled } from './flags.ts';
 import { count, flush, statusClass } from './usage.ts';
 import { assertSameSite, errorResult, json, readJson, type Result } from './http.ts';
+import { checkOrigin, originSecrets } from './origin.ts';
 
 export interface Principal {
   sub: string;
@@ -103,6 +105,13 @@ export function api(routes: Routes, options: ApiOptions = {}): (event: APIGatewa
     return result;
 
     async function dispatch(ev: APIGatewayProxyEventV2): Promise<Result> {
+      // Requests that did not come through CloudFront (the default execute-api endpoint) are
+      // refused before routing, so they learn nothing about the routes. The header is never logged.
+      const origin = checkOrigin(ev.headers, originSecrets());
+      if (origin !== 'ok' && origin !== 'off') {
+        console.warn(JSON.stringify({ message: 'Request refused: origin not verified', route, reason: origin }));
+        return json(403, { error: 'forbidden', message: 'You do not have permission to do that.' });
+      }
       const def = table.get(route);
       if (!def) return json(404, { error: 'not_found' });
 

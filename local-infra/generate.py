@@ -10,6 +10,8 @@ Writes (docs/design/local-infra.md §4):
   tables.json    every DynamoDB table's keys, GSIs and TTL, for seeding
   env.json       SAM per-function environment (emulator endpoints, local table names, ...)
   csp.json       the security headers from hosting.yaml, for the Vite dev server
+  proxy.json     the origin header CloudFront adds to API requests (hosting.yaml), which the Vite
+                 proxy adds in its place, with the local (non-secret) value the functions accept
 
 Anything in api.yaml this script cannot translate is an error that names the resource: a resource
 type or property it does not know is never skipped silently. Reads files only; never talks to AWS.
@@ -32,6 +34,9 @@ DEFAULT_OUT = Path(__file__).resolve().parent / ".generated"
 REGION = "us-east-1"
 # up.sh --https sets OG_LOCAL_HTTPS=1: the site is then served on https (the API checks Origin against this).
 SITE_ORIGIN = ("https" if os.environ.get("OG_LOCAL_HTTPS") == "1" else "http") + "://localhost:5173"
+# Stands in for the origin secret (docs/design/authorization.md §13), which in AWS is resolved from SSM.
+# Not a secret: it only works against the local API. At least 32 characters (api/src/lib/origin.ts).
+LOCAL_ORIGIN_VERIFY = "local-origin-verify-not-a-secret-0000"
 DUMMY_ENV = {"AWS_ACCESS_KEY_ID": "local", "AWS_SECRET_ACCESS_KEY": "local", "AWS_REGION": REGION, "AWS_DEFAULT_REGION": REGION}
 
 # Emulator endpoints as the Lambda containers see them (compose service names on the og-local network).
@@ -235,7 +240,14 @@ def functions(template: dict, resolver: Resolver) -> dict:
         check_props(lid, res["Type"], p, FUNCTION_PROPS)
         env = {}
         for name, value in p.get("Environment", {}).get("Variables", {}).items():
-            env[name] = SITE_ORIGIN if name == "SITE_ORIGIN" else str(resolver.resolve(f"{lid}.Environment.{name}", value))
+            if name == "SITE_ORIGIN":
+                env[name] = SITE_ORIGIN
+            elif name == "ORIGIN_VERIFY":
+                env[name] = LOCAL_ORIGIN_VERIFY
+            elif name == "ORIGIN_VERIFY_PREVIOUS":
+                env[name] = ""
+            else:
+                env[name] = str(resolver.resolve(f"{lid}.Environment.{name}", value))
         if "USER_POOL_ID" in env:
             # Token verification reads the emulator's JWKS (lib/cognito.ts). SAM applies env.json only to
             # variables the template declares, so it is declared here; seed.py fills in the pool id.
@@ -383,6 +395,29 @@ def csp_json(hosting: dict) -> dict:
     return {"headers": headers}
 
 
+def proxy_json(hosting: dict) -> dict:
+    """The origin header(s) CloudFront adds to API requests, with their local values."""
+    names = []
+
+    def walk(node):
+        if isinstance(node, dict):
+            if "HeaderName" in node:
+                names.append(str(node["HeaderName"]))
+            for v in node.values():
+                walk(v)
+        elif isinstance(node, list):
+            for v in node:
+                walk(v)
+
+    dists = [v for v in hosting["Resources"].values() if v["Type"] == "AWS::CloudFront::Distribution"]
+    if len(dists) != 1:
+        fail("hosting.yaml", f"expected exactly one AWS::CloudFront::Distribution, found {len(dists)}")
+    walk(dists[0]["Properties"]["DistributionConfig"].get("Origins", []))
+    if names != ["x-og-origin-verify"]:
+        fail("hosting.yaml", f"expected the API origin's one custom header x-og-origin-verify, found {names}")
+    return {"headers": {names[0]: LOCAL_ORIGIN_VERIFY}}
+
+
 def generate(out_dir: Path) -> dict:
     """Build every output in memory (raises GenerateError) and return {filename: content}."""
     out_dir = Path(out_dir).resolve()
@@ -413,13 +448,15 @@ def generate(out_dir: Path) -> dict:
         "Resources": resources,
     }
     env = {lid: spec["env"] for lid, spec in funcs.items()}
-    csp = csp_json(load_template(HOSTING_TEMPLATE))
+    hosting = load_template(HOSTING_TEMPLATE)
+    csp = csp_json(hosting)
     dump = lambda obj: json.dumps(obj, indent=2, sort_keys=True) + "\n"  # noqa: E731
     return {
         "template.yaml": json.dumps(sam, indent=2) + "\n",  # JSON is valid YAML, and has no quoting surprises
         "tables.json": dump(tables),
         "env.json": dump(env),
         "csp.json": dump(csp),
+        "proxy.json": dump(proxy_json(hosting)),
         "routes.json": dump(routes),
     }
 

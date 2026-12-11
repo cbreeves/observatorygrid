@@ -11,6 +11,9 @@ process.env.FUNCTION_NAMES = JSON.stringify({
   profile: 'og-api-ProfileFunction-ghi', 'usage-collect': 'og-api-UsageCollectFunction-jkl',
 });
 process.env.AWS_LAMBDA_FUNCTION_NAME = 'og-api-UsageReadFunction-mno';
+// Running "in Lambda" turns the origin check on (lib/origin.ts): requests come through CloudFront.
+const ORIGIN = 'test-origin-verify-value-0123456789abcdef';
+process.env.ORIGIN_VERIFY = ORIGIN;
 
 const NOW = Date.parse('2026-12-09T12:00:00Z');
 const reader = { sub: 'sub-1', username: 'u', permissions: 'usage:read' };
@@ -51,7 +54,7 @@ afterEach(() => {
 function get(path: 'counters' | 'lambda', query: Record<string, string>, lambda: Record<string, unknown> | null = reader) {
   return handler({
     routeKey: `GET /api/usage/${path}`,
-    headers: {},
+    headers: { 'x-og-origin-verify': ORIGIN },
     queryStringParameters: query,
     requestContext: { authorizer: lambda ? { lambda } : undefined },
   } as unknown as APIGatewayProxyEventV2);

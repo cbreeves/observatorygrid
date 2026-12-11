@@ -29,6 +29,7 @@ class GeneratedOutput(unittest.TestCase):
         cls.tables = json.loads(files["tables.json"])
         cls.env = json.loads(files["env.json"])
         cls.csp = json.loads(files["csp.json"])
+        cls.proxy = json.loads(files["proxy.json"])
 
     def test_every_function_is_translated(self):
         functions = of_type("AWS::Lambda::Function")
@@ -112,6 +113,22 @@ class GeneratedOutput(unittest.TestCase):
             ttl = p.get("TimeToLiveSpecification")
             self.assertEqual(out["ttlAttribute"], ttl["AttributeName"] if ttl else None, lid)
         self.assertIn("by-perm", {g["name"] for g in self.tables["og-local-AuthzTable"]["gsis"]})
+
+    def test_origin_header_is_local(self):
+        # The Vite proxy adds CloudFront's origin header (hosting.yaml) with the value the local
+        # functions accept; the SSM dynamic reference never reaches the local environment.
+        self.assertEqual(self.proxy, {"headers": {"x-og-origin-verify": gen.LOCAL_ORIGIN_VERIFY}})
+        self.assertGreaterEqual(len(gen.LOCAL_ORIGIN_VERIFY), 32)
+        checked = 0
+        for lid, env in self.env.items():
+            if "ORIGIN_VERIFY" in env:
+                checked += 1
+                self.assertEqual(env["ORIGIN_VERIFY"], gen.LOCAL_ORIGIN_VERIFY, lid)
+                self.assertEqual(env["ORIGIN_VERIFY_PREVIOUS"], "", lid)
+        self.assertGreater(checked, 0)
+        for env in self.env.values():
+            for value in env.values():
+                self.assertNotIn("{{resolve:", value)
 
     def test_csp_comes_from_hosting_yaml(self):
         csp = self.csp["headers"]["Content-Security-Policy"]
