@@ -69,20 +69,34 @@ export function Field({ label, id, hint, error, marker, count, tip, children }: 
 export interface CheckFieldProps {
   label: ReactNode;
   hint?: ReactNode;
+  /** The id of the hint, when the checkbox refers to it with aria-describedby. */
+  hintId?: string;
+  /** A glossary term: an ⓘ tip after the label (outside it, so the button is not part of the label). */
+  tip?: GlossaryKey;
   /** The checkbox (or radio) input. */
   children: ReactNode;
 }
 
 /** A checkbox with its label on the right, in the control column, so it lines up with the controls above. */
-export function CheckField({ label, hint, children }: CheckFieldProps) {
+export function CheckField({ label, hint, hintId, tip, children }: CheckFieldProps) {
   return (
     <div className="field field-check">
       <div className="field-control">
-        <label className="checkbox">
-          {children}
-          <span>{label}</span>
-        </label>
-        {hint && <span className="field-hint">{hint}</span>}
+        {tip ? (
+          <span className="check-label-row">
+            <label className="checkbox">
+              {children}
+              <span>{label}</span>
+            </label>
+            <Tip term={tip} />
+          </span>
+        ) : (
+          <label className="checkbox">
+            {children}
+            <span>{label}</span>
+          </label>
+        )}
+        {hint && <span id={hintId} className="field-hint">{hint}</span>}
       </div>
     </div>
   );

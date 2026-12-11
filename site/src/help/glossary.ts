@@ -462,6 +462,12 @@ export const GLOSSARY = {
     article: 'creating-a-request',
     anchor: 'templates',
   },
+  'request-photometry': {
+    term: 'Photometry',
+    definition: 'For a Custom request: measure how bright each target is in every submitted frame, as a light curve against comparison stars near it. Transit and variable-star requests always get one.',
+    article: 'creating-a-request',
+    anchor: 'photometry',
+  },
   'request-title': {
     term: 'Title',
     definition: 'A short name observers see in the list. Up to 120 characters.',

@@ -11,7 +11,7 @@ import {
   type RequirementKey, type ScienceCase, type Strength,
 } from '../../../shared/requests';
 import type { GlossaryKey } from '../help/glossary';
-import { Dialog, ErrorNote, ErrorSummary, Field, Group, PageHeader, Stack, Tip } from '../ui';
+import { CheckField, Dialog, ErrorNote, ErrorSummary, Field, Group, PageHeader, Stack, Tip } from '../ui';
 import {
   ADDABLE_REQUIREMENTS, checkForm, emptyTarget, fieldId, FILTER_KINDS, labelOf, newForm, REQ_INFO, STEPS, stepOf, toForm,
   type Form, type FormErrors, type ReqForm,
@@ -195,7 +195,7 @@ export default function RequestWizard() {
       <h2 ref={heading} tabIndex={-1} className="wizard-heading">{STEPS[step].label}</h2>
       {step < STEPS.length - 1 && <ErrorSummary items={items} />}
 
-      {step === 0 && <CaseStep form={form} pick={pickCase} editing={editing} />}
+      {step === 0 && <CaseStep form={form} pick={pickCase} editing={editing} setPhotometry={(v) => set('photometry', v)} />}
       {step === 1 && <BasicsStep form={form} set={set} errors={shown} />}
       {step === 2 && <TargetsStep form={form} setForm={setForm} errors={shown} index={editTarget} setIndex={setEditTarget} />}
       {step === 3 && <TimeStep form={form} set={set} setForm={setForm} errors={shown} />}
@@ -281,7 +281,7 @@ const unit = (u: string) => <span className="unit">{u}</span>;
 
 // ------------------------------------------------------------ steps
 
-function CaseStep({ form, pick, editing }: { form: Form; pick(c: ScienceCase): void; editing: boolean }) {
+function CaseStep({ form, pick, editing, setPhotometry }: { form: Form; pick(c: ScienceCase): void; editing: boolean; setPhotometry(v: boolean): void }) {
   return (
     <Group title="What kind of observation is this?">
       <p className="muted">
@@ -300,6 +300,22 @@ function CaseStep({ form, pick, editing }: { form: Form; pick(c: ScienceCase): v
         ))}
       </fieldset>
       <p className="hint">{TEMPLATES[form.scienceCase].help}</p>
+      {form.scienceCase === 'custom' && (
+        <CheckField
+          label="Photometry"
+          tip="request-photometry"
+          hintId={`${fieldId('photometry')}-hint`}
+          hint="Measure a light curve of each target from the submitted frames, against comparison stars fetched for each target. Transit and variable-star requests always get one."
+        >
+          <input
+            id={fieldId('photometry')}
+            type="checkbox"
+            checked={form.photometry}
+            aria-describedby={`${fieldId('photometry')}-hint`}
+            onChange={(e) => setPhotometry(e.target.checked)}
+          />
+        </CheckField>
+      )}
     </Group>
   );
 }
