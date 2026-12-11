@@ -4,7 +4,7 @@ import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router';
 import { useAuth } from '../auth/AuthContext';
 import { ApiError } from '../auth/api';
-import type { ResponseMode, ResponseNight } from '../../../shared/responses';
+import { MAX_RESPONSES_PER_COMMITMENT, type ResponseMode, type ResponseNight } from '../../../shared/responses';
 import { Dialog, ErrorNote, Field, FieldGroup, Stack } from '../ui';
 import { windowText } from '../requests/format';
 import type { DetailResult } from '../requests/types';
@@ -57,6 +57,7 @@ export default function NewResponseDialog({ requestId, title, onClose }: { reque
     >
       <Stack gap={3}>
         <p>A response to “{title}”. You will read and accept the Observation License before you upload anything.</p>
+        <p className="muted">You can have up to {MAX_RESPONSES_PER_COMMITMENT} responses to one request (for example, one per night).</p>
         {!detail && !error && <p className="muted">Loading…</p>}
         {time?.mode === 'windows' && (
           <Field id="new-window" label="Window" tip="time-windows" hint="The window this response covers.">

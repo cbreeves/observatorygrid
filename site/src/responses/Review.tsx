@@ -2,7 +2,7 @@
 // Review before submitting (docs/design/request-responses.md §1, §4, §6): totals against the quotas, the inspection
 // warnings per file, the blocking items, and Submit with its irrevocability confirmation.
 import { useRef, useState } from 'react';
-import { OBSERVER_QUOTA_BYTES, RESPONSE_QUOTA_BYTES } from '../../../shared/responses';
+import { MAX_FILES_PER_RESPONSE, OBSERVER_QUOTA_BYTES, RESPONSE_QUOTA_BYTES } from '../../../shared/responses';
 import { Dialog, ErrorNote, Group, Stack, Tip } from '../ui';
 import { formatBytes } from './format';
 import type { FileView, ResponseView } from './types';
@@ -60,7 +60,7 @@ export default function Review({ response, files, blockers, busyUploads, onSubmi
     <Group title="Review and submit" actions={<button type="button" className="button" disabled={blocked} onClick={() => setConfirming(true)}>Submit response…</button>}>
       <Stack gap={3}>
         <p>
-          {response.fileCount} file{response.fileCount === 1 ? '' : 's'}, {formatBytes(response.bytes)} of {formatBytes(RESPONSE_QUOTA_BYTES)} for this response
+          {response.fileCount} of {MAX_FILES_PER_RESPONSE.toLocaleString('en-US')} files, {formatBytes(response.bytes)} of {formatBytes(RESPONSE_QUOTA_BYTES)} for this response
           (and {formatBytes(OBSERVER_QUOTA_BYTES)} in all your responses). <Tip term="quota" />
         </p>
         <Warnings files={files} />

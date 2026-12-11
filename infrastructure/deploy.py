@@ -111,6 +111,11 @@ API_REVIEW_CHECKS = [
     "the exports observatorygrid-requests-table-arn and observatorygrid-requests-table-name are Adds (the "
     "RequestsTableName output gains an export); the route GET /api/responses/{id}/photometry is an Add (run "
     "authz-bootstrap afterwards)",
+    # Responses API hardening (T-124, docs/design/request-responses.md sections 4 and 8).
+    "ResponsesRole is a Modify: it gains ObservationList (s3:ListBucket on the observations bucket only, "
+    "condition s3:prefix responses/*), so a missing upload answers 409, not 500; ResponsesSweepRole is a "
+    "Modify: it gains ObserverIndex (dynamodb:Query on ResponsesTable/index/by-observer only) for the weekly "
+    "quota check; no '*' action or resource",
 ]
 
 # What the human checks in the analysis step's change set (README "9. Frame analysis").

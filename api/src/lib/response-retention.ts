@@ -8,6 +8,9 @@
 // becomes stale (created + 8 days; S3 aborts incomplete multipart uploads after 7), so the sweep finds them without
 // a Scan. A response item that has expired drops `retainBucket` and so leaves the index; `retainUntil` stays.
 //
+// Observers' quota items use it too, under the bucket `QUOTA` (T-124): `retainUntil` is when the sweep next
+// recomputes the counters from the observer's file and upload items (created + 7 days, then every 7 days).
+//
 // Used by the requests function (its transitions and expiry), the responses API (a response created on an ended
 // request) and the sweep. Nothing here logs an id beyond counts.
 import { UpdateCommand } from '@aws-sdk/lib-dynamodb';
@@ -22,6 +25,16 @@ export const WARNING_DAYS = 30;
 export const STALE_UPLOAD_DAYS = 8;
 /** `retainBucket` of upload reservations. Never a month, so it never mixes with responses. */
 export const UPLOAD_BUCKET = 'UPLOAD';
+
+/** `retainBucket` of observers' quota items (T-124). */
+export const QUOTA_BUCKET = 'QUOTA';
+/** How often the sweep recomputes an observer's quota counters from their items (T-124). */
+export const QUOTA_CHECK_DAYS = 7;
+
+/** When an observer's quota item is next checked, as of `iso`. */
+export function quotaCheckOf(iso: string): { retainUntil: string; retainBucket: string } {
+  return { retainUntil: new Date(Date.parse(iso) + QUOTA_CHECK_DAYS * DAY_MS).toISOString(), retainBucket: QUOTA_BUCKET };
+}
 
 /** The request states after `published` that start the retention clock. */
 export const ENDED_STATUSES = ['closed', 'cancelled', 'expired'] as const;

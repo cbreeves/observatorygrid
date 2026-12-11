@@ -1865,6 +1865,16 @@ Resources:
                   - s3:AbortMultipartUpload
                   - s3:ListMultipartUploadParts
                 Resource: !Sub arn:${AWS::Partition}:s3:::observatorygrid-observations-${AWS::AccountId}-${AWS::Region}/responses/*
+              # Completing an upload must tell a missing object from a forbidden one (T-124): without
+              # ListBucket, HeadObject on a missing key answers 403. Listing is bucket-level, so it is
+              # limited by prefix to keys under responses/; the API lists one upload's own key only.
+              - Sid: ObservationList
+                Effect: Allow
+                Action: s3:ListBucket
+                Resource: !Sub arn:${AWS::Partition}:s3:::observatorygrid-observations-${AWS::AccountId}-${AWS::Region}
+                Condition:
+                  StringLike:
+                    s3:prefix: ['responses/*']
               # Submission and comment notifications (§7): the domain identity and configuration set only.
               - Sid: ResponsesEmail
                 Effect: Allow
@@ -1967,8 +1977,14 @@ Resources:
                 Effect: Allow
                 Action: dynamodb:Query
                 Resource: !Sub ${ResponsesTable.Arn}/index/by-retention
+              # The weekly quota check (T-124) finds an observer's responses, to recompute their
+              # quota item from the file and upload items.
+              - Sid: ObserverIndex
+                Effect: Allow
+                Action: dynamodb:Query
+                Resource: !Sub ${ResponsesTable.Arn}/index/by-observer
               # Marks responses files-expired, deletes their file items, releases stale upload
-              # reservations and settles quota items. No Scan, no batch writes.
+              # reservations, settles quota items and corrects drifted ones. No Scan, no batch writes.
               - Sid: Responses
                 Effect: Allow
                 Action:
